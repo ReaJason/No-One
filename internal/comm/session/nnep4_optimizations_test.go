@@ -109,7 +109,7 @@ func TestNNEP4InlineHandshakeWebSocketProbeReuseCoalescingAndWriteTo(t *testing.
 		t.Fatalf("mode = %s, want websocket", mode)
 	}
 	hello, negotiated := muxSess.NegotiatedHello()
-	if !negotiated || hello.MuxVersion != 4 || (hello.Flags&mux.MuxHelloFlagCoalescedFrames) == 0 || (hello.Flags&mux.MuxHelloFlagStreamGzip) == 0 {
+	if !negotiated || hello.MuxVersion != mux.MuxVersion || (hello.Flags&mux.MuxHelloFlagCoalescedFrames) == 0 || (hello.Flags&mux.MuxHelloFlagStreamGzip) == 0 {
 		t.Fatalf("unexpected negotiated hello: %+v negotiated=%v", hello, negotiated)
 	}
 	if muxSess.AppliedPolicyEpoch() != 11 {

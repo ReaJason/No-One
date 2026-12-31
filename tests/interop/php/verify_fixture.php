@@ -4,7 +4,7 @@ $vectorPath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json
 $outPath = isset($argv[2]) ? $argv[2] : dirname(__FILE__) . '/../testdata/out_php.json';
 $v = json_decode(file_get_contents($vectorPath), true);
 if (!is_dir(dirname($outPath))) mkdir(dirname($outPath), 0755, true);
-if (!is_array($v) || !isset($v['keys'], $v['frames'], $v['ntlv'])) throw new RuntimeException('NNEP/4.0 golden vectors are required');
+if (!is_array($v) || !isset($v['keys'], $v['frames'], $v['ntlv'])) throw new RuntimeException('NNEP/5.0 golden vectors are required');
 $k = $v['keys']; $f = $v['frames']; $n = $v['ntlv']; $neg = $v['negative'];
 $node = new NoOneConnector(pack('H*', $k['psk_hex']), pack('H*', $k['site_base_id_hex']), 0, null, 'process_mem');
 function assertVector($condition, $message) { if (!$condition) throw new RuntimeException($message); }
@@ -28,24 +28,41 @@ assertVector($node->handleInboundFrame(pack('H*', $neg['tampered_tag_wire_hex'])
 assertVector($node->handleInboundFrame($echoWire, $neg['expired_timestamp_unix']) === null, 'expired timestamp accepted');
 assertVector($node->handleInboundFrame('ordinary HTTP request', $now) === null, 'ordinary request consumed');
 function unpackResponse($node, $wire, $req, $now) {
-    assertVector(strlen($wire) >= 64 && substr($wire, 0, 2) === $node->magic, 'response header');
-    assertVector((ord($wire[2]) >> 4) === 4 && (ord($wire[3]) & 1) === 1, 'response direction');
-    assertVector(substr($wire, 36, 12) === substr($req, 36, 12), 'TraceID mismatch');
-    $suite = ord($wire[4]);
-    $plen = (ord($wire[5]) << 16) | (ord($wire[6]) << 8) | ord($wire[7]);
-    assertVector(strlen($wire) - 64 === $plen, 'response length');
-    $plain = NoOneConnector::openSuite($suite, $node->e2cEncKey, $node->e2cMacKey, substr($wire, 24, 12), substr($wire, 0, 48), substr($wire, 48, $plen), substr($wire, -16));
-    assertVector($plain !== null, 'response decrypt/auth failed');
-    return NoOneConnector::decodeMap($plain);
+    assertVector(strlen($wire) >= 76, 'response length');
+    $outer = substr($wire, 0, 12);
+    $ct = substr($wire, 12, -16);
+    $tag = substr($wire, -16);
+    $inner = null;
+    foreach (array(1, 2, 4) as $cand) {
+        $aad = NoOneConnector::buildImplicitAAD(0x50, 1, $cand, strlen($ct), $outer);
+        $opened = NoOneConnector::openSuite($cand, $node->e2cEncKey, $node->e2cMacKey, $outer, $aad, $ct, $tag);
+        if ($opened !== null) { $inner = $opened; break; }
+    }
+    assertVector($inner !== null && strlen($inner) >= 48, 'response decrypt/auth failed');
+    assertVector(substr($inner, 0, 2) === $node->magic, 'response header');
+    assertVector((ord($inner[2]) >> 4) === 5 && (ord($inner[3]) & 1) === 1, 'response direction');
+    $plen = (ord($inner[5]) << 16) | (ord($inner[6]) << 8) | ord($inner[7]);
+    assertVector(strlen($inner) - 48 === $plen, 'response inner length');
+    $reqOuter = substr($req, 0, 12);
+    $reqCt = substr($req, 12, -16);
+    $reqTag = substr($req, -16);
+    $reqInner = null;
+    foreach (array(1, 2, 4) as $cand) {
+        $reqAad = NoOneConnector::buildImplicitAAD(0x50, 0, $cand, strlen($reqCt), $reqOuter);
+        $opened = NoOneConnector::openSuite($cand, $node->c2eEncKey, $node->c2eMacKey, $reqOuter, $reqAad, $reqCt, $reqTag);
+        if ($opened !== null) { $reqInner = $opened; break; }
+    }
+    assertVector($reqInner !== null && substr($inner, 36, 12) === substr($reqInner, 36, 12), 'TraceID mismatch');
+    return NoOneConnector::decodeMap(substr($inner, 48));
 }
 $hsMap = unpackResponse($node, $hs, $hsWire, $now); $echoMap = unpackResponse($node, $echo, $echoWire, $now);
 assertVector($hsMap['status'] === 'ok' && $hsMap['runtime']['language'] === 'php', 'handshake response mismatch');
 assertVector(in_array('sys.env_probe', $hsMap['builtin_apis'], true) && in_array('fs.stat_read', $hsMap['builtin_apis'], true) && in_array('log.tail', $hsMap['builtin_apis'], true), 'builtin API list mismatch');
-assertVector($echoMap['text'] === 'NoOne NNEP/4.0' && $echoMap['data']->data === "\0\1\2\xfe\xff", 'echo nested response mismatch');
+assertVector($echoMap['text'] === 'NoOne NNEP/5.0' && $echoMap['data']->data === "\0\1\2\xfe\xff", 'echo nested response mismatch');
 $defaultNode = new NoOneConnector(pack('H*', $k['psk_hex']));
 assertVector(bin2hex($defaultNode->siteBaseID) === $k['default_site_base_id_hex'], 'default SiteBaseID mismatch');
 $result = array(
-    'runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/4.0)',
+    'runtime_name' => 'PHP ' . PHP_VERSION . ' (NNEP/5.0)',
     'pass_through_rejected' => true, 'tamper_rejected' => true, 'replay_rejected' => true,
     'replayed_request_rejected' => true, 'tampered_aad_rejected' => true,
     'handshake_resp_wire_hex' => bin2hex($hs), 'ping_resp_wire_hex' => bin2hex($hs),
@@ -55,4 +72,4 @@ $result = array(
     'avg_op_micros' => 0,
 );
 file_put_contents($outPath, json_encode($result));
-echo 'Verified NNEP/4.0 PHP golden vectors, directional frames and nested NTLV on PHP ' . PHP_VERSION . "\n";
+echo 'Verified NNEP/5.0 PHP golden vectors, directional frames and nested NTLV on PHP ' . PHP_VERSION . "\n";

@@ -36,7 +36,10 @@ func packConnectorRequest(t *testing.T, keys envelope.DerivedKeys, mode, flags u
 
 func unpackConnectorResponse(t *testing.T, keys envelope.DerivedKeys, requestWire, responseWire []byte) map[string]any {
 	t.Helper()
-	requestHeader, err := envelope.DecodeHeader(requestWire[:envelope.HeaderSize])
+	requestHeader, _, err := envelope.UnpackFrame(keys, requestWire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +52,7 @@ func unpackConnectorResponse(t *testing.T, keys envelope.DerivedKeys, requestWir
 		ReplayCache:    envelope.NewReplayCache(),
 	})
 	if err != nil {
-		t.Logf("response header: %s", hex.EncodeToString(responseWire[:envelope.HeaderSize]))
+		t.Logf("response prefix: %s", hex.EncodeToString(responseWire[:min(len(responseWire), envelope.MinFrameSize)]))
 		t.Fatal(err)
 	}
 	if responseHeader.Mode != requestHeader.Mode {

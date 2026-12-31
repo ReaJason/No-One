@@ -18,20 +18,10 @@ public sealed class NoOneConnector
 {
     private static readonly string AllowedEnvNames = "APP_ENV\0HOSTNAME\0OS\0PATH\0HOME\0USER\0LANG\0TEMP\0TMP\0COMPUTERNAME\0PROCESSOR_ARCHITECTURE";
     private static readonly DateTime UnixEpoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private const int HeaderSize = 48;
-    private const int TagSize = 16;
-    private const int MinFrameSize = 64;
-    private const int MaxFramePayload = 1048576;
-    private const byte ProtocolVer = 4;
-    private const byte SuiteAes128Gcm = 1;
-    private const byte SuiteAes128CtrHmac = 2;
-    private const byte ModeUnaryRPC = 0;
-    private const byte ModeHandshake = 1;
-    private const byte ModeKeepalive = 7;
-    private const byte ModePolicySync = 8;
-    private const byte FlagResponse = 1;
-    private const byte FlagGzip = 8;
-    private const byte FlagError = 16;
+    private const int HeaderSize = 48, TagSize = 16, MinFrameSize = 76, MaxFramePayload = 1048576;
+    private const byte ProtocolVer = 5, SuiteAes128Gcm = 1, SuiteAes128CtrHmac = 2;
+    private const byte ModeUnaryRPC = 0, ModeHandshake = 1, ModeKeepalive = 7, ModePolicySync = 8;
+    private const byte FlagResponse = 1, FlagGzip = 8, FlagError = 16;
     private const int MaxPayloadBytes = 262144;
     private const int MaxCachedPlugins = 16;
     private const int MaxCacheBytes = 4194304;
@@ -169,7 +159,7 @@ public sealed class NoOneConnector
         string[] labels = new string[] { "magic", "c2e/enc", "c2e/mac", "e2c/enc", "e2c/mac" };
         for (int i = 0; i < labels.Length; i++)
         {
-            byte[] labelBytes = Encoding.ASCII.GetBytes("nnep4/" + labels[i] + "\u0001");
+            byte[] labelBytes = Encoding.ASCII.GetBytes("nnep5/" + labels[i] + "\u0001");
             keys[i] = HmacSha256(_prk, labelBytes, 0, labelBytes.Length);
         }
         _magic = Slice(keys[0], 0, 2);
@@ -275,13 +265,34 @@ public sealed class NoOneConnector
             ((byte[][])ctx[7])[0] = PackFrame((int)ctx[1], (int)ctx[2], (int)ctx[3], ctx[4] as byte[], ctx[6] as byte[], ctx[5] as byte[]);
             return ((byte[][])ctx[7])[0] != null;
         }
-        if (action == "_unpack_stateless" && ctx.Length == 4 && ctx[2] is int && HasLength(ctx[3], 6))
+        if (action == "_unpack_stateless" && ctx.Length >= 4 && ctx[2] is int && HasLength(ctx[3], 6))
         {
+            int reqFlags = (ctx.Length >= 5 && (ctx[4] as string) == "duplex") ? 64 : 0;
             byte[] plain, trace, nonce;
             int mode, flags, suite;
-            if (!UnpackFrame(ctx[1] as byte[], (int)ctx[2], false, out plain, out mode, out flags, out suite, out trace, out nonce)) return false;
+            if (!UnpackFrame(ctx[1] as byte[], (int)ctx[2], false, 0, reqFlags, out plain, out mode, out flags, out suite, out trace, out nonce)) return false;
             object[] o = (object[])ctx[3];
             o[0] = plain; o[1] = mode; o[2] = flags; o[3] = suite; o[4] = trace; o[5] = nonce;
+            return true;
+        }
+        if (action == "_unpack_duplex_up" && ctx.Length == 3 && HasLength(ctx[2], 2))
+        {
+            string ch;
+            ulong seq;
+            if (!UnpackUp(ctx[1] as byte[], out ch, out seq)) return false;
+            object[] o = (object[])ctx[2];
+            o[0] = ch; o[1] = seq;
+            return true;
+        }
+        if (action == "_init_len_mask" && ctx.Length == 3 && HasLength(ctx[2], 1))
+        {
+            byte[] cs = ctx[1] as byte[];
+            if (cs == null || cs.Length != 16) return false;
+            byte[] lb = Encoding.ASCII.GetBytes("nnep5/duplex/initlen");
+            byte[] msg = new byte[lb.Length + 16];
+            Buffer.BlockCopy(lb, 0, msg, 0, lb.Length);
+            Buffer.BlockCopy(cs, 0, msg, lb.Length, 16);
+            ((byte[][])ctx[2])[0] = Slice(HmacSha256(_prk, msg, 0, msg.Length), 0, 4);
             return true;
         }
         if (action == "_dispatch_rpc" && ctx.Length == 4 && HasLength(ctx[2], 1) && HasLength(ctx[3], 1))
@@ -325,7 +336,7 @@ public sealed class NoOneConnector
     {
         byte[] plain, trace, nonce;
         int mode, flags, suite;
-        if (!UnpackFrame(wire, nowUnixSec == 0 ? CurrentUnixSec() : nowUnixSec, false, out plain, out mode, out flags, out suite, out trace, out nonce)) return null;
+        if (!UnpackFrame(wire, nowUnixSec == 0 ? CurrentUnixSec() : nowUnixSec, false, 96, 0, out plain, out mode, out flags, out suite, out trace, out nonce)) return null;
         if (mode != ModeUnaryRPC && mode != ModeHandshake && mode != ModeKeepalive) return null;
         return HandleDecodedFrame(mode, flags, suite, plain, trace);
     }
@@ -365,64 +376,103 @@ public sealed class NoOneConnector
         return EncodeMap(resp);
     }
 
-    private static bool IsSuiteSupported(int suite)
+    private static bool SuiteOk(int s)
     {
 #if NET8_MODERN
-        return suite == SuiteAes128Gcm || suite == SuiteAes128CtrHmac;
+        return s == SuiteAes128Gcm || s == SuiteAes128CtrHmac;
 #else
-        return suite == SuiteAes128CtrHmac;
+        return s == SuiteAes128CtrHmac;
 #endif
     }
 
-    private bool UnpackFrame(byte[] wire, int now, bool response, out byte[] plain, out int mode, out int flags, out int suite, out byte[] trace, out byte[] nonce)
+    private static byte[] Aad(byte dom, byte dir, byte s, int n, byte[] o)
+    {
+        byte[] a = new byte[19];
+        a[0] = dom; a[1] = dir; a[2] = s;
+        WriteUInt32BE(a, 3, (uint)n);
+        Buffer.BlockCopy(o, 0, a, 7, 12);
+        return a;
+    }
+
+    private static byte[] Hmac2(HMACSHA256 h, byte[] aad, byte[] d, int o, int l)
+    {
+        h.Initialize();
+        h.TransformBlock(aad, 0, aad.Length, null, 0);
+        h.TransformFinalBlock(d, o, l);
+        return h.Hash;
+    }
+
+    private byte[] OpenEnv(byte dom, bool r, int al, byte[] w, int cl, out int ms)
+    {
+        ms = 0;
+        byte dir = r ? (byte)1 : (byte)0;
+        byte[] outer = Slice(w, 0, 12);
+        lock (r ? _e2cCryptoLock : _c2eCryptoLock)
+        {
+#if NET8_MODERN
+            byte[] a1 = Aad(dom, dir, SuiteAes128Gcm, al, outer);
+            try
+            {
+                byte[] d1 = new byte[cl];
+                (r ? _e2cGcm : _c2eGcm).Decrypt(w.AsSpan(0, 12), w.AsSpan(12, cl), w.AsSpan(12 + cl, TagSize), d1.AsSpan(), a1.AsSpan());
+                ms = SuiteAes128Gcm;
+                return d1;
+            }
+            catch { }
+#endif
+            byte[] a2 = Aad(dom, dir, SuiteAes128CtrHmac, al, outer);
+            byte[] exp = Hmac2(r ? _e2cHmac : _c2eHmac, a2, w, 12, cl);
+            int diff = 0, to = 12 + cl;
+            for (int i = 0; i < TagSize; i++) diff |= w[to + i] ^ exp[i];
+            if (diff != 0) return null;
+            byte[] d2 = new byte[cl];
+            CtrTransform(r, outer, w, 12, d2, 0, cl);
+            ms = SuiteAes128CtrHmac;
+            return d2;
+        }
+    }
+
+    private bool UnpackUp(byte[] w, out string ch, out ulong seq)
+    {
+        ch = null; seq = 0;
+        if (w == null || w.Length < 52 || w.Length > 5242880) return false;
+        int ms;
+        byte[] p = OpenEnv(0x51, false, w.Length - 52, w, 24, out ms);
+        if (p == null) return false;
+        ch = HexEncode(Slice(p, 0, 16));
+        seq = ((ulong)ReadUInt32BE(p, 16) << 32) | ReadUInt32BE(p, 20);
+        return true;
+    }
+
+    private bool UnpackFrame(byte[] wire, int now, bool response, int rejectFlags, int requireFlags, out byte[] plain, out int mode, out int flags, out int suite, out byte[] trace, out byte[] nonce)
     {
         plain = null; mode = 0; flags = 0; suite = 0; trace = null; nonce = null;
         if (wire == null || wire.Length < MinFrameSize || wire.Length > MinFrameSize + MaxFramePayload) return false;
-        if (wire[0] != _magic[0] || wire[1] != _magic[1] || (wire[2] >> 4) != ProtocolVer) return false;
-        mode = wire[2] & 15;
+        int ctLen = wire.Length - 28;
+        int matched;
+        byte[] inner = OpenEnv(0x50, response, ctLen, wire, ctLen, out matched);
+        if (inner == null || inner.Length < HeaderSize) return false;
+        if (inner[0] != _magic[0] || inner[1] != _magic[1] || (inner[2] >> 4) != ProtocolVer) return false;
+        mode = inner[2] & 15;
         if (mode > ModePolicySync) return false;
-        flags = wire[3];
+        flags = inner[3];
         if (((flags & FlagResponse) != 0) != response) return false;
-        suite = wire[4];
-        if (!IsSuiteSupported(suite)) return false;
-        int len = (wire[5] << 16) | (wire[6] << 8) | wire[7];
-        if (len > MaxFramePayload || wire.Length != MinFrameSize + len) return false;
-        if (!BytesMatch(wire, 8, _siteBaseId)) return false;
-        if (Math.Abs((long)(uint)now - ReadUInt32BE(wire, 24)) > 120) return false;
-        nonce = Slice(wire, 24, 12);
-        byte[] dec = new byte[len];
-        object cryptoLock = response ? _e2cCryptoLock : _c2eCryptoLock;
-        lock (cryptoLock)
-        {
-#if NET8_MODERN
-            if (suite == SuiteAes128Gcm)
-            {
-                try
-                {
-                    AesGcm gcm = response ? _e2cGcm : _c2eGcm;
-                    gcm.Decrypt(wire.AsSpan(24, 12), wire.AsSpan(HeaderSize, len), wire.AsSpan(HeaderSize + len, TagSize), dec.AsSpan(), wire.AsSpan(0, HeaderSize));
-                }
-                catch { return false; }
-            }
-            else
-#endif
-            {
-                HMACSHA256 hmac = response ? _e2cHmac : _c2eHmac;
-                byte[] expected = hmac.ComputeHash(wire, 0, HeaderSize + len);
-                int diff = 0;
-                int tagOff = HeaderSize + len;
-                for (int i = 0; i < TagSize; i++) diff |= wire[tagOff + i] ^ expected[i];
-                if (diff != 0) return false;
-                CtrTransform(response, nonce, wire, HeaderSize, dec, 0, len);
-            }
-        }
+        if ((flags & rejectFlags) != 0 || (flags & requireFlags) != requireFlags) return false;
+        suite = inner[4];
+        if (suite != matched || !SuiteOk(suite)) return false;
+        int len = (inner[5] << 16) | (inner[6] << 8) | inner[7];
+        if (len > MaxFramePayload || inner.Length != HeaderSize + len) return false;
+        if (!BytesMatch(inner, 8, _siteBaseId)) return false;
+        if (Math.Abs((long)(uint)now - ReadUInt32BE(inner, 24)) > 120) return false;
+        nonce = Slice(inner, 24, 12);
         if (!response && !RecordReplay(nonce)) return false;
+        byte[] dec = Slice(inner, HeaderSize, len);
         if ((flags & FlagGzip) != 0 && dec.Length > 0)
         {
             dec = GunzipBounded(dec, MaxFramePayload);
             if (dec == null) return false;
         }
-        trace = Slice(wire, 36, 12);
+        trace = Slice(inner, 36, 12);
         plain = dec;
         return true;
     }
@@ -514,39 +564,39 @@ public sealed class NoOneConnector
 
     private byte[] PackFrame(int mode, int flags, int suite, byte[] trace, byte[] plain, byte[] nonce)
     {
-        if (!IsSuiteSupported(suite)) return null;
+        if (!SuiteOk(suite)) return null;
         if (plain == null) plain = new byte[0];
         int len = plain.Length;
         if (len > MaxFramePayload || nonce == null || nonce.Length != 12) return null;
-        byte[] frame = new byte[HeaderSize + len + TagSize];
-        frame[0] = _magic[0];
-        frame[1] = _magic[1];
-        frame[2] = (byte)((ProtocolVer << 4) | (mode & 15));
-        frame[3] = (byte)flags;
-        frame[4] = (byte)suite;
-        frame[5] = (byte)(len >> 16);
-        frame[6] = (byte)(len >> 8);
-        frame[7] = (byte)len;
-        Buffer.BlockCopy(_endpointId, 0, frame, 8, 16);
-        Buffer.BlockCopy(nonce, 0, frame, 24, 12);
-        if (trace != null && trace.Length >= 12) Buffer.BlockCopy(trace, 0, frame, 36, 12);
+        byte[] outer = new byte[12];
+        _rng.GetBytes(outer);
+        byte[] inner = new byte[HeaderSize + len];
+        inner[0] = _magic[0];
+        inner[1] = _magic[1];
+        inner[2] = (byte)((ProtocolVer << 4) | (mode & 15));
+        inner[3] = (byte)flags;
+        inner[4] = (byte)suite;
+        inner[5] = (byte)(len >> 16);
+        inner[6] = (byte)(len >> 8);
+        inner[7] = (byte)len;
+        Buffer.BlockCopy(_endpointId, 0, inner, 8, 16);
+        Buffer.BlockCopy(nonce, 0, inner, 24, 12);
+        if (trace != null && trace.Length >= 12) Buffer.BlockCopy(trace, 0, inner, 36, 12);
+        if (len > 0) Buffer.BlockCopy(plain, 0, inner, HeaderSize, len);
         bool isResp = (flags & FlagResponse) != 0;
-        object cryptoLock = isResp ? _e2cCryptoLock : _c2eCryptoLock;
-        lock (cryptoLock)
+        byte[] frame = new byte[28 + inner.Length];
+        Buffer.BlockCopy(outer, 0, frame, 0, 12);
+        byte[] aad = Aad(0x50, isResp ? (byte)1 : (byte)0, (byte)suite, inner.Length, outer);
+        lock (isResp ? _e2cCryptoLock : _c2eCryptoLock)
         {
 #if NET8_MODERN
             if (suite == SuiteAes128Gcm)
-            {
-                AesGcm gcm = isResp ? _e2cGcm : _c2eGcm;
-                gcm.Encrypt(frame.AsSpan(24, 12), plain.AsSpan(), frame.AsSpan(HeaderSize, len), frame.AsSpan(HeaderSize + len, TagSize), frame.AsSpan(0, HeaderSize));
-            }
+                (isResp ? _e2cGcm : _c2eGcm).Encrypt(outer.AsSpan(), inner.AsSpan(), frame.AsSpan(12, inner.Length), frame.AsSpan(12 + inner.Length, TagSize), aad.AsSpan());
             else
 #endif
             {
-                CtrTransform(isResp, nonce, plain, 0, frame, HeaderSize, len);
-                HMACSHA256 hmac = isResp ? _e2cHmac : _c2eHmac;
-                byte[] tag = hmac.ComputeHash(frame, 0, HeaderSize + len);
-                Buffer.BlockCopy(tag, 0, frame, HeaderSize + len, TagSize);
+                CtrTransform(isResp, outer, inner, 0, frame, 12, inner.Length);
+                Buffer.BlockCopy(Hmac2(isResp ? _e2cHmac : _c2eHmac, aad, frame, 12, inner.Length), 0, frame, 12 + inner.Length, TagSize);
             }
         }
         return frame;
@@ -1208,7 +1258,7 @@ public sealed class NoOneConnector
         Stopwatch sw = Stopwatch.StartNew();
         try
         {
-            bool needsHostHook = IsDotNetContainerInternalPluginId(id) || string.Equals(id, "dotnet.config_audit", StringComparison.OrdinalIgnoreCase);
+            bool needsHostHook = MatchId(id, "dotnet.container", true) || string.Equals(id, "dotnet.config_audit", StringComparison.OrdinalIgnoreCase);
             Dictionary<string, object> hostCtx = BuildHostCtx(id);
             object[] invocation = needsHostHook
                 ? new object[] { "exec", args, o, _hostHook, hostCtx }
@@ -1673,26 +1723,14 @@ public sealed class NoOneConnector
     private static bool GetBool(Dictionary<string, object> map, string key, bool fallback)
     { object v; if (map == null || !map.TryGetValue(key, out v) || v == null) return fallback; if (v is bool) return (bool)v; string s = GetString(map, key); return s == "1" || s == "true"; }
     private static bool IsValidId(string s) { return IsValidIdentifier(s, 64); }
-    private static bool IsPersistentNativePluginId(string id)
+    private static bool MatchId(string id, string p, bool dot)
     {
-        return string.Equals(id, "db.manager", StringComparison.OrdinalIgnoreCase)
-            || (id != null && id.StartsWith("db.manager@", StringComparison.OrdinalIgnoreCase));
+        return id != null && (string.Equals(id, p, StringComparison.OrdinalIgnoreCase)
+            || id.StartsWith(p + "@", StringComparison.OrdinalIgnoreCase)
+            || (dot && id.StartsWith(p + ".", StringComparison.OrdinalIgnoreCase)));
     }
-    private static bool IsInternalPluginId(string id)
-    {
-        return IsPrivilegeInternalPluginId(id) || IsDotNetContainerInternalPluginId(id);
-    }
-    private static bool IsPrivilegeInternalPluginId(string id)
-    {
-        return string.Equals(id, "priv.core", StringComparison.OrdinalIgnoreCase)
-            || (id != null && id.StartsWith("priv.core@", StringComparison.OrdinalIgnoreCase));
-    }
-    private static bool IsDotNetContainerInternalPluginId(string id)
-    {
-        return string.Equals(id, "dotnet.container", StringComparison.OrdinalIgnoreCase)
-            || (id != null && (id.StartsWith("dotnet.container.", StringComparison.OrdinalIgnoreCase)
-                || id.StartsWith("dotnet.container@", StringComparison.OrdinalIgnoreCase)));
-    }
+    private static bool IsPersistentNativePluginId(string id) { return MatchId(id, "db.manager", false); }
+    private static bool IsInternalPluginId(string id) { return MatchId(id, "priv.core", false) || MatchId(id, "dotnet.container", true); }
     private static bool IsValidIdentifier(string s, int max)
     {
         if (string.IsNullOrEmpty(s) || s.Length > max) return false;

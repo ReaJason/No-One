@@ -45,8 +45,8 @@ const (
 	duplexCoalesceIdleWindow               = 1 * time.Millisecond
 	duplexCoalesceMaxWindow                = 4 * time.Millisecond
 	duplexBulkFrameMinBytes                = 4096 + envelope.SessionMinFrameSize
-	duplexChannelTokenSize                 = 16
-	duplexUplinkHeaderSize                 = duplexChannelTokenSize + 8 // 16B ChannelToken + 8B BatchSeq BE
+	duplexChannelTokenSize                 = envelope.DuplexChannelIDSize
+	duplexUplinkHeaderSize                 = envelope.DuplexUplinkHeaderSize // 52B opaque uplink header
 	duplexCloseBatchSeq             uint64 = math.MaxUint64
 	duplexDefaultGraceTimeout              = 30 * time.Second
 	maxLBDuplexDialAttempts                = 6
@@ -55,7 +55,7 @@ const (
 	maxLBDuplexUplinkBurst                 = 8
 )
 
-// HTTPDuplexCarrier implements NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
+// HTTPDuplexCarrier implements NNEP/5.0 opaque binary pipelined HTTPDuplex.
 type HTTPDuplexCarrier struct {
 	cfg           EndpointConfig
 	routes        *EndpointRouteSelector
@@ -140,13 +140,9 @@ func (c *HTTPDuplexCarrier) MaxFrameBytes() int {
 	return envelope.MaxFramePayloadBytes
 }
 
-func makeChannelToken(magic [envelope.MagicSize]byte) ([duplexChannelTokenSize]byte, error) {
+func makeChannelToken() ([duplexChannelTokenSize]byte, error) {
 	var token [duplexChannelTokenSize]byte
-	token[0] = magic[0]
-	token[1] = magic[1]
-	token[2] = 0x3F
-	token[3] = 0x40
-	if _, err := rand.Read(token[4:]); err != nil {
+	if _, err := rand.Read(token[:]); err != nil {
 		return token, err
 	}
 	return token, nil
@@ -181,7 +177,7 @@ func (c *HTTPDuplexCarrier) effectiveGraceTimeout() time.Duration {
 }
 
 func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, error) {
-	token, err := makeChannelToken(c.cfg.Keys.Magic)
+	token, err := makeChannelToken()
 	if err != nil {
 		return nil, false, err
 	}
@@ -316,14 +312,14 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		doneCh:         make(chan struct{}),
 	}
 
-	// Read the initial 64B+ stateless ModeHandshake|FlagResponse frame with caller ctx cancellation.
+	// Read the initial 76B+ opaque stateless ModeHandshake|FlagResponse frame with caller ctx cancellation.
 	stopWatch := context.AfterFunc(ctx, func() {
 		_ = resp.Body.Close()
 		downCancel()
 	})
 	var firstFrame []byte
 	if isBinaryStream {
-		firstFrame, err = readRawStatelessFrame(reader)
+		firstFrame, err = readRawStatelessFrame(reader, c.cfg.Keys.PRK, clientSalt)
 	} else {
 		firstFrame, err = transport.readSSEFrame()
 	}
@@ -345,6 +341,8 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 		upCancel()
 		return nil, false, err
 	}
+	transport.suite = res.suite
+	transport.codec.Store(res.codec)
 
 	transport.wg.Go(transport.uplinkLoop)
 
@@ -359,32 +357,35 @@ func (c *HTTPDuplexCarrier) dialOnce(ctx context.Context) (*DialedStream, bool, 
 	}, false, nil
 }
 
-func readRawStatelessFrame(r *bufio.Reader) ([]byte, error) {
-	var hdrBuf [envelope.HeaderSize]byte
-	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
+func readRawStatelessFrame(r *bufio.Reader, prk [envelope.KeySize]byte, clientSalt [envelope.SessionSaltSize]byte) ([]byte, error) {
+	var lenBuf [4]byte
+	if _, err := io.ReadFull(r, lenBuf[:]); err != nil {
 		return nil, err
 	}
-	hdr, err := envelope.DecodeHeader(hdrBuf[:])
-	if err != nil {
-		return nil, err
+	mask := envelope.DeriveDuplexInitLenMask(prk, clientSalt)
+	for i := range 4 {
+		lenBuf[i] ^= mask[i]
 	}
-	if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
-		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex handshake payload exceeds 1 MiB"}
+	frameLen := binary.BigEndian.Uint32(lenBuf[:])
+	if frameLen < envelope.MinFrameSize || frameLen > envelope.MaxWireFrameSize {
+		return nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex handshake frame length out of bounds"}
 	}
-	frame := make([]byte, envelope.MinFrameSize+int(hdr.PayloadLen))
-	copy(frame[:envelope.HeaderSize], hdrBuf[:])
-	if _, err := io.ReadFull(r, frame[envelope.HeaderSize:]); err != nil {
+	frame := make([]byte, frameLen)
+	if _, err := io.ReadFull(r, frame); err != nil {
 		return nil, err
 	}
 	return frame, nil
 }
 
-func readRawSessionFrameSlab(r *bufio.Reader) (*envelope.Slab, []byte, error) {
+func readRawSessionFrameSlab(r *bufio.Reader, codec *envelope.SessionCodec) (*envelope.Slab, []byte, error) {
+	if codec == nil {
+		return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: "http duplex session codec not bound"}
+	}
 	var hdrBuf [envelope.SessionHeaderSize]byte
 	if _, err := io.ReadFull(r, hdrBuf[:]); err != nil {
 		return nil, nil, err
 	}
-	hdr, err := envelope.DecodeSessionHeader(hdrBuf[:])
+	hdr, err := codec.PeekRecvHeader(hdrBuf[:])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -401,8 +402,8 @@ func readRawSessionFrameSlab(r *bufio.Reader) (*envelope.Slab, []byte, error) {
 	return slab, frame, nil
 }
 
-func readRawSessionFrame(r *bufio.Reader) ([]byte, error) {
-	slab, frame, err := readRawSessionFrameSlab(r)
+func readRawSessionFrame(r *bufio.Reader, codec *envelope.SessionCodec) ([]byte, error) {
+	slab, frame, err := readRawSessionFrameSlab(r, codec)
 	if err != nil {
 		return nil, err
 	}
@@ -412,10 +413,11 @@ func readRawSessionFrame(r *bufio.Reader) ([]byte, error) {
 }
 
 type uplinkItem struct {
-	ctx   context.Context
-	slab  *envelope.Slab
-	wire  []byte
-	errCh chan error
+	ctx       context.Context
+	slab      *envelope.Slab
+	wire      []byte
+	plainMeta byte
+	errCh     chan error
 }
 
 func (u *uplinkItem) releaseSlab() {
@@ -441,6 +443,8 @@ type httpDuplexTransport struct {
 	relayRuntime   *relay.Runtime
 	channelToken   [duplexChannelTokenSize]byte
 	channelID      string
+	suite          envelope.CipherSuite
+	codec          atomic.Pointer[envelope.SessionCodec]
 	binaryDownlink bool
 	respMu         sync.Mutex
 	resp           *http.Response
@@ -476,6 +480,10 @@ func (t *httpDuplexTransport) stickyCookies() *netdial.StickyCookieStore {
 		return nil
 	}
 	return t.stack.StickyCookies()
+}
+
+func (t *httpDuplexTransport) BindSessionCodec(codec *envelope.SessionCodec) {
+	t.codec.Store(codec)
 }
 
 func (t *httpDuplexTransport) ChannelID() string { return t.channelID }
@@ -576,7 +584,7 @@ func (t *httpDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
 			err  error
 		)
 		if t.binaryDownlink {
-			wire, err = readRawSessionFrame(t.reader)
+			wire, err = readRawSessionFrame(t.reader, t.codec.Load())
 		} else {
 			wire, err = t.readSSEFrame()
 		}
@@ -611,7 +619,7 @@ func (t *httpDuplexTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab
 			err  error
 		)
 		if t.binaryDownlink {
-			slab, wire, err = readRawSessionFrameSlab(t.reader)
+			slab, wire, err = readRawSessionFrameSlab(t.reader, t.codec.Load())
 		} else {
 			wire, err = t.readSSEFrame()
 		}
@@ -819,7 +827,7 @@ func (t *httpDuplexTransport) decodeSSEFrame(data []byte) ([]byte, error) {
 	return dst[:n], nil
 }
 
-func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error) {
+func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, plainMeta byte, needAck bool) (<-chan error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -840,7 +848,7 @@ func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelo
 	if needAck {
 		errCh = make(chan error, 1)
 	}
-	item := uplinkItem{ctx: ctx, slab: slab, wire: wire, errCh: errCh}
+	item := uplinkItem{ctx: ctx, slab: slab, wire: wire, plainMeta: plainMeta, errCh: errCh}
 	select {
 	case <-t.doneCh:
 		item.releaseSlab()
@@ -854,7 +862,7 @@ func (t *httpDuplexTransport) EnqueueSlabFrame(ctx context.Context, slab *envelo
 }
 
 func (t *httpDuplexTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
-	return t.EnqueueSlabFrame(ctx, nil, wire, true)
+	return t.EnqueueSlabFrame(ctx, nil, wire, 0, true)
 }
 
 func (t *httpDuplexTransport) WriteFrame(ctx context.Context, wire []byte) error {
@@ -888,17 +896,17 @@ func (t *httpDuplexTransport) batchLimit() int {
 	return duplexBase64BatchMaxBytes
 }
 
-func classifyUplinkFrame(wire []byte) (isWindow, isBulkData bool) {
-	if len(wire) == 0 {
+func classifyUplinkFrame(plainMeta byte, wireLen int) (isWindow, isBulkData bool) {
+	if wireLen == 0 {
 		return false, false
 	}
-	mode := (wire[0] >> 4) & 0x0f
-	flags := wire[0] & 0x0f
+	mode := (plainMeta >> 4) & 0x0f
+	flags := plainMeta & 0x0f
 	if mode == envelope.ModeStreamWindow {
 		return true, false
 	}
 	if mode == envelope.ModeStreamData {
-		return false, (flags&envelope.SessFlagGzip) != 0 || len(wire) >= duplexBulkFrameMinBytes
+		return false, (flags&envelope.SessFlagGzip) != 0 || wireLen >= duplexBulkFrameMinBytes
 	}
 	return false, false
 }
@@ -1040,7 +1048,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 		batch := make([]uplinkItem, 0, 16)
 		batch = append(batch, first)
 		totalBytes := duplexUplinkHeaderSize + len(first.wire)
-		allWindows, hasBulkData := classifyUplinkFrame(first.wire)
+		allWindows, hasBulkData := classifyUplinkFrame(first.plainMeta, len(first.wire))
 
 	drainImmediate:
 		for {
@@ -1055,7 +1063,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 					t.pending = &item
 					break drainImmediate
 				}
-				isWin, isBulk := classifyUplinkFrame(item.wire)
+				isWin, isBulk := classifyUplinkFrame(item.plainMeta, len(item.wire))
 				allWindows = allWindows && isWin
 				hasBulkData = hasBulkData || isBulk
 				batch = append(batch, item)
@@ -1097,7 +1105,7 @@ func (t *httpDuplexTransport) uplinkLoop() {
 						t.pending = &item
 						break coalesceWait
 					}
-					isWin, isBulk := classifyUplinkFrame(item.wire)
+					isWin, isBulk := classifyUplinkFrame(item.plainMeta, len(item.wire))
 					allWindows = allWindows && isWin
 					hasBulkData = hasBulkData || isBulk
 					batch = append(batch, item)
@@ -1120,9 +1128,20 @@ func (t *httpDuplexTransport) uplinkLoop() {
 			stopMicroTimer()
 		}
 
+		framesLen := totalBytes - duplexUplinkHeaderSize
+		upHdr, hdrErr := envelope.PackDuplexUplinkHeader(t.cfg.Keys, t.suite, t.channelToken, batchSeq, framesLen)
+		if hdrErr != nil {
+			t.releaseBatchSeq(batchSeq)
+			<-sem
+			for i := range batch {
+				batch[i].releaseSlab()
+				batch[i].notify(hdrErr)
+			}
+			go func() { _ = t.Close() }()
+			return
+		}
 		payload := make([]byte, totalBytes)
-		copy(payload[:duplexChannelTokenSize], t.channelToken[:])
-		binary.BigEndian.PutUint64(payload[duplexChannelTokenSize:duplexUplinkHeaderSize], batchSeq)
+		copy(payload[:duplexUplinkHeaderSize], upHdr[:])
 		off := duplexUplinkHeaderSize
 		for i := range batch {
 			off += copy(payload[off:], batch[i].wire)
@@ -1605,9 +1624,14 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 	if t.upClient == nil {
 		return
 	}
-	var marker [duplexUplinkHeaderSize]byte
-	copy(marker[:duplexChannelTokenSize], t.channelToken[:])
-	binary.BigEndian.PutUint64(marker[duplexChannelTokenSize:duplexUplinkHeaderSize], duplexCloseBatchSeq)
+	suite := t.suite
+	if !envelope.ValidCipherSuite(suite) {
+		suite = primaryCipherSuite(t.cfg.PreferredSuites)
+	}
+	marker, err := envelope.PackDuplexUplinkHeader(t.cfg.Keys, suite, t.channelToken, duplexCloseBatchSeq, 0)
+	if err != nil {
+		return
+	}
 
 	closeTimeout := time.Second
 	if t.upTimeout > 0 && t.upTimeout < closeTimeout {
@@ -1617,7 +1641,6 @@ func (t *httpDuplexTransport) sendCloseMarker() {
 	defer cancel()
 	targetURL := t.pickEndpoint(ctx)
 	var req *http.Request
-	var err error
 	if t.relayRuntime != nil {
 		lease, lErr := t.relayRuntime.Acquire(ctx)
 		if lErr != nil {

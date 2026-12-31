@@ -29,6 +29,7 @@ import (
 	"github.com/coder/websocket"
 	"golang.org/x/net/http2"
 
+	"noone/internal/comm/envelope"
 	"noone/internal/comm/handshake"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/session"
@@ -189,7 +190,7 @@ func stageNodeConnectorBytes(t *testing.T, client *http.Client, endpoint string,
 	var transferID [8]byte
 	_, _ = rand.Read(transferID[:])
 	stage := make([]byte, 56)
-	copy(stage[0:5], "NNBS\x04")
+	copy(stage[0:5], "NNBS\x05")
 	stage[5] = 1
 	copy(stage[8:16], transferID[:])
 	binary.BigEndian.PutUint16(stage[18:20], 1)
@@ -206,7 +207,7 @@ func stageNodeConnectorBytes(t *testing.T, client *http.Client, endpoint string,
 		t.Fatalf("stage core HTTP status=%d", status)
 	}
 	_, _, _, ackPlain, err := nnep3UnpackStatelessResp(keys, body)
-	if err != nil || string(ackPlain) != "NNBS\x04\x01\x00\x00" {
+	if err != nil || string(ackPlain) != "NNBS\x05\x01\x00\x00" {
 		t.Fatalf("stage core ack=%x err=%v", ackPlain, err)
 	}
 }
@@ -644,7 +645,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			if err != nil {
 				t.Fatalf("challenge unpack: %v", err)
 			}
-			if chFlags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x04\x03\x05\x00")) || len(chPlain) != 24 {
+			if chFlags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x05\x03\x05\x00")) || len(chPlain) != 24 {
 				t.Fatalf("unexpected challenge flags=%#x plain=%x", chFlags, chPlain)
 			}
 
@@ -653,7 +654,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 			// 4. Verify handshake ver=3 + unary echo across all 3 Node suites (0x01, 0x02, 0x03)
 			for _, suite := range []byte{nnep3SuiteAESGCM, nnep3SuiteAESCTRHMAC, nnep3SuiteChaChaPoly} {
-				hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
+				hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(5)})
 				hsWire, err := nnep3PackStateless(keys, nnep3ModeHandshake, 0, suite, hsPlain)
 				if err != nil {
 					t.Fatal(err)
@@ -711,7 +712,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 	}
 
 	inline := make([]byte, 60)
-	copy(inline[0:5], "NNBS\x04")
+	copy(inline[0:5], "NNBS\x05")
 	inline[5] = 2 // OpStageInline
 	inline[6] = 1 // gzip
 	binary.BigEndian.PutUint16(inline[18:20], 1)
@@ -782,7 +783,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 	t.Run("WebSocketTunnelAndMux", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
+		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(5)})
 		authWire, err := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
 		if err != nil {
 			t.Fatal(err)
@@ -847,7 +848,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 		// MUX_HELLO (29B)
 		hello := make([]byte, 29)
-		binary.BigEndian.PutUint16(hello[0:2], 4)
+		binary.BigEndian.PutUint16(hello[0:2], 5)
 		hello[2] = 0
 		binary.BigEndian.PutUint16(hello[3:5], 0x0003)
 		binary.BigEndian.PutUint16(hello[5:7], 128)
@@ -952,18 +953,15 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 
 	// ---- 2. Binary HTTPDuplex (raw_binary=true + out-of-order batch reorder + invalid 403 + close) ----
 	t.Run("BinaryHTTPDuplex", func(t *testing.T) {
-		channelToken := make([]byte, 16)
-		copy(channelToken[0:2], keys.Magic[:])
-		channelToken[2] = 0x3f
-		channelToken[3] = 0x40
-		_, _ = rand.Read(channelToken[4:])
-		clientSalt := make([]byte, 16)
-		_, _ = rand.Read(clientSalt)
+		var channelToken [16]byte
+		_, _ = rand.Read(channelToken[:])
+		var clientSalt [16]byte
+		_, _ = rand.Read(clientSalt[:])
 		openPlain, _ := ntlv.EncodeMap(map[string]any{
 			"op":          "duplex_open",
-			"channel":     hex.EncodeToString(channelToken),
+			"channel":     hex.EncodeToString(channelToken[:]),
 			"suites":      []byte{nnep3SuiteAESGCM},
-			"client_salt": clientSalt,
+			"client_salt": clientSalt[:],
 			"raw_binary":  true,
 		})
 		openWire, _ := nnep3PackStateless(keys, nnep3ModeUnary, nnep3FlagDuplex, nnep3SuiteAESGCM, openPlain)
@@ -979,23 +977,26 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			t.Fatalf("duplex_open status=%d ct=%q", downResp.StatusCode, downResp.Header.Get("Content-Type"))
 		}
 
-		// Read initial 64B+ stateless ModeHandshake response
-		hdr48 := make([]byte, 48)
-		if _, err := io.ReadFull(downResp.Body, hdr48); err != nil {
+		// Read 4B masked init length + initial stateless ModeHandshake response
+		lenPrefix := make([]byte, 4)
+		if _, err := io.ReadFull(downResp.Body, lenPrefix); err != nil {
 			t.Fatal(err)
 		}
-		hsLen := int(hdr48[5])<<16 | int(hdr48[6])<<8 | int(hdr48[7])
-		rest := make([]byte, hsLen+16)
-		if _, err := io.ReadFull(downResp.Body, rest); err != nil {
+		lenMask := envelope.DeriveDuplexInitLenMask(keys.PRK, clientSalt)
+		for i := range 4 {
+			lenPrefix[i] ^= lenMask[i]
+		}
+		hsWire := make([]byte, binary.BigEndian.Uint32(lenPrefix))
+		if _, err := io.ReadFull(downResp.Body, hsWire); err != nil {
 			t.Fatal(err)
 		}
-		_, _, _, hsPlain, err := nnep3UnpackStatelessResp(keys, append(hdr48, rest...))
+		_, _, _, hsPlain, err := nnep3UnpackStatelessResp(keys, hsWire)
 		if err != nil {
 			t.Fatalf("duplex_open resp unpack: %v", err)
 		}
 		hsMap, _ := ntlv.DecodeMap(hsPlain)
 		serverSalt, _ := ntlv.GetBytes(hsMap, "server_salt")
-		sk := nnep3DeriveSessionKeys(keys.PRK, clientSalt, serverSalt, nnep3SuiteAESGCM)
+		sk := nnep3DeriveSessionKeys(keys.PRK, clientSalt[:], serverSalt, nnep3SuiteAESGCM)
 
 		// Prepare two batches: send batch 1 BEFORE batch 0 to verify reorder window
 		echoOpen := append([]byte{0x00, 4}, []byte("echo")...)
@@ -1003,11 +1004,16 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		f1, _ := nnep3PackStateful(sk, 1, nnep3ModeStreamData, nnep3FlagFIN, 1, []byte("binary-duplex-ok"))
 
 		postBatch := func(seq uint64, frames ...[]byte) int {
+			framesLen := 0
+			for _, f := range frames {
+				framesLen += len(f)
+			}
+			hdr52, hdrErr := envelope.PackDuplexUplinkHeader(keys.Env, envelope.SuiteAES128GCM, channelToken, seq, framesLen)
+			if hdrErr != nil {
+				t.Fatal(hdrErr)
+			}
 			var buf bytes.Buffer
-			buf.Write(channelToken)
-			var sb [8]byte
-			binary.BigEndian.PutUint64(sb[:], seq)
-			buf.Write(sb[:])
+			buf.Write(hdr52[:])
 			for _, f := range frames {
 				buf.Write(f)
 			}
@@ -1029,7 +1035,10 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 			if _, err := io.ReadFull(downResp.Body, h9); err != nil {
 				t.Fatal(err)
 			}
-			plen := int(binary.BigEndian.Uint32(h9[5:9]))
+			plen, err := nnep3PeekServerHeaderLen(sk, recvSeq, h9)
+			if err != nil {
+				t.Fatal(err)
+			}
 			body := make([]byte, plen+16)
 			if _, err := io.ReadFull(downResp.Body, body); err != nil {
 				t.Fatal(err)
@@ -1082,7 +1091,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		stageNodeCore(t, h2Client, h2Endpoint, keys)
 		stageNodeMux(t, h2Client, h2Endpoint, keys)
 
-		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(4)})
+		hsPlain, _ := ntlv.EncodeMap(map[string]any{"ver": int32(5)})
 		authWire, _ := nnep3PackStateless(keys, nnep3ModeHandshake, 0, nnep3SuiteAESGCM, hsPlain)
 		pr, pw := io.Pipe()
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)

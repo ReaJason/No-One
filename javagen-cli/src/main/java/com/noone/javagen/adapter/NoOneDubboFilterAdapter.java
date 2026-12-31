@@ -44,12 +44,8 @@ public class NoOneDubboFilterAdapter extends NoOneAdapterBase {
                 return null;
             }
             byte[][] response = new byte[1][];
-            Object connector = getConnector();
-            if (connector == null || (wire[3] & 0x20) != 0) {
-                response[0] = handleBootstrapFrame(wire, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            } else {
-                connector.equals(new Object[]{"frame", wire, response,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+            if (!invokeUnary(wire, response)) {
+                return null;
             }
             return response[0];
         } catch (Throwable ignored) {

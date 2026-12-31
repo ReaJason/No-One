@@ -20,9 +20,9 @@ import java.util.zip.GZIPInputStream;
 
 public abstract class NoOneAdapterBase extends ClassLoader {
 
-    protected static final int NN_MIN_FRAME_SIZE = 64;
-    protected static final int NN_MAX_FRAME_SIZE = 1048640;
-    private static final int NN_MIN_DUPLEX_SIZE = 24;
+    protected static final int NN_MIN_FRAME_SIZE = 76;
+    protected static final int NN_MAX_FRAME_SIZE = 1048652;
+    protected static final int NN_MIN_DUPLEX_UP_SIZE = 52;
 
     protected volatile Object connector;
     private static volatile Object sharedConnector;
@@ -52,13 +52,13 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     private static Object[] frameTransfers;
     private static Object[] respTransfers;
     private static final byte[][] REPLAY_NONCES = new byte[256][];
+    private static final SecureRandom NN_RANDOM = new SecureRandom();
     private static final byte[] BOOT_ID = new byte[8];
     private static volatile byte[][] cachedKeys;
     private static int replayCursor;
-    private static int responseCounter;
 
     static {
-        new SecureRandom().nextBytes(BOOT_ID);
+        NN_RANDOM.nextBytes(BOOT_ID);
     }
 
     protected String cfgTrafficMode() {
@@ -221,192 +221,71 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected static byte[] handleBootstrapFrameChunked(byte[] wire, Object hostHook,
                                                         String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4
-                || (wire[2] & 15) > 8 || (wire[3] & 1) != 0) return null;
-        int suite = wire[4] & 255;
-        if (suite != 1 && suite != 2) return null;
-        byte[] psk = decodeHex(pskHex, 32);
-        if (psk == null) return null;
-        byte[] siteBaseId = resolveSiteBaseId(psk, siteBaseIdHex);
-        if (siteBaseId == null) return null;
-        byte[][] keys = keys(psk, siteBaseId);
-        if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
-        for (int i = 0; i < 12; i++) {
-            if (wire[i + 8] != siteBaseId[i]) return null;
-        }
-        int payloadLen = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
-        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 64) return null;
-        if (Math.abs(System.currentTimeMillis() / 1000L - (beInt(wire, 24) & 0xffffffffL)) > 120L) {
-            return null;
-        }
-        byte[] nonce = Arrays.copyOfRange(wire, 24, 36);
-        byte[] plain = openFrame(suite, keys, wire, nonce, payloadLen);
-        if (plain == null) return null;
-        synchronized (REPLAY_NONCES) {
-            for (int i = 0; i < 256; i++) {
-                if (Arrays.equals(nonce, REPLAY_NONCES[i])) return null;
-            }
-            REPLAY_NONCES[replayCursor] = nonce;
-            replayCursor = (replayCursor + 1) & 255;
-        }
-        int flags = wire[3] & 255;
+        Object[] ctx = decodeBootstrapRequest(wire, pskHex, siteBaseIdHex);
+        if (ctx == null) return null;
+        byte[] psk = (byte[]) ctx[0];
+        byte[] siteBaseId = (byte[]) ctx[1];
+        byte[][] keys = (byte[][]) ctx[2];
+        Object[] rq = (Object[]) ctx[3];
+        int mode = ((Integer) rq[0]).intValue();
+        int flags = ((Integer) rq[1]).intValue();
+        byte[] plain = (byte[]) rq[4];
         if ((flags & 0x20) == 0) {
-            byte[] ch = nnbs(24, 1);
-            ch[6] = 5;
-            putBeInt(ch, 8, runtimeFlags);
-            putBeInt(ch, 12, 262144);
-            System.arraycopy(BOOT_ID, 0, ch, 16, 8);
-            return response(wire, nonce, keys, 0x30, ch);
+            if (sharedConnector != null || (flags & 0x40) != 0) return null;
+            return challenge(rq, keys, runtimeFlags);
         }
-        if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0
-                || plain.length < 6 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 4) {
-            return null;
-        }
+        if (mode != 0) return null;
+        if (plain.length < 6 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 5) return null;
         int op = plain[5] & 255;
         if (op == 4) {
-            if (sharedConnector == null) {
-                byte[] ch = nnbs(24, 1);
-                ch[6] = 5;
-                putBeInt(ch, 8, runtimeFlags);
-                putBeInt(ch, 12, 262144);
-                System.arraycopy(BOOT_ID, 0, ch, 16, 8);
-                return response(wire, nonce, keys, 0x30, ch);
-            }
-            return pullStashedResponse(wire, nonce, keys, plain);
+            if (sharedConnector == null) return challenge(rq, keys, runtimeFlags);
+            return pullStashedResponse(rq, keys, plain);
         }
-        if (plain.length < 56) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+        if (plain.length < 56) return bootstrapError(rq, keys, "chunk_invalid");
         if (op == 3) {
-            if (sharedConnector == null) {
-                byte[] ch = nnbs(24, 1);
-                ch[6] = 5;
-                putBeInt(ch, 8, runtimeFlags);
-                putBeInt(ch, 12, 262144);
-                System.arraycopy(BOOT_ID, 0, ch, 16, 8);
-                return response(wire, nonce, keys, 0x30, ch);
-            }
-            return handleChunkedFrame(wire, nonce, keys, plain);
+            if (sharedConnector == null) return challenge(rq, keys, runtimeFlags);
+            return handleChunkedFrame(rq, keys, plain);
         }
-        if (plain.length < 60 || (op != 1 && op != 2)) return bootstrapError(wire, nonce, keys, "chunk_invalid");
-        int comp = plain[6] & 255;
-        int metaLen = plain[7] & 255;
-        int chunkMeta = beInt(plain, 16);
-        int chunkIndex = chunkMeta >>> 16;
-        int totalChunks = chunkMeta & 65535;
-        int totalPayloadLen = beInt(plain, 20);
-        int payloadOff = 56 + metaLen;
-        String metadata = "";
-        if (comp <= 1 && totalChunks >= 1 && totalChunks <= 64
-                && totalPayloadLen >= 0 && totalPayloadLen <= 262144 && payloadOff <= plain.length) {
-            try { metadata = new String(plain, 56, metaLen, "UTF-8"); } catch (Exception ignored) { }
-        }
-        if (metadata.length() == 0 || metadata.length() > 255
-                || metadata.indexOf('/') >= 0 || metadata.indexOf('[') >= 0 || metadata.indexOf(';') >= 0) {
-            return bootstrapError(wire, nonce, keys, "chunk_invalid");
-        }
-        byte[] digest = Arrays.copyOfRange(plain, 24, 56);
-        byte[] payload = Arrays.copyOfRange(plain, payloadOff, plain.length);
-        byte[] stageBytes;
-        byte[] innerWire = null;
-        if (op == 2) {
-            if (chunkIndex != 0 || totalChunks != 1 || payload.length < 4) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
-            }
-            int connLen = beInt(payload, 0);
-            if (connLen != totalPayloadLen || connLen < 0 || connLen > payload.length - 4) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
-            }
-            stageBytes = Arrays.copyOfRange(payload, 4, connLen + 4);
-            innerWire = Arrays.copyOfRange(payload, connLen + 4, payload.length);
-        } else {
-            if (chunkIndex >= totalChunks || payload.length > 262144) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
-            }
-            Object staged = stageChunk(plain, digest, metadata, payload);
-            if (staged instanceof String) return bootstrapError(wire, nonce, keys, (String) staged);
-            if (staged instanceof Integer) {
-                int nextIndex = ((Integer) staged).intValue();
-                if (nextIndex < 0) return response(wire, nonce, keys, 0x20, nnbs(8, 1));
-                byte[] ack = nnbs(8, 0);
-                ack[6] = (byte) (nextIndex >>> 8);
-                ack[7] = (byte) nextIndex;
-                return response(wire, nonce, keys, 0x20, ack);
-            }
-            stageBytes = (byte[]) staged;
-        }
-        try {
-            byte[] rawBytes = comp == 0 ? stageBytes : decompress(stageBytes);
-            if (!MessageDigest.isEqual(digest, MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
-                return bootstrapError(wire, nonce, keys, "digest_mismatch");
-            }
-            Class type = ((NoOneAdapterBase) hostHook).defineBootstrapClass(metadata, rawBytes);
-            Object conn = type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
-                    .newInstance(new Object[]{psk, siteBaseId, Integer.valueOf(runtimeFlags), op == 2 ? null : hostHook});
-            if (op == 2) {
-                try {
-                    byte[][] holder = new byte[1][];
-                    if (!conn.equals(new Object[]{"frame", innerWire, holder,
-                            Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                        return bootstrapError(wire, nonce, keys, "load_failed");
-                    }
-                    return holder[0];
-                } finally {
-                    try { conn.equals(new Object[]{"shutdown"}); } catch (Throwable ignored) { }
-                }
-            }
-            if (!hostHook.equals(new Object[]{"bootstrap_connector", conn, digest})) {
-                return bootstrapError(wire, nonce, keys, "load_failed");
-            }
-            return response(wire, nonce, keys, 0x20, nnbs(8, 1));
-        } catch (Throwable error) {
-            return bootstrapError(wire, nonce, keys, "load_failed");
-        }
+        return processStagePayload(rq, keys, psk, siteBaseId, hostHook, runtimeFlags);
     }
 
     protected static byte[] handleBootstrapFrame(byte[] wire, Object hostHook,
                                                  String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4
-                || (wire[2] & 15) > 8 || (wire[3] & 1) != 0) return null;
-        int suite = wire[4] & 255;
-        if (suite != 1 && suite != 2) return null;
+        Object[] ctx = decodeBootstrapRequest(wire, pskHex, siteBaseIdHex);
+        if (ctx == null) return null;
+        byte[] psk = (byte[]) ctx[0];
+        byte[] siteBaseId = (byte[]) ctx[1];
+        byte[][] keys = (byte[][]) ctx[2];
+        Object[] rq = (Object[]) ctx[3];
+        int mode = ((Integer) rq[0]).intValue();
+        int flags = ((Integer) rq[1]).intValue();
+        byte[] plain = (byte[]) rq[4];
+        if ((flags & 0x20) == 0) {
+            if (sharedConnector != null || (flags & 0x40) != 0) return null;
+            return challenge(rq, keys, runtimeFlags);
+        }
+        if (mode != 0) return null;
+        if (plain.length < 6 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 5) return null;
+        return processStagePayload(rq, keys, psk, siteBaseId, hostHook, runtimeFlags);
+    }
+
+    private static Object[] decodeBootstrapRequest(byte[] wire, String pskHex, String siteBaseIdHex) {
         byte[] psk = decodeHex(pskHex, 32);
         if (psk == null) return null;
         byte[] siteBaseId = resolveSiteBaseId(psk, siteBaseIdHex);
         if (siteBaseId == null) return null;
         byte[][] keys = keys(psk, siteBaseId);
-        if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
-        for (int i = 0; i < 12; i++) {
-            if (wire[i + 8] != siteBaseId[i]) return null;
-        }
-        int payloadLen = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
-        if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != wire.length - 64) return null;
-        if (Math.abs(System.currentTimeMillis() / 1000L - (beInt(wire, 24) & 0xffffffffL)) > 120L) {
-            return null;
-        }
-        byte[] nonce = Arrays.copyOfRange(wire, 24, 36);
-        byte[] plain = openFrame(suite, keys, wire, nonce, payloadLen);
-        if (plain == null) return null;
-        synchronized (REPLAY_NONCES) {
-            for (int i = 0; i < 256; i++) {
-                if (Arrays.equals(nonce, REPLAY_NONCES[i])) return null;
-            }
-            REPLAY_NONCES[replayCursor] = nonce;
-            replayCursor = (replayCursor + 1) & 255;
-        }
-        int flags = wire[3] & 255;
-        if ((flags & 0x20) == 0) {
-            byte[] ch = nnbs(24, 1);
-            ch[6] = 5;
-            putBeInt(ch, 8, runtimeFlags);
-            putBeInt(ch, 12, 262144);
-            System.arraycopy(BOOT_ID, 0, ch, 16, 8);
-            return response(wire, nonce, keys, 0x30, ch);
-        }
-        if ((flags & 0x21) != 0x20 || (wire[2] & 15) != 0
-                || plain.length < 60 || beInt(plain, 0) != 0x4e4e4253 || plain[4] != 4) {
-            return null;
-        }
+        Object[] rq = unpackFrame(wire, false, keys, true);
+        if (rq == null) return null;
+        return new Object[]{psk, siteBaseId, keys, rq};
+    }
+
+    private static byte[] processStagePayload(Object[] rq, byte[][] keys, byte[] psk, byte[] siteBaseId,
+                                              Object hostHook, int runtimeFlags) {
+        byte[] plain = (byte[]) rq[4];
+        if (plain.length < 56) return bootstrapError(rq, keys, "chunk_invalid");
         int op = plain[5] & 255;
-        if (op != 1 && op != 2) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+        if (op != 1 && op != 2) return bootstrapError(rq, keys, "chunk_invalid");
         int comp = plain[6] & 255;
         int metaLen = plain[7] & 255;
         int chunkMeta = beInt(plain, 16);
@@ -421,7 +300,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         }
         if (metadata.length() == 0 || metadata.length() > 255
                 || metadata.indexOf('/') >= 0 || metadata.indexOf('[') >= 0 || metadata.indexOf(';') >= 0) {
-            return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            return bootstrapError(rq, keys, "chunk_invalid");
         }
         byte[] digest = Arrays.copyOfRange(plain, 24, 56);
         byte[] payload = Arrays.copyOfRange(plain, payloadOff, plain.length);
@@ -429,34 +308,35 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         byte[] innerWire = null;
         if (op == 2) {
             if (chunkIndex != 0 || totalChunks != 1 || payload.length < 4) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                return bootstrapError(rq, keys, "chunk_invalid");
             }
             int connLen = beInt(payload, 0);
-            if (connLen != totalPayloadLen || connLen < 0 || connLen > payload.length - 4) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            if (connLen != totalPayloadLen || connLen < 0
+                    || payload.length < 4 + connLen + NN_MIN_FRAME_SIZE) {
+                return bootstrapError(rq, keys, "chunk_invalid");
             }
             stageBytes = Arrays.copyOfRange(payload, 4, connLen + 4);
             innerWire = Arrays.copyOfRange(payload, connLen + 4, payload.length);
         } else {
             if (chunkIndex >= totalChunks || payload.length > 262144) {
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                return bootstrapError(rq, keys, "chunk_invalid");
             }
             Object staged = stageChunk(plain, digest, metadata, payload);
-            if (staged instanceof String) return bootstrapError(wire, nonce, keys, (String) staged);
+            if (staged instanceof String) return bootstrapError(rq, keys, (String) staged);
             if (staged instanceof Integer) {
                 int nextIndex = ((Integer) staged).intValue();
-                if (nextIndex < 0) return response(wire, nonce, keys, 0x20, nnbs(8, 1));
+                if (nextIndex < 0) return packFrame(0, 0x21, keys, rq, nnbs(8, 1));
                 byte[] ack = nnbs(8, 0);
                 ack[6] = (byte) (nextIndex >>> 8);
                 ack[7] = (byte) nextIndex;
-                return response(wire, nonce, keys, 0x20, ack);
+                return packFrame(0, 0x21, keys, rq, ack);
             }
             stageBytes = (byte[]) staged;
         }
         try {
             byte[] rawBytes = comp == 0 ? stageBytes : decompress(stageBytes);
             if (!MessageDigest.isEqual(digest, MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
-                return bootstrapError(wire, nonce, keys, "digest_mismatch");
+                return bootstrapError(rq, keys, "digest_mismatch");
             }
             Class type = ((NoOneAdapterBase) hostHook).defineBootstrapClass(metadata, rawBytes);
             Object conn = type.getConstructor(new Class[]{byte[].class, byte[].class, Integer.TYPE, Object.class})
@@ -466,7 +346,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                     byte[][] holder = new byte[1][];
                     if (!conn.equals(new Object[]{"frame", innerWire, holder,
                             Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                        return bootstrapError(wire, nonce, keys, "load_failed");
+                        return bootstrapError(rq, keys, "load_failed");
                     }
                     return holder[0];
                 } finally {
@@ -474,12 +354,168 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 }
             }
             if (!hostHook.equals(new Object[]{"bootstrap_connector", conn, digest})) {
-                return bootstrapError(wire, nonce, keys, "load_failed");
+                return bootstrapError(rq, keys, "load_failed");
             }
-            return response(wire, nonce, keys, 0x20, nnbs(8, 1));
+            return packFrame(0, 0x21, keys, rq, nnbs(8, 1));
         } catch (Throwable error) {
-            return bootstrapError(wire, nonce, keys, "load_failed");
+            return bootstrapError(rq, keys, "load_failed");
         }
+    }
+
+    private static byte[] challenge(Object[] rq, byte[][] keys, int runtimeFlags) {
+        byte[] ch = nnbs(24, 1);
+        ch[6] = 5;
+        putBeInt(ch, 8, runtimeFlags);
+        putBeInt(ch, 12, 262144);
+        System.arraycopy(BOOT_ID, 0, ch, 16, 8);
+        return packFrame(((Integer) rq[0]).intValue(), 0x31, keys, rq, ch);
+    }
+
+    private static byte[] packFrame(int mode, int flags, byte[][] keys, Object[] rq, byte[] payload) {
+        int suite = ((Integer) rq[6]).intValue();
+        byte[] worker = (byte[]) rq[5];
+        byte[] trace = (byte[]) rq[2];
+        byte[] outerNonce = new byte[12];
+        NN_RANDOM.nextBytes(outerNonce);
+        byte[] nonce = new byte[12];
+        NN_RANDOM.nextBytes(nonce);
+        putBeInt(nonce, 0, (int) (System.currentTimeMillis() / 1000L));
+        byte[] inner = new byte[48 + payload.length];
+        inner[0] = keys[0][0];
+        inner[1] = keys[0][1];
+        inner[2] = (byte) (0x50 | (mode & 15));
+        inner[3] = (byte) (flags | 1);
+        inner[4] = (byte) suite;
+        inner[5] = (byte) (payload.length >>> 16);
+        inner[6] = (byte) (payload.length >>> 8);
+        inner[7] = (byte) payload.length;
+        System.arraycopy(keys[6], 0, inner, 8, 12);
+        System.arraycopy(worker, 0, inner, 20, 4);
+        System.arraycopy(nonce, 0, inner, 24, 12);
+        System.arraycopy(trace, 0, inner, 36, 12);
+        System.arraycopy(payload, 0, inner, 48, payload.length);
+        byte[] out = new byte[76 + payload.length];
+        System.arraycopy(outerNonce, 0, out, 0, 12);
+        byte[] aad = nnAad(1, suite, inner.length, outerNonce);
+        try {
+            if (suite == 1) {
+                byte[] ct = aesGcm(keys[3], outerNonce, aad, 19, inner, 0, inner.length, true);
+                System.arraycopy(ct, 0, out, 12, ct.length);
+            } else {
+                byte[] enc = aesCtr(keys[3], outerNonce, inner, 0, inner.length, true);
+                System.arraycopy(enc, 0, out, 12, enc.length);
+                byte[] tag = hmac2(keys[4], aad, 0, 19, enc, 0, enc.length);
+                System.arraycopy(tag, 0, out, 12 + enc.length, 16);
+            }
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+        return out;
+    }
+
+    private static Object[] unpackFrame(byte[] wire, boolean expectResp, byte[][] keys, boolean checkReplay) {
+        try {
+            if (wire == null || wire.length < NN_MIN_FRAME_SIZE || wire.length > NN_MAX_FRAME_SIZE) return null;
+            int innerLen = wire.length - 28;
+            byte[] outerNonce = Arrays.copyOfRange(wire, 0, 12);
+            byte[] tag = Arrays.copyOfRange(wire, wire.length - 16, wire.length);
+            byte[] encKey = expectResp ? keys[3] : keys[1];
+            byte[] macKey = expectResp ? keys[4] : keys[2];
+            byte[] inner = null;
+            int matchedSuite = 0;
+            for (int suite = 1; suite <= 2; suite++) {
+                byte[] aad = nnAad(expectResp ? 1 : 0, suite, innerLen, outerNonce);
+                if (suite == 1) {
+                    try {
+                        inner = aesGcm(encKey, outerNonce, aad, 19, wire, 12, innerLen + 16, false);
+                        matchedSuite = 1;
+                        break;
+                    } catch (Throwable ignored) {
+                        inner = null;
+                    }
+                } else {
+                    byte[] expected = hmac2(macKey, aad, 0, 19, wire, 12, innerLen);
+                    if (MessageDigest.isEqual(Arrays.copyOf(expected, 16), tag)) {
+                        inner = aesCtr(encKey, outerNonce, wire, 12, innerLen, false);
+                        matchedSuite = 2;
+                        break;
+                    }
+                }
+            }
+            if (inner == null || inner.length < 48) return null;
+            if (inner[0] != keys[0][0] || inner[1] != keys[0][1]) return null;
+            int ver = (inner[2] & 255) >>> 4;
+            int mode = inner[2] & 15;
+            int flags = inner[3] & 255;
+            int suite = inner[4] & 255;
+            if (ver != 5 || mode > 8 || suite != matchedSuite) return null;
+            if (((flags & 1) != 0) != expectResp) return null;
+            if (!Arrays.equals(Arrays.copyOfRange(inner, 8, 20), keys[6])) return null;
+            int payloadLen = ((inner[5] & 255) << 16) | ((inner[6] & 255) << 8) | (inner[7] & 255);
+            if (payloadLen < 0 || payloadLen > 1048576 || payloadLen != inner.length - 48) return null;
+            byte[] nonce = Arrays.copyOfRange(inner, 24, 36);
+            if (checkReplay && !expectResp) {
+                long nowSec = System.currentTimeMillis() / 1000L;
+                long skew = nowSec - (beInt(inner, 24) & 0xffffffffL);
+                if (skew < -120L || skew > 120L || !acceptReplay(nonce)) return null;
+            }
+            return new Object[]{
+                    Integer.valueOf(mode),
+                    Integer.valueOf(flags),
+                    Arrays.copyOfRange(inner, 36, 48),
+                    nonce,
+                    Arrays.copyOfRange(inner, 48, inner.length),
+                    Arrays.copyOfRange(inner, 20, 24),
+                    Integer.valueOf(suite)};
+        } catch (Throwable error) {
+            return null;
+        }
+    }
+
+    private static boolean acceptReplay(byte[] nonce) {
+        synchronized (REPLAY_NONCES) {
+            for (int i = 0; i < 256; i++) {
+                if (Arrays.equals(nonce, REPLAY_NONCES[i])) return false;
+            }
+            REPLAY_NONCES[replayCursor] = Arrays.copyOf(nonce, nonce.length);
+            replayCursor = (replayCursor + 1) & 255;
+            return true;
+        }
+    }
+
+    private static byte[] nnAad(int dir, int suite, int len, byte[] outerNonce) {
+        byte[] aad = new byte[19];
+        aad[0] = 0x50;
+        aad[1] = (byte) dir;
+        aad[2] = (byte) suite;
+        putBeInt(aad, 3, len);
+        System.arraycopy(outerNonce, 0, aad, 7, 12);
+        return aad;
+    }
+
+    private static byte[] aesGcm(byte[] key16, byte[] nonce12, byte[] aad, int aadLen,
+                                 byte[] src, int off, int len, boolean enc) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec")
+                .getConstructor(new Class[]{Integer.TYPE, byte[].class})
+                .newInstance(new Object[]{Integer.valueOf(128), nonce12});
+        cipher.init(enc ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE,
+                new SecretKeySpec(key16, "AES"), (java.security.spec.AlgorithmParameterSpec) spec);
+        cipher.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE})
+                .invoke(cipher, new Object[]{aad, Integer.valueOf(0), Integer.valueOf(aadLen)});
+        return cipher.doFinal(src, off, len);
+    }
+
+    private static byte[] aesCtr(byte[] key16, byte[] nonce12, byte[] src, int off, int len,
+                                 boolean enc) throws Exception {
+        if (len == 0) return new byte[0];
+        Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+        byte[] iv = new byte[16];
+        System.arraycopy(nonce12, 0, iv, 0, 12);
+        iv[15] = 1;
+        cipher.init(enc ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE,
+                new SecretKeySpec(key16, "AES"), new IvParameterSpec(iv));
+        return cipher.doFinal(src, off, len);
     }
 
     private static Object stageChunk(byte[] plain, byte[] digest, String metadata, byte[] payload) {
@@ -564,11 +600,11 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         if (cur != null && Arrays.equals(psk, cur[5]) && Arrays.equals(siteBaseId, cur[6])) return cur;
         byte[] prk = hmac(siteBaseId, psk, psk.length);
         byte[][] res = new byte[][]{
-                hmac(prk, utf8Bytes("nnep4/magic\1"), 12),
-                hmac(prk, utf8Bytes("nnep4/c2e/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep4/c2e/mac\1"), 14),
-                hmac(prk, utf8Bytes("nnep4/e2c/enc\1"), 14),
-                hmac(prk, utf8Bytes("nnep4/e2c/mac\1"), 14),
+                Arrays.copyOf(hmac(prk, utf8Bytes("nnep5/magic\1"), 12), 2),
+                Arrays.copyOf(hmac(prk, utf8Bytes("nnep5/c2e/enc\1"), 14), 16),
+                hmac(prk, utf8Bytes("nnep5/c2e/mac\1"), 14),
+                Arrays.copyOf(hmac(prk, utf8Bytes("nnep5/e2c/enc\1"), 14), 16),
+                hmac(prk, utf8Bytes("nnep5/e2c/mac\1"), 14),
                 psk, siteBaseId};
         cachedKeys = res;
         return res;
@@ -577,99 +613,16 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     private static byte[] nnbs(int size, int b5) {
         byte[] b = new byte[size];
         putBeInt(b, 0, 0x4e4e4253);
-        b[4] = 4;
+        b[4] = 5;
         b[5] = (byte) b5;
         return b;
     }
 
-    private static byte[] bootstrapError(byte[] req, byte[] reqNonce, byte[][] keys, String code) {
+    private static byte[] bootstrapError(Object[] rq, byte[][] keys, String code) {
         byte[] msg = utf8Bytes(code);
         byte[] plain = nnbs(6 + msg.length, 255);
         System.arraycopy(msg, 0, plain, 6, msg.length);
-        return response(req, reqNonce, keys, 0x30, plain);
-    }
-
-    private static byte[] response(byte[] req, byte[] reqNonce, byte[][] keys, int flags, byte[] plain) {
-        int suite = req[4] & 255;
-        byte[] out = new byte[64 + plain.length];
-        out[0] = keys[0][0];
-        out[1] = keys[0][1];
-        out[2] = (byte) (0x40 | (req[2] & 15));
-        out[3] = (byte) (1 | flags);
-        out[4] = (byte) suite;
-        out[5] = (byte) (plain.length >>> 16);
-        out[6] = (byte) (plain.length >>> 8);
-        out[7] = (byte) plain.length;
-        System.arraycopy(keys[6], 0, out, 8, 12);
-        System.arraycopy(req, 20, out, 20, 4);
-        System.arraycopy(req, 36, out, 36, 12);
-        long now = System.currentTimeMillis();
-        putBeInt(out, 24, (int) (now / 1000L));
-        int ctr;
-        synchronized (REPLAY_NONCES) {
-            ctr = ++responseCounter;
-        }
-        byte[] ts = utf8Bytes(Long.toString(now));
-        byte[] mat = Arrays.copyOf(reqNonce, reqNonce.length + ts.length + 4);
-        System.arraycopy(ts, 0, mat, reqNonce.length, ts.length);
-        putBeInt(mat, mat.length - 4, ctr);
-        System.arraycopy(hmac(keys[4], mat, mat.length), 0, out, 28, 8);
-        sealFrame(suite, keys, out, Arrays.copyOfRange(out, 24, 36), plain);
-        return out;
-    }
-
-    private static byte[] openFrame(int suite, byte[][] keys, byte[] wire, byte[] nonce, int payloadLen) {
-        try {
-            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[1], 16), "AES");
-            if (suite == 1) {
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec")
-                        .getConstructor(new Class[]{Integer.TYPE, byte[].class})
-                        .newInstance(new Object[]{Integer.valueOf(128), nonce});
-                cipher.init(Cipher.DECRYPT_MODE, aesKey, (java.security.spec.AlgorithmParameterSpec) spec);
-                cipher.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE})
-                        .invoke(cipher, new Object[]{wire, Integer.valueOf(0), Integer.valueOf(48)});
-                return cipher.doFinal(wire, 48, payloadLen + 16);
-            }
-            if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, wire.length - 16), 16),
-                    Arrays.copyOfRange(wire, wire.length - 16, wire.length))) return null;
-            byte[] iv = new byte[16];
-            System.arraycopy(nonce, 0, iv, 0, 12);
-            iv[15] = 1;
-            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, aesKey, new IvParameterSpec(iv));
-            return cipher.doFinal(wire, 48, payloadLen);
-        } catch (Throwable error) {
-            return null;
-        }
-    }
-
-    private static void sealFrame(int suite, byte[][] keys, byte[] out, byte[] nonce, byte[] plain) {
-        try {
-            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[3], 16), "AES");
-            if (suite == 1) {
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                Object spec = Class.forName("javax.crypto.spec.GCMParameterSpec")
-                        .getConstructor(new Class[]{Integer.TYPE, byte[].class})
-                        .newInstance(new Object[]{Integer.valueOf(128), nonce});
-                cipher.init(Cipher.ENCRYPT_MODE, aesKey, (java.security.spec.AlgorithmParameterSpec) spec);
-                cipher.getClass().getMethod("updateAAD", new Class[]{byte[].class, Integer.TYPE, Integer.TYPE})
-                        .invoke(cipher, new Object[]{out, Integer.valueOf(0), Integer.valueOf(48)});
-                byte[] ctAndTag = cipher.doFinal(plain, 0, plain.length);
-                System.arraycopy(ctAndTag, 0, out, 48, ctAndTag.length);
-                return;
-            }
-            byte[] iv = new byte[16];
-            System.arraycopy(nonce, 0, iv, 0, 12);
-            iv[15] = 1;
-            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, aesKey, new IvParameterSpec(iv));
-            byte[] enc = cipher.doFinal(plain, 0, plain.length);
-            System.arraycopy(enc, 0, out, 48, enc.length);
-            System.arraycopy(hmac(keys[4], out, out.length - 16), 0, out, out.length - 16, 16);
-        } catch (Exception error) {
-            throw new IllegalStateException(error);
-        }
+        return packFrame(0, 0x31, keys, rq, plain);
     }
 
     protected static byte[] decodeHex(String value, int length) {
@@ -687,10 +640,16 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     }
 
     private static byte[] hmac(byte[] key, byte[] value, int length) {
+        return hmac2(key, value, 0, length, null, 0, 0);
+    }
+
+    private static byte[] hmac2(byte[] key, byte[] a, int aOff, int aLen,
+                                byte[] b, int bOff, int bLen) {
         try {
             Mac mac = Mac.getInstance("HmacSHA256");
             mac.init(new SecretKeySpec(key, "HmacSHA256"));
-            mac.update(value, 0, length);
+            if (aLen > 0) mac.update(a, aOff, aLen);
+            if (bLen > 0) mac.update(b, bOff, bLen);
             return mac.doFinal();
         } catch (Exception error) {
             throw new IllegalStateException(error);
@@ -988,7 +947,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         String parameter = req.getParameter(cfgRequestFieldName);
         if (parameter == null) return null;
         byte[] value = decodeConfiguredPayload(utf8Bytes(parameter));
-        return value != null && value.length >= NN_MIN_DUPLEX_SIZE && value.length <= NN_MAX_FRAME_SIZE ? value : null;
+        return value != null && value.length >= NN_MIN_DUPLEX_UP_SIZE && value.length <= NN_MAX_FRAME_SIZE ? value : null;
     }
 
     protected static byte[] readBodyMultipart(HttpServletRequest req) throws IOException {
@@ -1030,7 +989,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 hasLen = true;
             }
         }
-        if (hasLen && (len < NN_MIN_DUPLEX_SIZE || len > cfgMaxEncodedBodyBytes)) return null;
+        if (hasLen && (len < NN_MIN_DUPLEX_UP_SIZE || len > cfgMaxEncodedBodyBytes)) return null;
         return readStreamCapped(req.getInputStream(), len > 0 && len < 65536 ? (int) len : 8192);
     }
 
@@ -1157,7 +1116,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             if (total > cfgMaxEncodedBodyBytes) return null;
             out.write(buf, 0, n);
         }
-        return total < NN_MIN_DUPLEX_SIZE ? null : out.toByteArray();
+        return total < NN_MIN_DUPLEX_UP_SIZE ? null : out.toByteArray();
     }
 
     private static byte[] readMultipartPart(HttpServletRequest req) {
@@ -1217,45 +1176,101 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         return connector;
     }
 
-    protected static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= NN_MIN_FRAME_SIZE && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1;
+    private static int nowSeconds() {
+        return (int) (System.currentTimeMillis() / 1000L);
     }
 
-    protected boolean invokeUnary(byte[] body, byte[][] holder) {
+    private static byte[][] configuredKeys() {
+        byte[] psk = decodeHex(cfgPskHex(), 32);
+        if (psk == null) return null;
+        byte[] siteBaseId = resolveSiteBaseId(psk, cfgSiteBaseIdHex());
+        if (siteBaseId == null) return null;
+        return keys(psk, siteBaseId);
+    }
+
+    protected boolean validUpgrade(byte[] wire) {
+        if (wire == null || wire.length < NN_MIN_FRAME_SIZE || wire.length > NN_MAX_FRAME_SIZE) return false;
         try {
             Object current = getConnector();
-            if (current == null || (body != null && body.length >= NN_MIN_FRAME_SIZE && (body[3] & 0x20) != 0)) {
-                byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-                if (response == null) return false;
-                holder[0] = response;
-                return true;
+            if (current != null) {
+                Object[] out = new Object[1];
+                if (!current.equals(new Object[]{"_unpack", wire, Boolean.FALSE,
+                        Integer.valueOf(nowSeconds()), "peek", out})
+                        || !(out[0] instanceof Object[])) return false;
+                Object[] frame = (Object[]) out[0];
+                return ((Integer) frame[0]).intValue() == 1
+                        && (((Integer) frame[1]).intValue() & 0x61) == 0;
             }
-            return body != null && current.equals(new Object[]{"frame", body, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) && holder[0] != null;
+            byte[][] keys = configuredKeys();
+            if (keys == null) return false;
+            Object[] frame = unpackFrame(wire, false, keys, false);
+            return frame != null && ((Integer) frame[0]).intValue() == 1
+                    && (((Integer) frame[1]).intValue() & 0x61) == 0;
         } catch (Throwable error) {
             return false;
         }
     }
 
+    protected boolean isUpgradeResponse(byte[] wire) {
+        if (wire == null || wire.length < NN_MIN_FRAME_SIZE || wire.length > NN_MAX_FRAME_SIZE) return false;
+        byte[][] keys = configuredKeys();
+        if (keys == null) return false;
+        Object[] frame = unpackFrame(wire, true, keys, false);
+        return frame != null && ((Integer) frame[0]).intValue() == 1;
+    }
+
+    protected boolean invokeUnary(byte[] body, byte[][] holder) {
+        if (holder == null) return false;
+        try {
+            Object current = getConnector();
+            if (current != null) {
+                boolean handled = current.equals(new Object[]{"frame", body, holder,
+                        Integer.valueOf(nowSeconds())});
+                if (handled && holder[0] != null) return true;
+            }
+            byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+            if (response == null) return false;
+            holder[0] = response;
+            return true;
+        } catch (Throwable error) {
+            return false;
+        }
+    }
+
+    private static int peekFrameFlags(byte[] wire) {
+        try {
+            byte[][] keys = configuredKeys();
+            if (keys == null) return -1;
+            Object[] frame = unpackFrame(wire, false, keys, false);
+            return frame == null ? -1 : ((Integer) frame[1]).intValue();
+        } catch (Throwable error) {
+            return -1;
+        }
+    }
+
     private boolean dispatchBody(Object httpReq, Object httpResp, byte[] body) throws Exception {
-        Object conn = getConnector();
         byte[][] holder = new byte[1][];
-        if ((body[3] & 0x40) != 0) {
-            Object bridge = streamBridge;
-            if (bridge != null && conn != null && bridge.equals(new Object[]{"handle_duplex", body,
-                    httpReq, httpResp, duplexFormat(), holder})) {
+        int flags = peekFrameFlags(body);
+        Object bridge = streamBridge;
+        if (body != null && body.length >= NN_MIN_DUPLEX_UP_SIZE
+                && body.length <= NN_MAX_FRAME_SIZE && (flags < 0 || (flags & 0x40) != 0)) {
+            Object current = getConnector();
+            if (bridge != null && current != null
+                    && bridge.equals(new Object[]{"handle_duplex", body, httpReq, httpResp,
+                            duplexFormat(), holder})) {
                 if (holder[0] != null) writeConfiguredResponse((HttpServletResponse) httpResp, holder[0]);
                 return true;
             }
             return false;
         }
-        if (body.length < NN_MIN_FRAME_SIZE) return false;
-        if (conn == null || (body[3] & 0x20) != 0) {
-            holder[0] = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-        } else {
-            conn.equals(new Object[]{"frame", body, holder, Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+        if (body == null || body.length < NN_MIN_FRAME_SIZE || body.length > NN_MAX_FRAME_SIZE) return false;
+        if (flags >= 0 && (flags & 0x20) != 0) {
+            byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+            if (response == null) return false;
+            writeConfiguredResponse((HttpServletResponse) httpResp, response);
+            return true;
         }
-        if (holder[0] == null) return false;
+        if (!invokeUnary(body, holder) || holder[0] == null) return false;
         writeConfiguredResponse((HttpServletResponse) httpResp, holder[0]);
         return true;
     }
@@ -1263,7 +1278,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected void handleNnepStandalone(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE || !dispatchBody(httpReq, httpResp, body)) {
+            if (body == null || body.length < NN_MIN_DUPLEX_UP_SIZE || body.length > NN_MAX_FRAME_SIZE || !dispatchBody(httpReq, httpResp, body)) {
                 writeFallbackResponse(httpResp);
             }
         } catch (Throwable t) {
@@ -1274,7 +1289,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
     protected void handleNnepPipeline(HttpServletRequest httpReq, HttpServletResponse httpResp) throws IOException {
         try {
             byte[] body = readBody(httpReq);
-            if (body == null || body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE) {
+            if (body == null || body.length < NN_MIN_DUPLEX_UP_SIZE || body.length > NN_MAX_FRAME_SIZE) {
                 writeNnepResponse(httpResp, 400, null);
             } else if (!dispatchBody(httpReq, httpResp, body)) {
                 writeNnepResponse(httpResp, 403, null);
@@ -1310,7 +1325,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         writeResponseBody(resp, body, cfgRespStatus);
     }
 
-    private static byte[] handleChunkedFrame(byte[] wire, byte[] nonce, byte[][] keys, byte[] plain) {
+    private static byte[] handleChunkedFrame(Object[] rq, byte[][] keys, byte[] plain) {
         int comp = plain[6] & 255;
         int metaLen = plain[7] & 255;
         int chunkMeta = beInt(plain, 16);
@@ -1318,8 +1333,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         int totalChunks = chunkMeta & 65535;
         int totalPayloadLen = beInt(plain, 20);
         if (comp != 0 || metaLen != 0 || totalChunks < 1 || totalChunks > 300 || chunkIndex >= totalChunks
-                || totalPayloadLen < 64 || totalPayloadLen > 524288 || plain.length <= 56) {
-            return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                || totalPayloadLen < NN_MIN_FRAME_SIZE || totalPayloadLen > 524288 || plain.length <= 56) {
+            return bootstrapError(rq, keys, "chunk_invalid");
         }
         byte[] transferId = Arrays.copyOfRange(plain, 8, 16);
         byte[] digest = Arrays.copyOfRange(plain, 24, 56);
@@ -1349,7 +1364,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 }
             }
             if (slot < 0) {
-                if (chunkIndex != 0 || freeSlot < 0) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                if (chunkIndex != 0 || freeSlot < 0) return bootstrapError(rq, keys, "chunk_invalid");
                 slot = freeSlot;
                 transfers[slot] = new Object[]{transferId, digest,
                         new int[]{totalChunks, totalPayloadLen, 0}, "f", new byte[totalChunks][], Long.valueOf(now)};
@@ -1359,7 +1374,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
             byte[][] chunks = (byte[][]) transfer[4];
             if (chunks[chunkIndex] != null && !Arrays.equals(chunks[chunkIndex], payload)) {
                 transfers[slot] = null;
-                return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                return bootstrapError(rq, keys, "chunk_invalid");
             }
             chunks[chunkIndex] = payload;
             int total = 0;
@@ -1368,12 +1383,12 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                     byte[] ack = nnbs(8, 0);
                     ack[6] = (byte) (i >>> 8);
                     ack[7] = (byte) i;
-                    return response(wire, nonce, keys, 0x20, ack);
+                    return packFrame(0, 0x21, keys, rq, ack);
                 }
                 total += chunks[i].length;
             }
             transfers[slot] = null;
-            if (total != totalPayloadLen) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+            if (total != totalPayloadLen) return bootstrapError(rq, keys, "chunk_invalid");
             assembled = new byte[totalPayloadLen];
             for (int i = 0, off = 0; i < totalChunks; i++) {
                 System.arraycopy(chunks[i], 0, assembled, off, chunks[i].length);
@@ -1382,17 +1397,17 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         }
         try {
             if (!MessageDigest.isEqual(digest, MessageDigest.getInstance("SHA-256").digest(assembled))) {
-                return bootstrapError(wire, nonce, keys, "digest_mismatch");
+                return bootstrapError(rq, keys, "digest_mismatch");
             }
             byte[][] holder = new byte[1][];
             Object conn = sharedConnector;
             if (conn == null || !conn.equals(new Object[]{"frame", assembled, holder,
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
-                return bootstrapError(wire, nonce, keys, "exec_failed");
+                return bootstrapError(rq, keys, "exec_failed");
             }
             return holder[0];
         } catch (Throwable error) {
-            return bootstrapError(wire, nonce, keys, "exec_failed");
+            return bootstrapError(rq, keys, "exec_failed");
         }
     }
 
@@ -1410,8 +1425,8 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         }
     }
 
-    private static byte[] pullStashedResponse(byte[] wire, byte[] nonce, byte[][] keys, byte[] plain) {
-        if (plain.length != 18) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+    private static byte[] pullStashedResponse(Object[] rq, byte[][] keys, byte[] plain) {
+        if (plain.length != 18) return bootstrapError(rq, keys, "chunk_invalid");
         byte[] respId = Arrays.copyOfRange(plain, 6, 14);
         int offset = beInt(plain, 14);
         byte[] stored = null;
@@ -1427,7 +1442,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 }
                 if (entry != null && Arrays.equals((byte[]) entry[0], respId)) {
                     byte[] data = (byte[]) entry[1];
-                    if (offset < 0 || offset >= data.length) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+                    if (offset < 0 || offset >= data.length) return bootstrapError(rq, keys, "chunk_invalid");
                     stored = data;
                     end = Math.min(offset + 1800, data.length);
                     entry[2] = Long.valueOf(now);
@@ -1436,25 +1451,24 @@ public abstract class NoOneAdapterBase extends ClassLoader {
                 }
             }
         }
-        if (stored == null) return bootstrapError(wire, nonce, keys, "chunk_invalid");
+        if (stored == null) return bootstrapError(rq, keys, "chunk_invalid");
         int sliceLen = end - offset;
         byte[] outPlain = nnbs(22 + sliceLen, 4);
         System.arraycopy(respId, 0, outPlain, 6, 8);
         putBeInt(outPlain, 14, stored.length);
         putBeInt(outPlain, 18, offset);
         System.arraycopy(stored, offset, outPlain, 22, sliceLen);
-        return response(wire, nonce, keys, 0x20, outPlain);
+        return packFrame(0, 0x21, keys, rq, outPlain);
     }
 
     private static byte[] stashOversizedResponse(byte[] outWire) {
-        if (outWire == null || outWire.length < 64 || (outWire[3] & 0x20) != 0) return outWire;
-        byte[] psk = decodeHex(cfgPskHex(), 32);
-        if (psk == null) return outWire;
-        byte[] siteBaseId = resolveSiteBaseId(psk, cfgSiteBaseIdHex());
-        if (siteBaseId == null) return outWire;
-        byte[][] ks = keys(psk, siteBaseId);
+        byte[][] ks = configuredKeys();
+        if (ks == null) return outWire;
+        Object[] rq = unpackFrame(outWire, true, ks, false);
+        if (rq == null) rq = unpackFrame(outWire, false, ks, false);
+        if (rq == null || (((Integer) rq[1]).intValue() & 0x20) != 0) return outWire;
         byte[] respId = new byte[8];
-        new SecureRandom().nextBytes(respId);
+        NN_RANDOM.nextBytes(respId);
         Object[] transfers = respTransfers();
         synchronized (transfers) {
             long now = System.currentTimeMillis();
@@ -1483,14 +1497,12 @@ public abstract class NoOneAdapterBase extends ClassLoader {
         putBeInt(outPlain, 14, outWire.length);
         putBeInt(outPlain, 18, 0);
         System.arraycopy(outWire, 0, outPlain, 22, sliceLen);
-        byte[] reqHdr = Arrays.copyOf(outWire, 48);
-        reqHdr[2] = 0x40;
-        return response(reqHdr, Arrays.copyOfRange(outWire, 24, 36), ks, 0x20, outPlain);
+        return packFrame(0, 0x21, ks, rq, outPlain);
     }
 
     protected static void writeConfiguredResponseHeader(HttpServletResponse resp, byte[] wire) throws IOException {
         byte[] encoded = encodeConfiguredPayload(wire, null);
-        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & 0x20) == 0) {
+        if (encoded.length > 4096 && wire != null && wire.length >= NN_MIN_FRAME_SIZE) {
             wire = stashOversizedResponse(wire);
             encoded = encodeConfiguredPayload(wire, null);
         }
@@ -1504,7 +1516,7 @@ public abstract class NoOneAdapterBase extends ClassLoader {
 
     protected static void writeConfiguredResponseCookie(HttpServletResponse resp, byte[] wire) throws IOException {
         byte[] encoded = encodeConfiguredPayload(wire, null);
-        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & 0x20) == 0) {
+        if (encoded.length > 4096 && wire != null && wire.length >= NN_MIN_FRAME_SIZE) {
             wire = stashOversizedResponse(wire);
             encoded = encodeConfiguredPayload(wire, null);
         }

@@ -26,7 +26,7 @@ public static class StageHarness
 
     private static Dictionary<string, object> Handshake()
     {
-        return Call(new Dictionary<string, object> { { "ver", 4 } });
+        return Call(new Dictionary<string, object> { { "ver", 5 } });
     }
 
     private static bool Staged(Dictionary<string, object> response)

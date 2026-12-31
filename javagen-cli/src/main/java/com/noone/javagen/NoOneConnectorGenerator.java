@@ -74,7 +74,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         String[] respHeaders = shellToolConfig.getRespHeaders() == null ? new String[0] : shellToolConfig.getRespHeaders();
         String[] respExtraFields = shellToolConfig.getRespExtraFields() == null ? new String[0] : shellToolConfig.getRespExtraFields();
         int maxEncodedBody = shellToolConfig.getMaxEncodedBodyBytes() <= 0
-                ? 1048640
+                ? 1048652
                 : shellToolConfig.getMaxEncodedBodyBytes();
         int respStatus = shellToolConfig.getRespStatus() <= 0 ? 200 : shellToolConfig.getRespStatus();
         int fbStatus = shellToolConfig.getFallbackStatus() <= 0 ? 200 : shellToolConfig.getFallbackStatus();
@@ -396,6 +396,9 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
                 matchMethod = netty ? "matchesNettyRequestHeader" : "matchesTrafficWebFluxHeader";
             }
             if (netty) {
+                if (nonBodyReq || nonBodyResp) {
+                    replaceMethod(childNode, baseNode, "handleBootstrapFrame", "handleBootstrapFrameChunked");
+                }
                 replaceMethod(childNode, baseNode, "matchesNettyRequestShape", "matchesNettyRequestShape" + requestShape.substring("matchesRequestShape".length()));
                 replaceMethod(childNode, baseNode, "matchesNettyRequest", matchMethod);
                 if ("matchesNettyRequestRules".equals(matchMethod)) {
@@ -968,7 +971,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         scalars.put("cfgRequestFieldName", valueOrDefault(config.getRequestFieldName(), "payload"));
         scalars.put("cfgReqLeftAnchor", valueOrDefault(config.getRequestLeftAnchor(), ""));
         scalars.put("cfgReqRightAnchor", valueOrDefault(config.getRequestRightAnchor(), ""));
-        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048640 : config.getMaxEncodedBodyBytes()));
+        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048652 : config.getMaxEncodedBodyBytes()));
         scalars.put("cfgRespStatus", Integer.valueOf(config.getRespStatus() <= 0 ? 200 : config.getRespStatus()));
         scalars.put("cfgRespContentType", valueOrDefault(config.getRespContentType(), "application/octet-stream"));
         scalars.put("cfgRespHasCacheControl", Integer.valueOf(config.isRespHasCacheControl() ? 1 : 0));
@@ -1047,7 +1050,7 @@ public class NoOneConnectorGenerator extends ByteBuddyShellGenerator<NoOneConnec
         scalars.put("cfgReqRightAnchor", valueOrDefault(config.getRequestRightAnchor(), ""));
         scalars.put("cfgReqFileName", valueOrDefault(config.getReqFileName(), ""));
         scalars.put("cfgReqPartContentType", valueOrDefault(config.getReqPartContentType(), ""));
-        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048640 : config.getMaxEncodedBodyBytes()));
+        scalars.put("cfgMaxEncodedBodyBytes", Integer.valueOf(config.getMaxEncodedBodyBytes() <= 0 ? 1048652 : config.getMaxEncodedBodyBytes()));
         scalars.put("cfgRespStatus", Integer.valueOf(config.getRespStatus() <= 0 ? 200 : config.getRespStatus()));
         scalars.put("cfgRespContentType", valueOrDefault(config.getRespContentType(), "application/octet-stream"));
         scalars.put("cfgRespHasCacheControl", Integer.valueOf(config.isRespHasCacheControl() ? 1 : 0));

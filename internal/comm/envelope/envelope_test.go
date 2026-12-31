@@ -93,7 +93,7 @@ func TestPackUnpackStatelessAllSuitesAndTamperRejection(t *testing.T) {
 				Nonce:       nonce,
 				TraceID:     traceID,
 			}
-			plain := []byte("hello nnep/3.0 payload for " + suite.String())
+			plain := []byte("hello nnep/5.0 payload for " + suite.String())
 			wire, err := PackFrame(keys, hdr, plain)
 			if err != nil {
 				t.Fatalf("PackFrame: %v", err)
@@ -101,11 +101,16 @@ func TestPackUnpackStatelessAllSuitesAndTamperRejection(t *testing.T) {
 			if len(wire) != MinFrameSize+len(plain) {
 				t.Fatalf("wire len = %d, want %d", len(wire), MinFrameSize+len(plain))
 			}
-			if MinFrameSize != 64 || HeaderSize != 48 || TraceIDSize != 12 {
-				t.Fatalf("unexpected NNEP/3.0 header constants: %d %d %d", HeaderSize, MinFrameSize, TraceIDSize)
+			if MinFrameSize != 76 || HeaderSize != 48 || OuterNonceSize != 12 || TraceIDSize != 12 {
+				t.Fatalf("unexpected NNEP/5.0 header constants: %d %d %d %d", HeaderSize, MinFrameSize, OuterNonceSize, TraceIDSize)
 			}
-			if wire[2] != (ProtocolVer<<4)|ModeUnaryRPC || wire[4] != uint8(suite) {
-				t.Fatalf("unexpected wire header bytes: verMode=0x%02x suite=0x%02x", wire[2], wire[4])
+			// Opaque wire frame must NOT expose plaintext magic or version/suite prefix.
+			wire2, err := PackFrame(keys, hdr, plain)
+			if err != nil {
+				t.Fatalf("PackFrame second: %v", err)
+			}
+			if bytes.Equal(wire[:OuterNonceSize], wire2[:OuterNonceSize]) || bytes.Equal(wire[OuterNonceSize:OuterNonceSize+16], wire2[OuterNonceSize:OuterNonceSize+16]) {
+				t.Fatal("identical inputs produced identical opaque wire prefix")
 			}
 
 			replay := NewReplayCache()
@@ -141,24 +146,24 @@ func TestPackUnpackStatelessAllSuitesAndTamperRejection(t *testing.T) {
 				t.Fatalf("expected ErrTimestampSkew, got %v", err)
 			}
 
-			// Direction mismatch must be rejected
+			// Direction mismatch must fail opaque authentication (keys & implicit AAD differ)
 			if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
 				ExpectResponse: true,
 				NowUnix:        now,
-			}); !errors.Is(err, ErrDirectionMismatch) {
-				t.Fatalf("expected ErrDirectionMismatch, got %v", err)
+			}); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on wrong direction, got %v", err)
 			}
 
-			// AAD tamper (TraceID byte at offset 36)
-			tamperedAAD := append([]byte(nil), wire...)
-			tamperedAAD[36] ^= 0x01
-			if _, _, err := UnpackFrame(keys, tamperedAAD, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
-				t.Fatalf("expected ErrAuthFailed on AAD tamper, got %v", err)
+			// Outer nonce tamper (offset 0)
+			tamperedNonce := append([]byte(nil), wire...)
+			tamperedNonce[0] ^= 0x01
+			if _, _, err := UnpackFrame(keys, tamperedNonce, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on outer nonce tamper, got %v", err)
 			}
 
-			// Ciphertext tamper
+			// Encrypted header / ciphertext tamper
 			tamperedCT := append([]byte(nil), wire...)
-			tamperedCT[HeaderSize] ^= 0x80
+			tamperedCT[OuterNonceSize+36] ^= 0x80
 			if _, _, err := UnpackFrame(keys, tamperedCT, UnpackOptions{ExpectResponse: false, NowUnix: now}); !errors.Is(err, ErrAuthFailed) {
 				t.Fatalf("expected ErrAuthFailed on ciphertext tamper, got %v", err)
 			}
@@ -170,7 +175,7 @@ func TestPackUnpackStatelessAllSuitesAndTamperRejection(t *testing.T) {
 				t.Fatalf("expected ErrAuthFailed on tag tamper, got %v", err)
 			}
 
-			// Empty payload frame is exactly 64 bytes
+			// Empty payload frame is exactly 76 bytes
 			emptyNonce, _ := MakeStatelessNonce(now)
 			emptyWire, err := PackFrame(keys, Header{Mode: ModeKeepalive, CipherSuite: suite, EndpointID: ep, Nonce: emptyNonce}, nil)
 			if err != nil {
@@ -242,6 +247,14 @@ func TestSessionCodecAllSuitesInPlaceAndOrdering(t *testing.T) {
 				bad[0] ^= 0x01
 				if _, _, err := server.OpenInPlace(bad); !errors.Is(err, ErrAuthFailed) {
 					t.Fatalf("expected ErrAuthFailed on tampered session header, got %v", err)
+				}
+
+				peekHdr, err := server.PeekRecvHeader(wireCopy[:SessionHeaderSize])
+				if err != nil {
+					t.Fatalf("PeekRecvHeader %d: %v", i, err)
+				}
+				if peekHdr.Mode != ModeStreamData || peekHdr.Flags != SessFlagFIN || peekHdr.StreamID != uint32(i) || int(peekHdr.PayloadLen) != len(p) {
+					t.Fatalf("unexpected peeked session header: %+v", peekHdr)
 				}
 
 				hdr, plain, err := server.OpenInPlace(wireCopy)
@@ -326,4 +339,47 @@ func TestReplayCacheRingEvictionAndConcurrency(t *testing.T) {
 		})
 	}
 	wg.Wait()
+}
+
+func TestDuplexUplinkHeaderOpaqueAndTamperRejection(t *testing.T) {
+	keys, _ := testKeys(t)
+	var chID [DuplexChannelIDSize]byte
+	_, _ = rand.Read(chID[:])
+	for _, suite := range allCipherSuites {
+		t.Run(suite.String(), func(t *testing.T) {
+			hdr1, err := PackDuplexUplinkHeader(keys, suite, chID, 42, 128)
+			if err != nil {
+				t.Fatalf("PackDuplexUplinkHeader: %v", err)
+			}
+			hdr2, err := PackDuplexUplinkHeader(keys, suite, chID, 42, 128)
+			if err != nil {
+				t.Fatalf("PackDuplexUplinkHeader second: %v", err)
+			}
+			if bytes.Equal(hdr1[:OuterNonceSize], hdr2[:OuterNonceSize]) || bytes.Equal(hdr1[OuterNonceSize:OuterNonceSize+16], hdr2[OuterNonceSize:OuterNonceSize+16]) {
+				t.Fatal("duplicate duplex uplink header prefix")
+			}
+			wire := append(hdr1[:], make([]byte, 128)...)
+			gotCh, gotSeq, gotSuite, err := UnpackDuplexUplinkHeader(keys, wire)
+			if err != nil {
+				t.Fatalf("UnpackDuplexUplinkHeader: %v", err)
+			}
+			if gotCh != chID || gotSeq != 42 || gotSuite != suite {
+				t.Fatalf("mismatch: ch=%x seq=%d suite=%v", gotCh, gotSeq, gotSuite)
+			}
+			// Truncating frames breaks framesLen implicit AAD
+			if _, _, _, err := UnpackDuplexUplinkHeader(keys, wire[:len(wire)-1]); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("expected ErrAuthFailed on length mismatch, got %v", err)
+			}
+			// Cross-domain confusion: stateless frame must NOT open as duplex uplink
+			nonce, _ := MakeStatelessNonce(1800000000)
+			ep := MakeEndpointID(keys.SiteBaseID, [WorkerSubIDSize]byte{})
+			stateless, err := PackFrame(keys, Header{Mode: ModeUnaryRPC, CipherSuite: suite, EndpointID: ep, Nonce: nonce}, []byte("hello"))
+			if err != nil {
+				t.Fatalf("PackFrame: %v", err)
+			}
+			if _, _, _, err := UnpackDuplexUplinkHeader(keys, stateless); !errors.Is(err, ErrAuthFailed) {
+				t.Fatalf("stateless frame wrongly accepted as duplex uplink: %v", err)
+			}
+		})
+	}
 }

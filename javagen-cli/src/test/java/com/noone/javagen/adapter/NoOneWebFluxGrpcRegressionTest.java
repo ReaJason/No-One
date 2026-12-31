@@ -136,7 +136,7 @@ class NoOneWebFluxGrpcRegressionTest {
                             .responseSingle((response, bytes) -> Mono.just(response.status().code()))
                             .block(Duration.ofSeconds(5));
                     assertEquals(400, truncatedStatus);
-                    byte[] invalidUp = Nnep2TestVectors.duplexUpBinary(token, 0L, new byte[]{0, 1});
+                    byte[] invalidUp = Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, 0L, new byte[]{0, 1});
                     Integer invalidStatus = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                             .protocol(HttpProtocol.HTTP11)
                             .post().uri("/")
@@ -248,7 +248,7 @@ class NoOneWebFluxGrpcRegressionTest {
                         .responseContent().subscribe();
                 try {
                     awaitState(bridge, false);
-                    byte[] upBody = Nnep2TestVectors.duplexUpBinary(token, 0L, new byte[]{1});
+                    byte[] upBody = Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, 0L, new byte[]{1});
                     Integer status = HttpClient.create().baseUrl("http://127.0.0.1:" + server.port())
                             .protocol(HttpProtocol.HTTP11).post().uri("/")
                             .send(Mono.just(Unpooled.wrappedBuffer(upBody)))
@@ -433,7 +433,7 @@ class NoOneWebFluxGrpcRegressionTest {
                 assertNotNull(sess, "WebFlux gRPC 未收到 session_open 响应");
                 List<Record> records = readRecords(collected.toByteArray());
                 assertEquals(grpcWeb ? 4 : 3, records.size());
-                assertEquals(1, records.get(0).payload[2] & 15);
+                assertEquals(1, Nnep2TestVectors.unpackResponseFrame(records.get(0).payload, PSK, SITE_BASE_ID).mode);
                 Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(records.get(1).payload);
                 assertEquals(3, f1.mode);
                 assertArrayEquals(payload, f1.payload);
@@ -502,6 +502,10 @@ class NoOneWebFluxGrpcRegressionTest {
                     if ("mux_open_duplex_io".equals(failure) && "mux_open_duplex".equals(command[0])
                             && calls.getAndIncrement() == 0) {
                         throw new IOException("mux_open_duplex");
+                    }
+                    if ("mux_duplex_up".equals(failure) && "mux_duplex_up".equals(command[0])) {
+                        if (calls.getAndIncrement() == 0) return delegate.equals(command);
+                        throw new IllegalStateException(failure);
                     }
                     if (failure.equals(command[0]) && calls.getAndIncrement() == 0) {
                         throw new IllegalStateException(failure);

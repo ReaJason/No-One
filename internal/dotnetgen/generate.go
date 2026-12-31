@@ -1524,7 +1524,7 @@ func renderGuides(opts Options, methods []string, filename string) (string, stri
 		deploy.WriteString(filename)
 		deploy.WriteString("` to the ASP.NET Core 8+ host project (includes both component and embedded `NoOne.Management` runtime).\n")
 		deploy.WriteString("2. Apply the `Registration` snippet in `Program.cs` / startup configuration and build the host.\n")
-		deploy.WriteString("3. Start the host and verify the NNEP/4.0 handshake on `")
+		deploy.WriteString("3. Start the host and verify the NNEP/5.0 handshake on `")
 		deploy.WriteString(firstPattern(opts))
 		deploy.WriteString("`.\n")
 		if opts.Component == ComponentMVCFilter {
@@ -1535,7 +1535,7 @@ func renderGuides(opts Options, methods []string, filename string) (string, stri
 		deploy.WriteString(filename)
 		deploy.WriteString("` into `App_Code/` for dynamic IIS compilation, or compile it into a host assembly in `bin/`.\n")
 		deploy.WriteString("2. Merge the `Registration` snippet into `web.config` or `Global.asax.cs`.\n")
-		deploy.WriteString("3. Verify the NNEP/4.0 handshake on `")
+		deploy.WriteString("3. Verify the NNEP/5.0 handshake on `")
 		deploy.WriteString(firstPattern(opts))
 		deploy.WriteString("`.\n")
 		if opts.Component == ComponentMVCFilter {

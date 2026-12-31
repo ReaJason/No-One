@@ -23,11 +23,15 @@ if (!class_exists('NoOneList', false)) {
 class NoOneConnector
 {
     const HEADER_SIZE = 48;
+    const NONCE_SIZE = 12;
     const TAG_SIZE = 16;
-    const MIN_FRAME_SIZE = 64;
-    const PROTOCOL_VER = 4;
+    const MIN_FRAME_SIZE = 76;
+    const PROTOCOL_VER = 5;
     const FLAG_RESPONSE = 0x01;
     const FLAG_GZIP = 0x08;
+    const FLAG_BOOTSTRAP = 0x20;
+    const FLAG_DUPLEX = 0x40;
+    const DOMAIN_STATELESS = 0x50;
     const SUITE_AES_GCM = 1;
     const SUITE_AES_CTR_HMAC = 2;
     const SUITE_CHACHA_HMAC = 4;
@@ -92,14 +96,14 @@ class NoOneConnector
         $this->runtimeFlags = (int) $runtimeFlags;
         $this->installedCollector = $installedCollector;
         $prk = hash_hmac('sha256', $psk, $siteBaseID, true);
-        $this->magic = substr(hash_hmac('sha256', "nnep4/magic\x01", $prk, true), 0, 2);
-        $this->c2eEncKey = hash_hmac('sha256', "nnep4/c2e/enc\x01", $prk, true);
-        $this->c2eMacKey = hash_hmac('sha256', "nnep4/c2e/mac\x01", $prk, true);
-        $this->e2cEncKey = hash_hmac('sha256', "nnep4/e2c/enc\x01", $prk, true);
-        $this->e2cMacKey = hash_hmac('sha256', "nnep4/e2c/mac\x01", $prk, true);
+        $this->magic = substr(hash_hmac('sha256', "nnep5/magic\x01", $prk, true), 0, 2);
+        $this->c2eEncKey = hash_hmac('sha256', "nnep5/c2e/enc\x01", $prk, true);
+        $this->c2eMacKey = hash_hmac('sha256', "nnep5/c2e/mac\x01", $prk, true);
+        $this->e2cEncKey = hash_hmac('sha256', "nnep5/e2c/enc\x01", $prk, true);
+        $this->e2cMacKey = hash_hmac('sha256', "nnep5/e2c/mac\x01", $prk, true);
         $this->endpointID = $siteBaseID . "\0\0\0\0";
         $this->bootInstanceID = bin2hex(self::randomBytes(8));
-        $this->apcuPrefix = 'rt4:' . substr(hash('sha256', get_class($this) . ':' . $this->magic), 0, 16) . ':';
+        $this->apcuPrefix = 'rt5:' . substr(hash('sha256', get_class($this) . ':' . $this->magic), 0, 16) . ':';
         $this->pluginCache = array();
         $this->cacheBytes = 0;
         $this->replayRing = array_fill(0, 256, null);
@@ -142,6 +146,11 @@ class NoOneConnector
         return null;
     }
 
+    public static function buildImplicitAAD($domain, $dir, $suite, $bodyLen, $outerNonce)
+    {
+        return chr($domain & 0xff) . chr($dir & 0xff) . chr($suite & 0xff) . pack('N', $bodyLen) . $outerNonce;
+    }
+
     public static function sealSuite($suite, $encKey, $macKey, $nonce, $aad, $plain)
     {
         $rawFlag = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
@@ -149,41 +158,55 @@ class NoOneConnector
             $tag = '';
             $ct = @openssl_encrypt($plain, 'aes-128-gcm', substr($encKey, 0, 16), $rawFlag, $nonce, $tag, $aad, 16);
             if ($ct === false || strlen($tag) !== 16) throw new RuntimeException('aes-128-gcm encrypt failed');
-            return $aad . $ct . $tag;
+            return $nonce . $ct . $tag;
         }
         if ($suite === self::SUITE_AES_CTR_HMAC) {
             $ct = $plain === '' ? '' : @openssl_encrypt($plain, 'aes-128-ctr', substr($encKey, 0, 16), $rawFlag, $nonce . "\x00\x00\x00\x01");
             if ($ct === false) throw new RuntimeException('aes-128-ctr encrypt failed');
-            return $aad . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+            return $nonce . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
         }
         $ct = self::chacha20Xor($encKey, 1, $nonce, $plain);
-        return $aad . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
+        return $nonce . $ct . substr(hash_hmac('sha256', $aad . $ct, $macKey, true), 0, 16);
     }
 
     public function handleInboundFrame($wire, $nowUnixSec)
     {
         if (!is_string($wire)) return null;
         $len = strlen($wire);
-        if ($len < self::MIN_FRAME_SIZE || $len > self::MIN_FRAME_SIZE + self::MAX_FRAME_PAYLOAD || substr($wire, 0, 2) !== $this->magic) return null;
-        $vm = ord($wire[2]); $mode = $vm & 15;
-        $suite = ord($wire[4]);
-        if (($vm >> 4) !== self::PROTOCOL_VER || $mode > self::MODE_POLICY || (ord($wire[3]) & 1) !== 0 || substr($wire, 8, 12) !== $this->siteBaseID) return null;
-        $payloadLen = (ord($wire[5]) << 16) | (ord($wire[6]) << 8) | ord($wire[7]);
-        if ($payloadLen > self::MAX_FRAME_PAYLOAD || $payloadLen !== $len - self::MIN_FRAME_SIZE) return null;
+        if ($len < self::MIN_FRAME_SIZE || $len > self::MIN_FRAME_SIZE + self::MAX_FRAME_PAYLOAD) return null;
+        $outerNonce = substr($wire, 0, self::NONCE_SIZE);
+        $innerLen = $len - self::NONCE_SIZE - self::TAG_SIZE;
+        $ct = substr($wire, self::NONCE_SIZE, $innerLen);
+        $tag = substr($wire, -self::TAG_SIZE);
+        $inner = null;
+        $suite = 0;
+        $suites = array(self::SUITE_AES_GCM, self::SUITE_AES_CTR_HMAC, self::SUITE_CHACHA_HMAC);
+        foreach ($suites as $cand) {
+            $aad = self::buildImplicitAAD(self::DOMAIN_STATELESS, 0, $cand, $innerLen, $outerNonce);
+            $dec = self::openSuite($cand, $this->c2eEncKey, $this->c2eMacKey, $outerNonce, $aad, $ct, $tag);
+            if ($dec !== null && strlen($dec) === $innerLen && ord($dec[4]) === $cand) {
+                $inner = $dec;
+                $suite = $cand;
+                break;
+            }
+        }
+        if ($inner === null || substr($inner, 0, 2) !== $this->magic) return null;
+        $vm = ord($inner[2]);
+        $mode = $vm & 15;
+        $inFlags = ord($inner[3]);
+        if (($vm >> 4) !== self::PROTOCOL_VER || $mode > self::MODE_POLICY || ($inFlags & 1) !== 0 || ($inFlags & (self::FLAG_BOOTSTRAP | self::FLAG_DUPLEX)) !== 0 || substr($inner, 8, 12) !== $this->siteBaseID) return null;
+        $payloadLen = (ord($inner[5]) << 16) | (ord($inner[6]) << 8) | ord($inner[7]);
+        if ($payloadLen > self::MAX_FRAME_PAYLOAD || $payloadLen !== $innerLen - self::HEADER_SIZE) return null;
         $now = $nowUnixSec > 0 ? (float) $nowUnixSec : (float) time();
-        $nonce = substr($wire, 24, 12);
-        if (abs($now - self::readU32($wire, 24)) > 120.0) return null;
-        $hdr = substr($wire, 0, self::HEADER_SIZE);
-        $ct = substr($wire, self::HEADER_SIZE, $payloadLen);
-        $tag = substr($wire, -16);
-        $plain = self::openSuite($suite, $this->c2eEncKey, $this->c2eMacKey, $nonce, $hdr, $ct, $tag);
-        if ($plain === null) return null;
+        $nonce = substr($inner, 24, 12);
+        if (abs($now - self::readU32($inner, 24)) > 120.0) return null;
         if (!$this->acceptNonce($nonce)) return null;
-        if ((ord($wire[3]) & self::FLAG_GZIP) !== 0 && $plain !== '') {
+        $plain = substr($inner, self::HEADER_SIZE);
+        if (($inFlags & self::FLAG_GZIP) !== 0 && $plain !== '') {
             $plain = self::gunzipBounded($plain, self::MAX_FRAME_PAYLOAD);
             if ($plain === null) return null;
         }
-        $trace = substr($wire, 36, 12);
+        $trace = substr($inner, 36, 12);
         if ($mode === self::MODE_KEEPALIVE && $payloadLen === 0) return $this->packResponse($mode, $suite, '', 0, $trace, $now, $nonce);
         if ($mode !== self::MODE_UNARY && $mode !== self::MODE_HANDSHAKE) return null;
         $req = self::decodeMap($plain);
@@ -265,7 +288,10 @@ class NoOneConnector
         $n = strlen($plain);
         $len3 = chr(($n >> 16) & 255) . chr(($n >> 8) & 255) . chr($n & 255);
         $h = $this->magic . chr((self::PROTOCOL_VER << 4) | $mode) . chr($flags) . chr($suite) . $len3 . $this->endpointID . $nonce . $trace;
-        return self::sealSuite($suite, $this->e2cEncKey, $this->e2cMacKey, $nonce, $h, $plain);
+        $inner = $h . $plain;
+        $outerNonce = self::randomBytes(self::NONCE_SIZE);
+        $aad = self::buildImplicitAAD(self::DOMAIN_STATELESS, 1, $suite, strlen($inner), $outerNonce);
+        return self::sealSuite($suite, $this->e2cEncKey, $this->e2cMacKey, $outerNonce, $aad, $inner);
     }
 
     public function protocolKeys()
@@ -276,7 +302,7 @@ class NoOneConnector
 
     private function handshake($req)
     {
-        if (!isset($req['ver']) || self::numeric($req['ver']) !== 4.0) return self::errResp('version_mismatch', null);
+        if (!isset($req['ver']) || self::numeric($req['ver']) !== 5.0) return self::errResp('version_mismatch', null);
         $swoole = extension_loaded('swoole') || extension_loaded('openswoole');
         $resident = $this->isResident();
         $caps = array(
@@ -332,7 +358,7 @@ class NoOneConnector
                 if ($out['error'] !== null || !is_array($out['value'])) return self::errResp('exec_failed', null);
                 return self::dataResp($out['value']);
             }
-            $hs = $this->handshake(array('ver' => 4));
+            $hs = $this->handshake(array('ver' => 5));
             $env = self::environment();
             $cwd = (string) getcwd();
             $data = array(

@@ -55,18 +55,7 @@ public class NoOneXxlJobHandlerAdapter extends NoOneAdapterBase {
         }
         if (wire == null || wire.length < NN_MIN_FRAME_SIZE) return null;
         byte[][] holder = new byte[1][];
-        try {
-            Object conn = getConnector();
-            if (conn == null || (wire[3] & 0x20) != 0) {
-                holder[0] = handleBootstrapFrame(wire, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            } else {
-                conn.equals(new Object[]{"frame", wire, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            }
-        } catch (Exception ignored) {
-            return null;
-        }
-        if (holder[0] == null) return null;
+        if (!invokeUnary(wire, holder) || holder[0] == null) return null;
         byte[] b64 = encodeConfiguredPayloadBase64(holder[0], null);
         try {
             return new String(b64, "US-ASCII");

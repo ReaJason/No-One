@@ -144,7 +144,7 @@ func compactPHPSource(source string) string {
 
 func compactCSharpSource(source string) string {
 	protected, placeholders := protectCodeContracts(source, []string{
-		"FrameMin=64",
+		"FrameMin=76",
 		"StageHead = 56",
 		"RawMax = 262144",
 		"ActiveMax = 4",
@@ -152,8 +152,8 @@ func compactCSharpSource(source string) string {
 		"Seen = new byte[256][]",
 		"GZipStream",
 		"new byte[24]",
-		"plain[4] = 4",
-		"nnep4/magic",
+		"plain[4] = 5",
+		"nnep5/magic",
 		"AesCtrXor",
 		"new AesGcm",
 		"Invoke(active, wire)",
@@ -244,6 +244,19 @@ var phpGeneratedVariables = map[string]string{
 	"$ring":       "$G",
 	"$out":        "$O",
 	"$ok":         "$J",
+	"$nn":         "$N",
+	"$inner":      "$ni",
+	"$memStore":   "$ms",
+	"$outWire":    "$ow",
+	"$found":      "$fd",
+	"$lock":       "$lk",
+	"$nonce":      "$nc",
+	"$slice":      "$sc",
+	"$verify":     "$vf",
+	"$accept":     "$ap",
+	"$existing":   "$ex",
+	"$timeout":    "$to",
+	"$aadFn":      "$af",
 }
 
 func isPHPIdentifierStart(value byte) bool {

@@ -58,36 +58,23 @@ public static class TransportHarness
         return buf;
     }
 
-    private static async Task<byte[]> ReadRawBinaryFrameAsync(Stream stream, bool stateless, CancellationToken ct)
+    private static async Task<byte[]> ReadRawBinaryStatefulAsync(Stream stream, TestWire.SessionCodec codec, CancellationToken ct)
     {
-        int hdrLen = stateless ? 48 : 9;
-        byte[] hdr = await ReadExactAsync(stream, hdrLen, ct);
+        byte[] hdr = await ReadExactAsync(stream, 9, ct);
         if (hdr == null) return null;
-        int plen = stateless ? ((hdr[5] << 16) | (hdr[6] << 8) | hdr[7]) : (int)TestWire.R32(hdr, 5);
+        int plen = codec.PeekServerPayloadLen(hdr);
         byte[] rest = await ReadExactAsync(stream, plen + 16, ct);
         if (rest == null) return null;
-        byte[] full = new byte[hdrLen + rest.Length];
-        Buffer.BlockCopy(hdr, 0, full, 0, hdrLen);
-        Buffer.BlockCopy(rest, 0, full, hdrLen, rest.Length);
+        byte[] full = new byte[9 + rest.Length];
+        Buffer.BlockCopy(hdr, 0, full, 0, 9);
+        Buffer.BlockCopy(rest, 0, full, 9, rest.Length);
         return full;
-    }
-
-    private static byte[] MakeBinaryUplink(byte[] token, ulong batchSeq, params byte[][] frames)
-    {
-        int total = 24;
-        foreach (byte[] f in frames) total += f.Length;
-        byte[] buf = new byte[total];
-        Buffer.BlockCopy(token, 0, buf, 0, 16);
-        TestWire.W64(buf, 16, batchSeq);
-        int off = 24;
-        foreach (byte[] f in frames) { Buffer.BlockCopy(f, 0, buf, off, f.Length); off += f.Length; }
-        return buf;
     }
 
     private static async Task ExerciseWebSocket(string url, byte[] file, string path, string uploadPath, CancellationToken cancellation)
     {
         using var socket = new ClientWebSocket();
-        socket.Options.SetRequestHeader("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 4 } }))));
+        socket.Options.SetRequestHeader("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 5 } }))));
         await socket.ConnectAsync(new Uri(url.Replace("http://", "ws://")), cancellation);
 
         byte[] clientSalt = new byte[16];
@@ -142,10 +129,8 @@ public static class TransportHarness
 
     private static async Task ExerciseDuplex(HttpClient client, string url, byte[] file, string path, Version version, HttpVersionPolicy policy, CancellationToken cancellation)
     {
-        byte[] magic = (byte[])connectorType.GetField("_magic", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(connector);
         byte[] token = new byte[16];
         RandomNumberGenerator.Fill(token);
-        token[0] = magic[0]; token[1] = magic[1]; token[2] = 0x3F; token[3] = 0x40;
         string channel = Convert.ToHexString(token).ToLowerInvariant();
         byte[] clientSalt = new byte[16];
         RandomNumberGenerator.Fill(clientSalt);
@@ -159,7 +144,9 @@ public static class TransportHarness
         using HttpResponseMessage downResp = await client.SendAsync(downReq, HttpCompletionOption.ResponseHeadersRead, cancellation);
         Require(downResp.IsSuccessStatusCode && downResp.Content.Headers.ContentType.MediaType == "application/octet-stream", "HTTPDuplex raw_binary downlink");
         Stream body = await downResp.Content.ReadAsStreamAsync(cancellation);
-        byte[] hsWire = await ReadRawBinaryFrameAsync(body, true, cancellation);
+        byte[] lenPrefix = await ReadExactAsync(body, 4, cancellation);
+        int initLen = TestWire.UnmaskInitLen(connector, clientSalt, lenPrefix);
+        byte[] hsWire = await ReadExactAsync(body, initLen, cancellation);
         var hsResp = DecodeMap(TestWire.Unpack(connector, hsWire, 1));
         var codec = new TestWire.SessionCodec(connector, (byte)Convert.ToInt32(hsResp["suite"]), clientSalt, (byte[])hsResp["server_salt"]);
 
@@ -167,7 +154,7 @@ public static class TransportHarness
         async Task PostBatch(params byte[][] frames)
         {
             using var req = new HttpRequestMessage(HttpMethod.Post, url) { Version = version, VersionPolicy = policy };
-            req.Content = new ByteArrayContent(MakeBinaryUplink(token, batchSeq++, frames));
+            req.Content = new ByteArrayContent(TestWire.PackDuplexUplink(connector, token, batchSeq++, frames));
             req.Content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream");
             using HttpResponseMessage r = await client.SendAsync(req, cancellation);
             Require(r.IsSuccessStatusCode, "HTTPDuplex uplink status " + r.StatusCode);
@@ -179,7 +166,7 @@ public static class TransportHarness
         bool closed = false;
         while (!closed)
         {
-            byte[] frame = await ReadRawBinaryFrameAsync(body, false, cancellation);
+            byte[] frame = await ReadRawBinaryStatefulAsync(body, codec, cancellation);
             Require(frame != null, "HTTPDuplex closed early");
             byte[] plain = codec.Open(frame, out int mode, out _, out uint sid);
             if (mode == 3 && sid == 1)
@@ -191,7 +178,7 @@ public static class TransportHarness
         }
         Require(downloaded.ToArray().SequenceEqual(file), "HTTPDuplex downloaded content");
         using var closeReq = new HttpRequestMessage(HttpMethod.Post, url) { Version = version, VersionPolicy = policy };
-        closeReq.Content = new ByteArrayContent(MakeBinaryUplink(token, ulong.MaxValue));
+        closeReq.Content = new ByteArrayContent(TestWire.PackDuplexUplink(connector, token, ulong.MaxValue));
         closeReq.Content.Headers.TryAddWithoutValidation("Content-Type", "application/octet-stream");
         using HttpResponseMessage cr = await client.SendAsync(closeReq, cancellation);
         Require(cr.IsSuccessStatusCode, "HTTPDuplex close sentinel");
@@ -217,7 +204,7 @@ public static class TransportHarness
             Version = grpcWeb ? HttpVersion.Version11 : HttpVersion.Version20,
             VersionPolicy = HttpVersionPolicy.RequestVersionExact
         };
-        req.Headers.Add("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 4 } }))));
+        req.Headers.Add("X-NNEP-Upgrade", Upgrade(TestWire.Pack(connector, 1, Map(new Dictionary<string, object> { { "ver", 5 } }))));
         if (!grpcWeb) req.Headers.TryAddWithoutValidation("TE", "trailers");
         req.Content = new ByteArrayContent(GRPCRecord(sessionOpen));
         req.Content.Headers.TryAddWithoutValidation("Content-Type", grpcWeb ? "application/grpc-web+nnep" : "application/grpc+nnep");

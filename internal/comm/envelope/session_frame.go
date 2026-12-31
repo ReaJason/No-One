@@ -68,17 +68,22 @@ type dirCipher struct {
 	suite  CipherSuite
 	aead   cipher.AEAD
 	aesBlk cipher.Block
+	hdrBlk cipher.Block
 	encKey [KeySize]byte
+	hdrKey [KeySize]byte
 	mac    hash.Hash
 	iv     [NonceSize]byte
+	hdrIV  [NonceSize]byte
 	seq    uint64
 }
 
-func newDirCipher(suite CipherSuite, encKey, macKey [KeySize]byte, iv [NonceSize]byte) (*dirCipher, error) {
+func newDirCipher(suite CipherSuite, encKey, macKey [KeySize]byte, iv [NonceSize]byte, hdrKey [KeySize]byte, hdrIV [NonceSize]byte) (*dirCipher, error) {
 	dc := &dirCipher{
 		suite:  suite,
 		encKey: encKey,
+		hdrKey: hdrKey,
 		iv:     iv,
+		hdrIV:  hdrIV,
 	}
 	switch suite {
 	case SuiteAES128GCM:
@@ -90,13 +95,23 @@ func newDirCipher(suite CipherSuite, encKey, macKey [KeySize]byte, iv [NonceSize
 		if err != nil {
 			return nil, err
 		}
+		hBlk, err := aes.NewCipher(hdrKey[:AES128KeySize])
+		if err != nil {
+			return nil, err
+		}
 		dc.aead = aead
+		dc.hdrBlk = hBlk
 	case SuiteAES128CTRHMACSHA256:
 		blk, err := aes.NewCipher(encKey[:AES128KeySize])
 		if err != nil {
 			return nil, err
 		}
+		hBlk, err := aes.NewCipher(hdrKey[:AES128KeySize])
+		if err != nil {
+			return nil, err
+		}
 		dc.aesBlk = blk
+		dc.hdrBlk = hBlk
 		dc.mac = hmac.New(sha256.New, macKey[:])
 	case SuiteChaCha20Poly1305:
 		aead, err := chacha20poly1305.New(encKey[:])
@@ -112,11 +127,62 @@ func newDirCipher(suite CipherSuite, encKey, macKey [KeySize]byte, iv [NonceSize
 	return dc, nil
 }
 
+func (dc *dirCipher) headerMaskLocked(seq uint64) ([SessionHeaderSize]byte, error) {
+	var mask [SessionHeaderSize]byte
+	hdrNonce := DeriveSessionNonce(dc.hdrIV, seq)
+	switch dc.suite {
+	case SuiteAES128GCM, SuiteAES128CTRHMACSHA256:
+		var in, out [aes.BlockSize]byte
+		copy(in[:NonceSize], hdrNonce[:])
+		binary.BigEndian.PutUint32(in[NonceSize:], 1)
+		dc.hdrBlk.Encrypt(out[:], in[:])
+		copy(mask[:], out[:SessionHeaderSize])
+	case SuiteChaCha20Poly1305, SuiteChaCha20HMACSHA256:
+		c, err := chacha20.NewUnauthenticatedCipher(dc.hdrKey[:], hdrNonce[:])
+		if err != nil {
+			return mask, err
+		}
+		c.SetCounter(1)
+		var zeros [SessionHeaderSize]byte
+		c.XORKeyStream(mask[:], zeros[:])
+	default:
+		return mask, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(dc.suite))
+	}
+	return mask, nil
+}
+
+func (dc *dirCipher) peekHeader(masked []byte) (SessionHeader, error) {
+	if len(masked) < SessionHeaderSize {
+		return SessionHeader{}, ErrTruncatedSessionFrame
+	}
+	dc.mu.Lock()
+	defer dc.mu.Unlock()
+	if dc.seq >= MaxSessionSeq {
+		return SessionHeader{}, ErrSessionSeqExhausted
+	}
+	mask, err := dc.headerMaskLocked(dc.seq)
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	var plain [SessionHeaderSize]byte
+	for i := range SessionHeaderSize {
+		plain[i] = masked[i] ^ mask[i]
+	}
+	return DecodeSessionHeader(plain[:])
+}
+
 func (dc *dirCipher) sealInPlace(frame []byte, payloadLen int) error {
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 	if dc.seq >= MaxSessionSeq {
 		return ErrSessionSeqExhausted
+	}
+	mask, err := dc.headerMaskLocked(dc.seq)
+	if err != nil {
+		return err
+	}
+	for i := range SessionHeaderSize {
+		frame[i] ^= mask[i]
 	}
 	nonce := DeriveSessionNonce(dc.iv, dc.seq)
 	aad := frame[:SessionHeaderSize]
@@ -149,12 +215,32 @@ func (dc *dirCipher) sealInPlace(frame []byte, payloadLen int) error {
 	return nil
 }
 
-func (dc *dirCipher) openInPlace(frame []byte, payloadLen int) error {
+func (dc *dirCipher) openInPlace(frame []byte) (SessionHeader, error) {
+	if len(frame) < SessionMinFrameSize {
+		return SessionHeader{}, ErrTruncatedSessionFrame
+	}
 	dc.mu.Lock()
 	defer dc.mu.Unlock()
 	if dc.seq >= MaxSessionSeq {
-		return ErrSessionSeqExhausted
+		return SessionHeader{}, ErrSessionSeqExhausted
 	}
+	mask, err := dc.headerMaskLocked(dc.seq)
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	var plainHdr [SessionHeaderSize]byte
+	for i := range SessionHeaderSize {
+		plainHdr[i] = frame[i] ^ mask[i]
+	}
+	hdr, err := DecodeSessionHeader(plainHdr[:])
+	if err != nil {
+		return SessionHeader{}, err
+	}
+	if !validMode(hdr.Mode) || hdr.PayloadLen > MaxFramePayloadBytes || int(hdr.PayloadLen) != len(frame)-SessionMinFrameSize {
+		return SessionHeader{}, ErrAuthFailed
+	}
+
+	payloadLen := int(hdr.PayloadLen)
 	nonce := DeriveSessionNonce(dc.iv, dc.seq)
 	aad := frame[:SessionHeaderSize]
 	ct := frame[SessionHeaderSize : SessionHeaderSize+payloadLen]
@@ -163,13 +249,13 @@ func (dc *dirCipher) openInPlace(frame []byte, payloadLen int) error {
 	switch dc.suite {
 	case SuiteAES128GCM, SuiteChaCha20Poly1305:
 		if _, err := dc.aead.Open(ct[:0], nonce[:], frame[SessionHeaderSize:SessionHeaderSize+payloadLen+TagSize], aad); err != nil {
-			return ErrAuthFailed
+			return SessionHeader{}, ErrAuthFailed
 		}
 	case SuiteAES128CTRHMACSHA256:
 		var want [TagSize]byte
 		computeSessionTagWithHash(dc.mac, nonce, aad, ct, want[:])
 		if subtle.ConstantTimeCompare(tag, want[:]) != 1 {
-			return ErrAuthFailed
+			return SessionHeader{}, ErrAuthFailed
 		}
 		if payloadLen > 0 {
 			var iv [aes.BlockSize]byte
@@ -181,23 +267,23 @@ func (dc *dirCipher) openInPlace(frame []byte, payloadLen int) error {
 		var want [TagSize]byte
 		computeSessionTagWithHash(dc.mac, nonce, aad, ct, want[:])
 		if subtle.ConstantTimeCompare(tag, want[:]) != 1 {
-			return ErrAuthFailed
+			return SessionHeader{}, ErrAuthFailed
 		}
 		if payloadLen > 0 {
 			c, err := chacha20.NewUnauthenticatedCipher(dc.encKey[:], nonce[:])
 			if err != nil {
-				return err
+				return SessionHeader{}, err
 			}
 			c.SetCounter(1)
 			c.XORKeyStream(ct, ct)
 		}
 	}
 	dc.seq++
-	return nil
+	return hdr, nil
 }
 
-// SessionCodec handles 25B NNEP/4.0 stateful session frames with implicit per-direction
-// monotonic uint64 sequence numbers and zero-copy in-place AEAD operations.
+// SessionCodec handles 25B NNEP/5.0 opaque stateful session frames with per-direction
+// header protection, implicit monotonic uint64 sequence numbers, and zero-copy in-place AEAD.
 type SessionCodec struct {
 	suite CipherSuite
 	send  *dirCipher
@@ -208,11 +294,11 @@ func NewSessionCodec(keys SessionKeys, isClient bool) (*SessionCodec, error) {
 	if !ValidCipherSuite(keys.Suite) {
 		return nil, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(keys.Suite))
 	}
-	c2e, err := newDirCipher(keys.Suite, keys.C2EEncKey, keys.C2EMacKey, keys.C2EIV)
+	c2e, err := newDirCipher(keys.Suite, keys.C2EEncKey, keys.C2EMacKey, keys.C2EIV, keys.C2EHdrKey, keys.C2EHdrIV)
 	if err != nil {
 		return nil, err
 	}
-	e2c, err := newDirCipher(keys.Suite, keys.E2CEncKey, keys.E2CMacKey, keys.E2CIV)
+	e2c, err := newDirCipher(keys.Suite, keys.E2CEncKey, keys.E2CMacKey, keys.E2CIV, keys.E2CHdrKey, keys.E2CHdrIV)
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +306,11 @@ func NewSessionCodec(keys SessionKeys, isClient bool) (*SessionCodec, error) {
 		return &SessionCodec{suite: keys.Suite, send: c2e, recv: e2c}, nil
 	}
 	return &SessionCodec{suite: keys.Suite, send: e2c, recv: c2e}, nil
+}
+
+// PeekRecvHeader unmasks the next inbound 9-byte session header without advancing RecvSeq.
+func (c *SessionCodec) PeekRecvHeader(maskedHdr []byte) (SessionHeader, error) {
+	return c.recv.peekHeader(maskedHdr)
 }
 
 func (c *SessionCodec) Suite() CipherSuite {
@@ -291,26 +382,11 @@ func (c *SessionCodec) SealFrame(mode, flags uint8, streamID uint32, plaintext [
 	return frame, nil
 }
 
-// OpenInPlace verifies and decrypts a 25B+ session frame in-place, returning the header
-// and a subslice of frame containing the plaintext.
+// OpenInPlace verifies and decrypts a 25B+ opaque session frame in-place, returning the
+// unmasked header and a subslice of frame containing the plaintext.
 func (c *SessionCodec) OpenInPlace(frame []byte) (SessionHeader, []byte, error) {
-	if len(frame) < SessionMinFrameSize {
-		return SessionHeader{}, nil, ErrTruncatedSessionFrame
-	}
-	hdr, err := DecodeSessionHeader(frame[:SessionHeaderSize])
+	hdr, err := c.recv.openInPlace(frame)
 	if err != nil {
-		return SessionHeader{}, nil, err
-	}
-	if !validMode(hdr.Mode) {
-		return SessionHeader{}, nil, fmt.Errorf("%w: 0x%x", ErrInvalidMode, hdr.Mode)
-	}
-	if hdr.PayloadLen > MaxFramePayloadBytes {
-		return SessionHeader{}, nil, ErrPayloadTooLarge
-	}
-	if int(hdr.PayloadLen) != len(frame)-SessionMinFrameSize {
-		return SessionHeader{}, nil, ErrLengthMismatch
-	}
-	if err := c.recv.openInPlace(frame, int(hdr.PayloadLen)); err != nil {
 		return SessionHeader{}, nil, err
 	}
 	return hdr, frame[SessionHeaderSize : SessionHeaderSize+int(hdr.PayloadLen)], nil

@@ -669,20 +669,29 @@ public static class Program
         byte[] psk = Convert.FromHexString("` + pskHex + `");
         byte[] site = Convert.FromHexString("` + siteHex + `");
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
-        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/enc\u0001"))[..16];
         byte[] plain = Encoding.ASCII.GetBytes("probe");
         byte[] nonce = new byte[12];
+        byte[] outer = new byte[12];
         RandomNumberGenerator.Fill(nonce);
+        RandomNumberGenerator.Fill(outer);
         uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         nonce[0] = (byte)(now >> 24); nonce[1] = (byte)(now >> 16); nonce[2] = (byte)(now >> 8); nonce[3] = (byte)now;
-        byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x41; wire[3] = 0x00; wire[4] = 1;
-        wire[5] = 0; wire[6] = 0; wire[7] = (byte)plain.Length;
-        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
-        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
+        byte[] inner = new byte[48 + plain.Length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = 0x51; inner[3] = 0x00; inner[4] = 1;
+        inner[5] = 0; inner[6] = 0; inner[7] = (byte)plain.Length;
+        Buffer.BlockCopy(site, 0, inner, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, inner, 24, nonce.Length);
+        Buffer.BlockCopy(plain, 0, inner, 48, plain.Length);
+        byte[] aad = new byte[19];
+        aad[0] = 0x50; aad[1] = 0; aad[2] = 1;
+        aad[3] = (byte)(inner.Length >> 24); aad[4] = (byte)(inner.Length >> 16); aad[5] = (byte)(inner.Length >> 8); aad[6] = (byte)inner.Length;
+        Buffer.BlockCopy(outer, 0, aad, 7, 12);
+        byte[] wire = new byte[76 + plain.Length];
+        Buffer.BlockCopy(outer, 0, wire, 0, 12);
         using var gcm = new AesGcm(encKey, 16);
-        gcm.Encrypt(nonce, plain, wire.AsSpan(48, plain.Length), wire.AsSpan(48 + plain.Length, 16), wire.AsSpan(0, 48));
+        gcm.Encrypt(outer, inner, wire.AsSpan(12, inner.Length), wire.AsSpan(12 + inner.Length, 16), aad);
         return wire;
     }
 
@@ -746,7 +755,7 @@ public static class Program
             nnepPut.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             var nnepPutResp = await client.SendAsync(nnepPut);
             byte[] nnepPutBytes = await nnepPutResp.Content.ReadAsByteArrayAsync();
-            Require((int)nnepPutResp.StatusCode == 200 && nnepPutBytes.Length == 88, "mvc_filter PUT NNEP challenge failed: len=" + nnepPutBytes.Length);
+            Require((int)nnepPutResp.StatusCode == 200 && nnepPutBytes.Length == 100, "mvc_filter PUT NNEP challenge failed: len=" + nnepPutBytes.Length);
 
             // 2a. Root middleware (URLPattern="/") matches NNEP POST on /api/deep/nested
             var rootNnep = new HttpRequestMessage(HttpMethod.Post, url2 + "/api/deep/nested")
@@ -756,7 +765,7 @@ public static class Program
             rootNnep.Content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
             var rootNnepResp = await client.SendAsync(rootNnep);
             byte[] rootNnepBytes = await rootNnepResp.Content.ReadAsByteArrayAsync();
-            Require((int)rootNnepResp.StatusCode == 200 && rootNnepBytes.Length == 88, "root middleware failed to match /api/deep/nested: len=" + rootNnepBytes.Length);
+            Require((int)rootNnepResp.StatusCode == 200 && rootNnepBytes.Length == 100, "root middleware failed to match /api/deep/nested: len=" + rootNnepBytes.Length);
 
             // 2b. Root middleware passes normal business POST through to /api/deep/nested
             var rootBiz = new HttpRequestMessage(HttpMethod.Post, url2 + "/api/deep/nested")
@@ -964,32 +973,46 @@ public static class Program
         byte[] psk = Convert.FromHexString("` + pskHex + `");
         byte[] site = Convert.FromHexString("` + siteHex + `");
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
-        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
-        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/enc\u0001"))[..16];
+        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/mac\u0001"));
         byte[] plain = Encoding.ASCII.GetBytes("probe");
         byte[] nonce = new byte[12];
+        byte[] outer = new byte[12];
         RandomNumberGenerator.Fill(nonce);
+        RandomNumberGenerator.Fill(outer);
         uint now = (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         nonce[0] = (byte)(now >> 24); nonce[1] = (byte)(now >> 16); nonce[2] = (byte)(now >> 8); nonce[3] = (byte)now;
-        byte[] ctr = new byte[16];
-        Buffer.BlockCopy(nonce, 0, ctr, 0, 12);
-        ctr[15] = 1;
-        byte[] ks = new byte[16];
+        byte[] inner = new byte[48 + plain.Length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = 0x51; inner[3] = 0x00; inner[4] = 2;
+        inner[5] = 0; inner[6] = 0; inner[7] = (byte)plain.Length;
+        Buffer.BlockCopy(site, 0, inner, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, inner, 24, nonce.Length);
+        Buffer.BlockCopy(plain, 0, inner, 48, plain.Length);
+        byte[] wire = new byte[76 + plain.Length];
+        Buffer.BlockCopy(outer, 0, wire, 0, 12);
         using (Aes aes = Aes.Create())
         {
             aes.KeySize = 128; aes.BlockSize = 128; aes.Mode = CipherMode.ECB; aes.Padding = PaddingMode.None; aes.Key = encKey;
             using var enc = aes.CreateEncryptor();
-            enc.TransformBlock(ctr, 0, 16, ks, 0);
+            byte[] ctr = new byte[16];
+            byte[] ks = new byte[16];
+            Buffer.BlockCopy(outer, 0, ctr, 0, 12);
+            for (int off = 0, blk = 1; off < inner.Length; off += 16, blk++)
+            {
+                ctr[12] = (byte)(blk >> 24); ctr[13] = (byte)(blk >> 16); ctr[14] = (byte)(blk >> 8); ctr[15] = (byte)blk;
+                enc.TransformBlock(ctr, 0, 16, ks, 0);
+                int n = Math.Min(16, inner.Length - off);
+                for (int i = 0; i < n; i++) wire[12 + off + i] = (byte)(inner[off + i] ^ ks[i]);
+            }
         }
-        byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x41; wire[3] = 0x00; wire[4] = 2;
-        wire[5] = 0; wire[6] = 0; wire[7] = (byte)plain.Length;
-        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
-        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
-        for (int i = 0; i < plain.Length; i++) wire[48 + i] = (byte)(plain[i] ^ ks[i]);
-        byte[] mac = HMACSHA256.HashData(macKey, wire.AsSpan(0, 48 + plain.Length));
-        Buffer.BlockCopy(mac, 0, wire, 48 + plain.Length, 16);
+        byte[] macInput = new byte[19 + inner.Length];
+        macInput[0] = 0x50; macInput[1] = 0; macInput[2] = 2;
+        macInput[3] = (byte)(inner.Length >> 24); macInput[4] = (byte)(inner.Length >> 16); macInput[5] = (byte)(inner.Length >> 8); macInput[6] = (byte)inner.Length;
+        Buffer.BlockCopy(outer, 0, macInput, 7, 12);
+        Buffer.BlockCopy(wire, 12, macInput, 19, inner.Length);
+        byte[] mac = HMACSHA256.HashData(macKey, macInput);
+        Buffer.BlockCopy(mac, 0, wire, 12 + inner.Length, 16);
         return wire;
     }
 
@@ -1022,7 +1045,7 @@ public static class Program
         Require(cbAr == ar && cbThread == callerThread, "BeginProcessRequest must complete synchronously on request thread");
         Require((string)ar.AsyncState == "async-state" && ar.CompletedSynchronously && ar.IsCompleted && ar.AsyncWaitHandle.WaitOne(0),
             "IAsyncResult contract mismatch");
-        Require(ctx.Response.StatusCode == 200 && ((MemoryStream)ctx.Response.OutputStream).Length == 88,
+        Require(ctx.Response.StatusCode == 200 && ((MemoryStream)ctx.Response.OutputStream).Length == 100,
             "async PUT handler did not produce NNEP challenge");
 
         // Root HttpModule ("/"): matches /api/orders, passes through normal business traffic, handles NNEP once without reentrant wipe.
@@ -1046,8 +1069,8 @@ public static class Program
         nnep.Request.ContentType = "application/octet-stream";
         nnep.Request.InputStream = new MemoryStream(BuildLegacyProbeWire());
         app.FireBeginRequest(nnep);
-        Require(app.Completed && ((MemoryStream)nnep.Response.OutputStream).Length == 88, "HttpModule failed to handle NNEP request");
-        Require(mod.Dispatch(nnep) && ((MemoryStream)nnep.Response.OutputStream).Length == 88, "HttpModule reentrant Dispatch wiped response");
+        Require(app.Completed && ((MemoryStream)nnep.Response.OutputStream).Length == 100, "HttpModule failed to handle NNEP request");
+        Require(mod.Dispatch(nnep) && ((MemoryStream)nnep.Response.OutputStream).Length == 100, "HttpModule reentrant Dispatch wiped response");
 
         Console.WriteLine("ok");
         return 0;

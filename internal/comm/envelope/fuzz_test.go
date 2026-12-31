@@ -95,8 +95,8 @@ func FuzzEnvelopeUnpackAndTamper(f *testing.F) {
 		if _, _, err := UnpackFrame(keys, wire, UnpackOptions{
 			ExpectResponse: !isResp,
 			NowUnix:        nowUnix,
-		}); !errors.Is(err, ErrDirectionMismatch) {
-			t.Fatalf("opposite direction err = %v, want ErrDirectionMismatch", err)
+		}); !errors.Is(err, ErrAuthFailed) {
+			t.Fatalf("opposite direction err = %v, want ErrAuthFailed", err)
 		}
 
 		if _, _, err := UnpackFrame(keys, wire, UnpackOptions{

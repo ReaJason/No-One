@@ -119,7 +119,7 @@ class NoOneReactiveStreamTest {
                     if ("equals".equals(method.getName()) && args != null && args.length == 1) {
                         if (args[0] instanceof Object[]) {
                             Object[] cmd = (Object[]) args[0];
-                            if (cmd.length > 0 && "frame".equals(cmd[0])) {
+                            if (cmd.length > 0 && ("frame".equals(cmd[0]) || "_unpack".equals(cmd[0]))) {
                                 authConnectorThread.set(Thread.currentThread());
                             }
                         }
@@ -502,8 +502,8 @@ class NoOneReactiveStreamTest {
                             }
                         }).connect(server.localAddress()).sync().channel();
                 FullHttpRequest request = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.POST, "/",
-                        io.netty.buffer.Unpooled.wrappedBuffer(new byte[72]));
-                request.headers().setInt("Content-Length", 72);
+                        io.netty.buffer.Unpooled.wrappedBuffer(new byte[76]));
+                request.headers().setInt("Content-Length", 76);
                 client.writeAndFlush(request).sync();
                 assertTrue(connector.entered.await(2, TimeUnit.SECONDS), "Connector 未收到请求");
                 Future<?> heartbeat = client.eventLoop().submit(() -> { });

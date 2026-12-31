@@ -32,20 +32,11 @@ public final class Nnep2TestVectors {
 
     public static byte[] magic(byte[] psk, byte[] siteBaseId) throws GeneralSecurityException {
         byte[] prk = hmac(siteBaseId, psk);
-        return Arrays.copyOf(hmac(prk, ascii("nnep4/magic\1")), 2);
+        return Arrays.copyOf(hmac(prk, ascii("nnep5/magic\1")), 2);
     }
 
     public static byte[] newChannelToken(byte[] psk, byte[] siteBaseId) throws GeneralSecurityException {
-        byte[] m = magic(psk, siteBaseId);
-        byte[] token = new byte[16];
-        token[0] = m[0];
-        token[1] = m[1];
-        token[2] = 0x3F;
-        token[3] = 0x40;
-        byte[] rnd = new byte[12];
-        RANDOM.nextBytes(rnd);
-        System.arraycopy(rnd, 0, token, 4, 12);
-        return token;
+        return randomBytes(16);
     }
 
     public static String hex(byte[] data) {
@@ -62,12 +53,12 @@ public final class Nnep2TestVectors {
 
     public static byte[] pingRequest(byte[] psk, byte[] siteBaseId, int timestamp) throws Exception {
         byte[] payload = new byte[]{0x07, 0, 0, 0, 1, 0, 2, 'o', 'p', 0x04, 0, 0, 0, 4, 'p', 'i', 'n', 'g'};
-        return packFrame(psk, siteBaseId, timestamp, 0x40, 0, SUITE_AES_128_CTR_HMAC, payload);
+        return packFrame(psk, siteBaseId, timestamp, 0x50, 0, SUITE_AES_128_CTR_HMAC, payload);
     }
 
     public static byte[] handshakeRequest(byte[] psk, byte[] siteBaseId, int timestamp) throws Exception {
-        byte[] payload = new byte[]{0x07, 0, 0, 0, 1, 0, 3, 'v', 'e', 'r', 0x02, 0, 0, 0, 4};
-        return packFrame(psk, siteBaseId, timestamp, 0x41, 0, SUITE_AES_128_CTR_HMAC, payload);
+        byte[] payload = new byte[]{0x07, 0, 0, 0, 1, 0, 3, 'v', 'e', 'r', 0x02, 0, 0, 0, 5};
+        return packFrame(psk, siteBaseId, timestamp, 0x51, 0, SUITE_AES_128_CTR_HMAC, payload);
     }
 
     public static byte[] sessionOpenRequest(byte[] psk, byte[] siteBaseId, int timestamp, byte[] clientSalt) throws Exception {
@@ -75,7 +66,7 @@ public final class Nnep2TestVectors {
         req.put("op", "session_open");
         req.put("suites", new byte[]{(byte) SUITE_AES_128_GCM, (byte) SUITE_AES_128_CTR_HMAC});
         req.put("client_salt", clientSalt);
-        return packFrame(psk, siteBaseId, timestamp, 0x41, 0, SUITE_AES_128_CTR_HMAC, encodeNtlv(req));
+        return packFrame(psk, siteBaseId, timestamp, 0x51, 0, SUITE_AES_128_CTR_HMAC, encodeNtlv(req));
     }
 
     public static byte[] duplexOpenRequest(byte[] psk, byte[] siteBaseId, int timestamp,
@@ -86,21 +77,56 @@ public final class Nnep2TestVectors {
         req.put("suites", new byte[]{(byte) SUITE_AES_128_GCM, (byte) SUITE_AES_128_CTR_HMAC});
         req.put("client_salt", clientSalt);
         req.put("raw_binary", rawBinary);
-        return packFrame(psk, siteBaseId, timestamp, 0x40, 0x40, SUITE_AES_128_CTR_HMAC, encodeNtlv(req));
+        return packFrame(psk, siteBaseId, timestamp, 0x50, 0x40, SUITE_AES_128_CTR_HMAC, encodeNtlv(req));
     }
 
-    public static byte[] duplexUpBinary(byte[] channelToken, long batchSeq, byte[]... frames) {
-        int total = 24;
-        for (byte[] f : frames) total += f.length;
-        ByteBuffer buf = ByteBuffer.allocate(total);
-        buf.put(channelToken, 0, 16);
-        buf.putLong(batchSeq);
-        for (byte[] f : frames) buf.put(f);
-        return buf.array();
+    public static byte[] duplexUpBinary(byte[] psk, byte[] siteBaseId, byte[] channelToken, long batchSeq, byte[]... frames)
+            throws Exception {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        for (byte[] f : frames) body.write(f, 0, f.length);
+        byte[] framesBytes = body.toByteArray();
+        ByteBuffer plainHdr = ByteBuffer.allocate(24);
+        plainHdr.put(channelToken, 0, 16);
+        plainHdr.putLong(batchSeq);
+        byte[] prk = hmac(siteBaseId, psk);
+        byte[] encKey = hmac(prk, ascii("nnep5/c2e/enc\1"));
+        byte[] macKey = hmac(prk, ascii("nnep5/c2e/mac\1"));
+        byte[] upNonce = randomBytes(12);
+        byte[] aad = implicitStatelessAad(0x51, 0, SUITE_AES_128_CTR_HMAC, framesBytes.length, upNonce);
+        byte[] sealedHdr = sealStateless(SUITE_AES_128_CTR_HMAC, encKey, macKey, upNonce, aad, plainHdr.array());
+        return concat(sealedHdr, framesBytes);
     }
 
-    public static byte[] duplexCloseBinary(byte[] channelToken) {
-        return duplexUpBinary(channelToken, -1L);
+    public static byte[] duplexCloseBinary(byte[] psk, byte[] siteBaseId, byte[] channelToken) throws Exception {
+        return duplexUpBinary(psk, siteBaseId, channelToken, -1L);
+    }
+
+    public static int unmaskDuplexInitLen(byte[] psk, byte[] siteBaseId, byte[] clientSalt, byte[] prefix4)
+            throws GeneralSecurityException {
+        if (prefix4 == null || prefix4.length < 4) throw new IllegalArgumentException("short duplex init len");
+        byte[] prk = hmac(siteBaseId, psk);
+        byte[] mask = hmac(prk, concat(ascii("nnep5/duplex/initlen"), clientSalt));
+        return readInt(prefix4, 0) ^ readInt(mask, 0);
+    }
+
+    public static final class UnpackedResponse {
+        public final byte[] header;
+        public final byte[] payload;
+        public final int version;
+        public final int mode;
+        public final int flags;
+        public final int suite;
+        public final byte[] siteBaseId;
+
+        UnpackedResponse(byte[] header, byte[] payload) {
+            this.header = header;
+            this.payload = payload;
+            this.version = (header[2] >>> 4) & 15;
+            this.mode = header[2] & 15;
+            this.flags = header[3] & 255;
+            this.suite = header[4] & 255;
+            this.siteBaseId = Arrays.copyOfRange(header, 8, 20);
+        }
     }
 
     @SuppressWarnings("unchecked")
@@ -111,35 +137,49 @@ public final class Nnep2TestVectors {
         return (Map<String, Object>) value;
     }
 
-    public static byte[] decryptResponsePayload(byte[] wire, byte[] psk, byte[] siteBaseId) throws Exception {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4 || (wire[3] & 1) == 0) {
-            throw new IllegalArgumentException("invalid NNEP4 response");
+    public static UnpackedResponse unpackResponseFrame(byte[] wire, byte[] psk, byte[] siteBaseId) throws Exception {
+        if (wire == null || wire.length < 76) {
+            throw new IllegalArgumentException("invalid NNEP5 response");
         }
         byte[] prk = hmac(siteBaseId, psk);
-        byte[] m = Arrays.copyOf(hmac(prk, ascii("nnep4/magic\1")), 2);
-        if (wire[0] != m[0] || wire[1] != m[1]) throw new IllegalArgumentException("invalid response magic");
-        int suite = wire[4] & 255;
-        int payloadLength = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
-        if (payloadLength != wire.length - 64) throw new IllegalArgumentException("invalid response length");
-        byte[] encKey = hmac(prk, ascii("nnep4/e2c/enc\1"));
-        byte[] macKey = hmac(prk, ascii("nnep4/e2c/mac\1"));
-        byte[] nonce = Arrays.copyOfRange(wire, 24, 36);
-        byte[] aad = Arrays.copyOf(wire, 48);
-        byte[] ct = Arrays.copyOfRange(wire, 48, 48 + payloadLength);
+        byte[] m = Arrays.copyOf(hmac(prk, ascii("nnep5/magic\1")), 2);
+        byte[] encKey = hmac(prk, ascii("nnep5/e2c/enc\1"));
+        byte[] macKey = hmac(prk, ascii("nnep5/e2c/mac\1"));
+        byte[] outerNonce = Arrays.copyOfRange(wire, 0, 12);
+        byte[] ct = Arrays.copyOfRange(wire, 12, wire.length - 16);
         byte[] tag = Arrays.copyOfRange(wire, wire.length - 16, wire.length);
-        byte[] plain = openStateless(suite, encKey, macKey, nonce, aad, ct, tag);
-        if ((wire[3] & 0x08) != 0 && plain.length > 0) plain = gunzip(plain);
-        return plain;
+        int[] suites = new int[]{SUITE_AES_128_GCM, SUITE_AES_128_CTR_HMAC};
+        for (int suite : suites) {
+            byte[] aad = implicitStatelessAad(0x50, 1, suite, ct.length, outerNonce);
+            byte[] inner;
+            try {
+                inner = openStateless(suite, encKey, macKey, outerNonce, aad, ct, tag);
+            } catch (Exception ignored) {
+                continue;
+            }
+            if (inner.length < 48 || inner[0] != m[0] || inner[1] != m[1]) continue;
+            if (((inner[2] >>> 4) & 15) != 5 || (inner[3] & 1) == 0 || (inner[4] & 255) != suite) continue;
+            int payloadLength = ((inner[5] & 255) << 16) | ((inner[6] & 255) << 8) | (inner[7] & 255);
+            if (payloadLength != inner.length - 48) throw new IllegalArgumentException("invalid response length");
+            byte[] plain = Arrays.copyOfRange(inner, 48, inner.length);
+            if ((inner[3] & 0x08) != 0 && plain.length > 0) plain = gunzip(plain);
+            return new UnpackedResponse(Arrays.copyOf(inner, 48), plain);
+        }
+        throw new IllegalArgumentException("invalid NNEP5 response");
+    }
+
+    public static byte[] decryptResponsePayload(byte[] wire, byte[] psk, byte[] siteBaseId) throws Exception {
+        return unpackResponseFrame(wire, psk, siteBaseId).payload;
     }
 
     public static byte[] unaryRequest(byte[] psk, byte[] siteBaseId, int timestamp, Map<String, Object> request)
             throws Exception {
-        return packFrame(psk, siteBaseId, timestamp, 0x40, 0, SUITE_AES_128_CTR_HMAC, encodeNtlv(request));
+        return packFrame(psk, siteBaseId, timestamp, 0x50, 0, SUITE_AES_128_CTR_HMAC, encodeNtlv(request));
     }
 
     public static byte[] unaryRequest(byte[] psk, byte[] siteBaseId, int timestamp, int flags, byte[] payload)
             throws Exception {
-        return packFrame(psk, siteBaseId, timestamp, 0x40, flags, SUITE_AES_128_CTR_HMAC, payload);
+        return packFrame(psk, siteBaseId, timestamp, 0x50, flags, SUITE_AES_128_CTR_HMAC, payload);
     }
 
     public static byte[] echoOpenPayload() {
@@ -184,21 +224,29 @@ public final class Nnep2TestVectors {
         private final byte[] c2eEnc;
         private final byte[] c2eMac;
         private final byte[] c2eIv;
+        private final byte[] c2eHdr;
+        private final byte[] c2eHiv;
         private final byte[] e2cEnc;
         private final byte[] e2cMac;
         private final byte[] e2cIv;
+        private final byte[] e2cHdr;
+        private final byte[] e2cHiv;
         private long c2eSeq;
         private long e2cSeq;
 
-        private SessionState(int suite, byte[] c2eEnc, byte[] c2eMac, byte[] c2eIv,
-                             byte[] e2cEnc, byte[] e2cMac, byte[] e2cIv) {
+        private SessionState(int suite, byte[] c2eEnc, byte[] c2eMac, byte[] c2eIv, byte[] c2eHdr, byte[] c2eHiv,
+                             byte[] e2cEnc, byte[] e2cMac, byte[] e2cIv, byte[] e2cHdr, byte[] e2cHiv) {
             this.suite = suite;
             this.c2eEnc = c2eEnc;
             this.c2eMac = c2eMac;
             this.c2eIv = c2eIv;
+            this.c2eHdr = c2eHdr;
+            this.c2eHiv = c2eHiv;
             this.e2cEnc = e2cEnc;
             this.e2cMac = e2cMac;
             this.e2cIv = e2cIv;
+            this.e2cHdr = e2cHdr;
+            this.e2cHiv = e2cHiv;
         }
 
         public static SessionState fromHandshakeResponse(byte[] psk, byte[] siteBaseId,
@@ -217,38 +265,53 @@ public final class Nnep2TestVectors {
             byte[] prk = hmac(siteBaseId, psk);
             byte[] seed = concat(clientSalt, serverSalt);
             int keyLen = (suite == SUITE_AES_128_GCM || suite == SUITE_AES_128_CTR_HMAC) ? 16 : 32;
-            byte[] c2eEnc = Arrays.copyOf(hmac(prk, concat(ascii("nnep4/sess/c2e/enc"), seed)), keyLen);
-            byte[] c2eMac = hmac(prk, concat(ascii("nnep4/sess/c2e/mac"), seed));
-            byte[] c2eIv = Arrays.copyOf(hmac(prk, concat(ascii("nnep4/sess/c2e/iv"), seed)), 12);
-            byte[] e2cEnc = Arrays.copyOf(hmac(prk, concat(ascii("nnep4/sess/e2c/enc"), seed)), keyLen);
-            byte[] e2cMac = hmac(prk, concat(ascii("nnep4/sess/e2c/mac"), seed));
-            byte[] e2cIv = Arrays.copyOf(hmac(prk, concat(ascii("nnep4/sess/e2c/iv"), seed)), 12);
-            return new SessionState(suite, c2eEnc, c2eMac, c2eIv, e2cEnc, e2cMac, e2cIv);
+            byte[] c2eEnc = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/c2e/enc"), seed)), keyLen);
+            byte[] c2eMac = hmac(prk, concat(ascii("nnep5/sess/c2e/mac"), seed));
+            byte[] c2eIv = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/c2e/iv"), seed)), 12);
+            byte[] c2eHdr = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/c2e/hdr"), seed)), keyLen);
+            byte[] c2eHiv = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/c2e/hiv"), seed)), 12);
+            byte[] e2cEnc = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/e2c/enc"), seed)), keyLen);
+            byte[] e2cMac = hmac(prk, concat(ascii("nnep5/sess/e2c/mac"), seed));
+            byte[] e2cIv = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/e2c/iv"), seed)), 12);
+            byte[] e2cHdr = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/e2c/hdr"), seed)), keyLen);
+            byte[] e2cHiv = Arrays.copyOf(hmac(prk, concat(ascii("nnep5/sess/e2c/hiv"), seed)), 12);
+            return new SessionState(suite, c2eEnc, c2eMac, c2eIv, c2eHdr, c2eHiv,
+                    e2cEnc, e2cMac, e2cIv, e2cHdr, e2cHiv);
         }
 
         public byte[] packC2E(int mode, int flags, int streamId, byte[] payload) throws Exception {
-            byte[] aad = new byte[9];
-            aad[0] = (byte) (((mode & 15) << 4) | (flags & 15));
-            writeInt(aad, 1, streamId);
-            writeInt(aad, 5, payload.length);
-            byte[] nonce = seqNonce(c2eIv, c2eSeq++);
-            return sealStateful(suite, c2eEnc, c2eMac, nonce, aad, payload);
+            byte[] hdr = new byte[9];
+            hdr[0] = (byte) (((mode & 15) << 4) | (flags & 15));
+            writeInt(hdr, 1, streamId);
+            writeInt(hdr, 5, payload.length);
+            long seq = c2eSeq++;
+            byte[] masked = maskHeader(suite, c2eHdr, c2eHiv, seq, hdr);
+            byte[] nonce = seqNonce(c2eIv, seq);
+            return sealStateful(suite, c2eEnc, c2eMac, nonce, masked, payload);
+        }
+
+        public int peekE2CPayloadLen(byte[] masked9) throws Exception {
+            if (masked9 == null || masked9.length < 9) throw new IllegalArgumentException("short masked header");
+            byte[] plainHdr = maskHeader(suite, e2cHdr, e2cHiv, e2cSeq, masked9);
+            return readInt(plainHdr, 5);
         }
 
         public StatefulFrame unpackE2C(byte[] wire) throws Exception {
             if (wire == null || wire.length < 25) throw new IllegalArgumentException("short stateful frame");
-            int typeAndFlags = wire[0] & 255;
+            long seq = e2cSeq++;
+            byte[] masked = Arrays.copyOf(wire, 9);
+            byte[] plainHdr = maskHeader(suite, e2cHdr, e2cHiv, seq, masked);
+            int typeAndFlags = plainHdr[0] & 255;
             int mode = (typeAndFlags >>> 4) & 15;
             int flags = typeAndFlags & 15;
             if ((flags & 1) == 0) throw new IllegalArgumentException("expected E2C response flag");
-            int streamId = readInt(wire, 1);
-            int plen = readInt(wire, 5);
+            int streamId = readInt(plainHdr, 1);
+            int plen = readInt(plainHdr, 5);
             if (plen != wire.length - 25) throw new IllegalArgumentException("stateful length mismatch");
-            byte[] nonce = seqNonce(e2cIv, e2cSeq++);
-            byte[] aad = Arrays.copyOf(wire, 9);
+            byte[] nonce = seqNonce(e2cIv, seq);
             byte[] ct = Arrays.copyOfRange(wire, 9, 9 + plen);
             byte[] tag = Arrays.copyOfRange(wire, 9 + plen, wire.length);
-            byte[] plain = openStateful(suite, e2cEnc, e2cMac, nonce, aad, ct, tag);
+            byte[] plain = openStateful(suite, e2cEnc, e2cMac, nonce, masked, ct, tag);
             if ((flags & 0x08) != 0 && plain.length > 0) plain = gunzip(plain);
             return new StatefulFrame(mode, flags, streamId, plain);
         }
@@ -269,6 +332,32 @@ public final class Nnep2TestVectors {
         return nonce;
     }
 
+    private static byte[] maskHeader(int suite, byte[] hdrKey, byte[] hdrIv, long seq, byte[] hdr9) throws Exception {
+        byte[] nonce = seqNonce(hdrIv, seq);
+        if (suite == SUITE_AES_128_GCM || suite == SUITE_AES_128_CTR_HMAC) {
+            byte[] block = new byte[16];
+            System.arraycopy(nonce, 0, block, 0, 12);
+            block[15] = 1;
+            Cipher c = Cipher.getInstance("AES/ECB/NoPadding");
+            c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(hdrKey, 0, 16, "AES"));
+            byte[] ks = c.doFinal(block);
+            byte[] out = new byte[9];
+            for (int i = 0; i < 9; i++) out[i] = (byte) (hdr9[i] ^ ks[i]);
+            return out;
+        }
+        throw new IllegalArgumentException("unsupported test suite: " + suite);
+    }
+
+    private static byte[] implicitStatelessAad(int kind, int dir, int suite, int len, byte[] outerNonce) {
+        byte[] aad = new byte[19];
+        aad[0] = (byte) kind;
+        aad[1] = (byte) dir;
+        aad[2] = (byte) suite;
+        writeInt(aad, 3, len);
+        System.arraycopy(outerNonce, 0, aad, 7, 12);
+        return aad;
+    }
+
     private static byte[] sealStateless(int suite, byte[] encKey, byte[] macKey, byte[] nonce,
                                         byte[] aad, byte[] plain) throws Exception {
         if (suite == SUITE_AES_128_GCM) {
@@ -276,13 +365,12 @@ public final class Nnep2TestVectors {
             c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(encKey, 0, 16, "AES"), new GCMParameterSpec(128, nonce));
             c.updateAAD(aad);
             byte[] ctAndTag = c.doFinal(plain);
-            return concat(aad, ctAndTag);
+            return concat(nonce, ctAndTag);
         }
         if (suite == SUITE_AES_128_CTR_HMAC) {
             byte[] ct = aesCtr(Cipher.ENCRYPT_MODE, encKey, nonce, plain);
-            byte[] auth = concat(aad, ct);
-            byte[] tag = Arrays.copyOf(hmac(macKey, auth), 16);
-            return concat(auth, tag);
+            byte[] tag = Arrays.copyOf(hmac(macKey, concat(aad, ct)), 16);
+            return concat(nonce, ct, tag);
         }
         throw new IllegalArgumentException("unsupported test suite: " + suite);
     }
@@ -408,12 +496,12 @@ public final class Nnep2TestVectors {
     private static byte[] packFrame(byte[] psk, byte[] siteBaseId, int timestamp, int verMode,
                                     int flags, int suite, byte[] payload) throws Exception {
         byte[] prk = hmac(siteBaseId, psk);
-        byte[] m = Arrays.copyOf(hmac(prk, ascii("nnep4/magic\1")), 2);
-        byte[] nonce = new byte[12];
-        writeInt(nonce, 0, timestamp);
+        byte[] m = Arrays.copyOf(hmac(prk, ascii("nnep5/magic\1")), 2);
+        byte[] innerNonce = new byte[12];
+        writeInt(innerNonce, 0, timestamp);
         byte[] random = new byte[8];
         RANDOM.nextBytes(random);
-        System.arraycopy(random, 0, nonce, 4, random.length);
+        System.arraycopy(random, 0, innerNonce, 4, random.length);
         byte[] header = new byte[48];
         header[0] = m[0];
         header[1] = m[1];
@@ -428,11 +516,14 @@ public final class Nnep2TestVectors {
         header[21] = 0x0b;
         header[22] = 0x0c;
         header[23] = 0x0d;
-        System.arraycopy(nonce, 0, header, 24, 12);
+        System.arraycopy(innerNonce, 0, header, 24, 12);
         for (int i = 0; i < 12; i++) header[36 + i] = (byte) (0x50 + i);
-        byte[] encKey = hmac(prk, ascii("nnep4/c2e/enc\1"));
-        byte[] macKey = hmac(prk, ascii("nnep4/c2e/mac\1"));
-        return sealStateless(suite, encKey, macKey, nonce, header, payload);
+        byte[] inner = concat(header, payload);
+        byte[] outerNonce = randomBytes(12);
+        byte[] aad = implicitStatelessAad(0x50, 0, suite, inner.length, outerNonce);
+        byte[] encKey = hmac(prk, ascii("nnep5/c2e/enc\1"));
+        byte[] macKey = hmac(prk, ascii("nnep5/c2e/mac\1"));
+        return sealStateless(suite, encKey, macKey, outerNonce, aad, inner);
     }
 
     public static Object decodeNtlv(byte[] data) {

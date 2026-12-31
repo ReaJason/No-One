@@ -1,9 +1,11 @@
 <%@ Language="JScript" %><%
 var NNEP_HEADER_SIZE = 48;
+var NNEP_NONCE_SIZE = 12;
 var NNEP_TAG_SIZE = 16;
-var NNEP_MIN_FRAME = 64;
-var NNEP_VER = 4;
+var NNEP_MIN_FRAME = 76;
+var NNEP_VER = 5;
 var NNEP_SUITE_CHACHA_HMAC = 4;
+var NNEP_DOMAIN_STATELESS = 0x50;
 var NNEP_MAX_PAYLOAD = 262144;
 var NNEP_MAX_FRAME_PAYLOAD = 1048576;
 var NNEP_MAX_CACHED = 16;
@@ -11,6 +13,8 @@ var NNEP_MAX_CACHE_BYTES = 2097152;
 var NNEP_MAX_ERR_DETAIL = 512;
 var NNEP_FLAG_RESP = 1;
 var NNEP_FLAG_ERROR = 16;
+var NNEP_FLAG_BOOTSTRAP = 32;
+var NNEP_FLAG_DUPLEX = 64;
 var NNEP_SAFE_INT = 9007199254740991;
 var NNEP_SHA256_K = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -367,6 +371,16 @@ function nnepIsValidId(s) { return typeof s === "string" && /^[A-Za-z0-9._-]{1,6
 function nnepIsValidVer(s) { return typeof s === "string" && /^[A-Za-z0-9._+-]{1,32}$/.test(s); }
 function nnepErrMsg(e) { return e && (e.message || e.description) ? "" + (e.message || e.description) : "" + e; }
 function nnepRemoveFromArr(a, v) { var i; for (i = 0; i < a.length; i++) if (a[i] === v) { a.splice(i, 1); return; } }
+function nnepBuildAAD(domain, dir, suite, bodyLen, outerNonce) {
+    var aad = [domain & 255, dir & 255, suite & 255, 0, 0, 0, 0];
+    nnepWriteBE32(aad, 3, bodyLen);
+    return nnepConcat(aad, outerNonce);
+}
+function nnepDeriveRespOuterNonce(key, reqNonce, millis, counter) {
+    var ctr = [0, 0, 0, 0];
+    nnepWriteBE32(ctr, 0, counter);
+    return nnepSlice(nnepHmacSha256(key, nnepConcat(nnepConcat(nnepConcat(nnepStrToBytes("nnep5/resp/outer"), reqNonce), nnepStrToBytes(millis)), ctr)), 0, 12);
+}
 function nnepDeriveRespNonce(key, reqNonce, now, millis, counter) { var out = [], ctr = [0, 0, 0, 0], h; nnepWriteBE32(out, 0, now); nnepWriteBE32(ctr, 0, counter); h = nnepHmacSha256(key, nnepConcat(nnepConcat(reqNonce, nnepStrToBytes(millis)), ctr)); for (var i = 0; i < 8; i++) out[4 + i] = h[i]; return out; }
 function nnepRandomHex(n) { var seed = nnepStrToBytes(String(new Date().getTime()) + ":" + String(Math.random())); var h = nnepSha256(seed); return nnepBytesToHex(nnepSlice(h, 0, n)); }
 
@@ -379,11 +393,11 @@ function NoOneConnector(pskBytes, siteBaseID, runtimeFlags) {
     if (siteBaseID.length !== 12) throw new Error("SiteBaseID must be 12 bytes");
     this.siteBaseID = siteBaseID;
     var prk = nnepHmacSha256(siteBaseID, pskBytes);
-    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep4/magic\x01")), 0, 2);
-    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/c2e/enc\x01"));
-    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/c2e/mac\x01"));
-    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/e2c/enc\x01"));
-    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep4/e2c/mac\x01"));
+    this.magic = nnepSlice(nnepHmacSha256(prk, nnepStrToBytes("nnep5/magic\x01")), 0, 2);
+    this.c2eEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep5/c2e/enc\x01"));
+    this.c2eMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep5/c2e/mac\x01"));
+    this.e2cEncKey = nnepHmacSha256(prk, nnepStrToBytes("nnep5/e2c/enc\x01"));
+    this.e2cMacKey = nnepHmacSha256(prk, nnepStrToBytes("nnep5/e2c/mac\x01"));
     this.runtimeFlags = runtimeFlags || 0;
     this.cacheMode = force || ((typeof Request !== "undefined") ? "ephemeral" : "process_mem");
     this.endpointID = nnepConcat(siteBaseID, [0, 0, 0, 0]);
@@ -399,16 +413,25 @@ NoOneConnector.prototype._acceptNonce = function(nonce) {
 };
 NoOneConnector.prototype.handleInboundFrame = function(wire, nowUnixSec) {
     if (!wire || wire.length < NNEP_MIN_FRAME || wire.length > NNEP_MIN_FRAME + NNEP_MAX_FRAME_PAYLOAD) return null;
-    if (wire[0] !== this.magic[0] || wire[1] !== this.magic[1] || (wire[2] >>> 4) !== NNEP_VER) return null;
-    var mode = wire[2] & 15, flags = wire[3], suite = wire[4], n = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255), now = nowUnixSec || Math.floor(new Date().getTime() / 1000);
-    if (mode > 8 || (flags & 1) || suite !== NNEP_SUITE_CHACHA_HMAC || n > NNEP_MAX_FRAME_PAYLOAD || wire.length !== NNEP_MIN_FRAME + n) return null;
-    for (var i = 0; i < 12; i++) if (wire[8 + i] !== this.siteBaseID[i]) return null;
-    var reqNonce = nnepSlice(wire, 24, 12);
-    if (Math.abs(now - nnepReadBE32(wire, 24)) > 120) return null;
-    var want = nnepHmacSha256(this.c2eMacKey, nnepSlice(wire, 0, wire.length - 16)), diff = 0;
+    var outerNonce = nnepSlice(wire, 0, NNEP_NONCE_SIZE), innerLen = wire.length - NNEP_NONCE_SIZE - NNEP_TAG_SIZE;
+    var ct = nnepSlice(wire, NNEP_NONCE_SIZE, innerLen);
+    var aad = nnepBuildAAD(NNEP_DOMAIN_STATELESS, 0, NNEP_SUITE_CHACHA_HMAC, innerLen, outerNonce);
+    var want = nnepHmacSha256(this.c2eMacKey, nnepConcat(aad, ct)), diff = 0, i;
     for (i = 0; i < 16; i++) diff |= wire[wire.length - 16 + i] ^ want[i];
-    if (diff || !this._acceptNonce(reqNonce)) return null;
-    var trace = nnepSlice(wire, 36, 12), plain = nnepChaCha20Xor(this.c2eEncKey, 1, reqNonce, nnepSlice(wire, 48, n));
+    if (diff) return null;
+    var inner = nnepChaCha20Xor(this.c2eEncKey, 1, outerNonce, ct);
+    if (inner[0] !== this.magic[0] || inner[1] !== this.magic[1] || (inner[2] >>> 4) !== NNEP_VER) return null;
+    var mode = inner[2] & 15, flags = inner[3], suite = inner[4], n = ((inner[5] & 255) << 16) | ((inner[6] & 255) << 8) | (inner[7] & 255), now = nowUnixSec || Math.floor(new Date().getTime() / 1000);
+    if (mode > 8 || (flags & 1) || (flags & (NNEP_FLAG_BOOTSTRAP | NNEP_FLAG_DUPLEX)) || suite !== NNEP_SUITE_CHACHA_HMAC || n > NNEP_MAX_FRAME_PAYLOAD || innerLen !== NNEP_HEADER_SIZE + n) return null;
+    for (i = 0; i < 12; i++) if (inner[8 + i] !== this.siteBaseID[i]) return null;
+    var reqNonce = nnepSlice(inner, 24, 12);
+    if (Math.abs(now - nnepReadBE32(inner, 24)) > 120) return null;
+    if (!this._acceptNonce(reqNonce)) return null;
+    if (this.enforceInlineMode) {
+        if ((flags & 4) !== 0) { this.allowInlineStageless = true; this.installedOnly = false; }
+        else { this.allowInlineStageless = false; this.installedOnly = true; }
+    }
+    var trace = nnepSlice(inner, 36, 12), plain = nnepSlice(inner, NNEP_HEADER_SIZE, n);
     if (mode === 7 && n === 0) return this._pack(mode, [], 0, trace, now, reqNonce);
     if (mode !== 0 && mode !== 1) return null;
     var req = nnepDecodeMap(plain); if (!req) return null;
@@ -421,12 +444,17 @@ NoOneConnector.prototype.handleInboundFrame = function(wire, nowUnixSec) {
 };
 NoOneConnector.prototype._pack = function(mode, plain, flags, trace, now, reqNonce) {
     this.responseCounter++;
-    var millis = String(new Date().getTime()), nonce = nnepDeriveRespNonce(this.e2cMacKey, reqNonce, now, millis, this.responseCounter);
+    var millis = String(new Date().getTime());
+    var outerNonce = nnepDeriveRespOuterNonce(this.e2cMacKey, reqNonce, millis, this.responseCounter);
+    var nonce = nnepDeriveRespNonce(this.e2cMacKey, reqNonce, now, millis, this.responseCounter);
     var n = plain.length;
     var h = [this.magic[0], this.magic[1], (NNEP_VER << 4) | mode, flags | 1, NNEP_SUITE_CHACHA_HMAC, (n >>> 16) & 255, (n >>> 8) & 255, n & 255];
     h = nnepConcat(h, this.endpointID); h = nnepConcat(h, nonce); h = nnepConcat(h, trace);
-    var ct = nnepChaCha20Xor(this.e2cEncKey, 1, nonce, plain), body = nnepConcat(h, ct);
-    return nnepConcat(body, nnepSlice(nnepHmacSha256(this.e2cMacKey, body), 0, 16));
+    var inner = nnepConcat(h, plain);
+    var aad = nnepBuildAAD(NNEP_DOMAIN_STATELESS, 1, NNEP_SUITE_CHACHA_HMAC, inner.length, outerNonce);
+    var ct = nnepChaCha20Xor(this.e2cEncKey, 1, outerNonce, inner);
+    var tag = nnepSlice(nnepHmacSha256(this.e2cMacKey, nnepConcat(aad, ct)), 0, 16);
+    return nnepConcat(nnepConcat(outerNonce, ct), tag);
 };
 NoOneConnector.prototype._handshake = function(req) {
     if (nnepNumber(nnepGet(req, "ver"), 0) !== NNEP_VER) return nnepErr(nnepRuntimeLabel(), "version_mismatch", null);
@@ -767,8 +795,7 @@ return true;
         var baseID = baseHex.length === 24 && !/[^0-9a-fA-F]/.test(baseHex) ? nnepHexToBytes(baseHex) : null;
         var inbound = nnepAspBinToBytes(Request.BinaryRead(totalBytes));
         var conn = new NoOneConnector(nnepHexToBytes(hex), baseID, 0);
-        if ((inbound[3] & 4) !== 0) conn.allowInlineStageless = true;
-        else conn.installedOnly = true;
+        conn.enforceInlineMode = true;
         var nowSec = (typeof NNEP_NOW_OVERRIDE === "number") ? NNEP_NOW_OVERRIDE : Math.floor((new Date()).getTime() / 1000);
         var outbound = conn.handleInboundFrame(inbound, nowSec);
         if (outbound !== null) {

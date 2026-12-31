@@ -418,12 +418,12 @@ const CATEGORY_DESCRIPTORS: Record<ErrorCategory, ErrorDescriptor> = {
     retryable: false,
     en: {
       title: 'Auth Failed',
-      summary: 'The target did not complete NNEP/4.0 authentication.',
+      summary: 'The target did not complete NNEP/5.0 authentication.',
       nextSteps: ['Check PSK/profile or redeploy.'],
     },
     zh: {
       title: '认证失败',
-      summary: '目标未通过 NNEP/4.0 协议认证握手。',
+      summary: '目标未通过 NNEP/5.0 协议认证握手。',
       nextSteps: ['核对 PSK/模板或重部署。'],
     },
   },

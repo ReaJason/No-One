@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -59,6 +58,8 @@ func encodeJSONProfileResponse(profile traffic.TrafficProfile, wire []byte) ([]b
 
 type proxyIntegrationDuplexTransport struct {
 	upCh      chan []byte
+	pending   []byte
+	codec     *envelope.SessionCodec
 	w         http.ResponseWriter
 	flusher   http.Flusher
 	profile   traffic.TrafficProfile
@@ -69,38 +70,22 @@ type proxyIntegrationDuplexTransport struct {
 
 	reorderMu  sync.Mutex
 	nextSeq    uint64
-	reorderBuf map[uint64][][]byte
+	reorderBuf map[uint64][]byte
 }
 
-func newProxyIntegrationDuplexTransport(w http.ResponseWriter, flusher http.Flusher, profile traffic.TrafficProfile) *proxyIntegrationDuplexTransport {
+func newProxyIntegrationDuplexTransport(w http.ResponseWriter, flusher http.Flusher, profile traffic.TrafficProfile, codec *envelope.SessionCodec) *proxyIntegrationDuplexTransport {
 	return &proxyIntegrationDuplexTransport{
 		upCh:       make(chan []byte, 512),
+		codec:      codec,
 		w:          w,
 		flusher:    flusher,
 		profile:    profile,
 		done:       make(chan struct{}),
-		reorderBuf: make(map[uint64][][]byte),
+		reorderBuf: make(map[uint64][]byte),
 	}
 }
 
 func (t *proxyIntegrationDuplexTransport) pushBatch(batchSeq uint64, rawFrames []byte) error {
-	var frames [][]byte
-	off := 0
-	for off < len(rawFrames) {
-		if len(rawFrames)-off < envelope.SessionMinFrameSize {
-			return errors.New("truncated 25B session frame")
-		}
-		shdr, sErr := envelope.DecodeSessionHeader(rawFrames[off:])
-		if sErr != nil {
-			return sErr
-		}
-		fLen := envelope.SessionMinFrameSize + int(shdr.PayloadLen)
-		if off+fLen > len(rawFrames) {
-			return errors.New("frame exceeds uplink batch")
-		}
-		frames = append(frames, append([]byte(nil), rawFrames[off:off+fLen]...))
-		off += fLen
-	}
 	t.reorderMu.Lock()
 	defer t.reorderMu.Unlock()
 	if batchSeq < t.nextSeq {
@@ -109,7 +94,7 @@ func (t *proxyIntegrationDuplexTransport) pushBatch(batchSeq uint64, rawFrames [
 	if batchSeq >= t.nextSeq+24 {
 		return errors.New("reorder overflow")
 	}
-	t.reorderBuf[batchSeq] = frames
+	t.reorderBuf[batchSeq] = append([]byte(nil), rawFrames...)
 	for {
 		ready, ok := t.reorderBuf[t.nextSeq]
 		if !ok {
@@ -117,28 +102,43 @@ func (t *proxyIntegrationDuplexTransport) pushBatch(batchSeq uint64, rawFrames [
 		}
 		delete(t.reorderBuf, t.nextSeq)
 		t.nextSeq++
-		for _, f := range ready {
-			select {
-			case t.upCh <- f:
-			case <-t.done:
-				return nil
-			}
+		if len(ready) == 0 {
+			continue
+		}
+		select {
+		case t.upCh <- ready:
+		case <-t.done:
+			return nil
 		}
 	}
 	return nil
 }
 
 func (t *proxyIntegrationDuplexTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case wire, ok := <-t.upCh:
-		if !ok {
-			return nil, io.EOF
+	for {
+		if len(t.pending) >= envelope.SessionHeaderSize {
+			shdr, err := t.codec.PeekRecvHeader(t.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			fLen := envelope.SessionMinFrameSize + int(shdr.PayloadLen)
+			if len(t.pending) >= fLen {
+				frame := append([]byte(nil), t.pending[:fLen]...)
+				t.pending = t.pending[fLen:]
+				return frame, nil
+			}
 		}
-		return wire, nil
-	case <-t.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+		select {
+		case batch, ok := <-t.upCh:
+			if !ok {
+				return nil, io.EOF
+			}
+			t.pending = append(t.pending, batch...)
+		case <-t.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -528,10 +528,9 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		// Binary pipelined HTTPDuplex uplink: [16B ChannelToken][8B BatchSeq BE][25B frames...]
-		if len(reqWire) >= 24 && reqWire[0] == keys.Magic[0] && reqWire[1] == keys.Magic[1] && reqWire[2] == 0x3F && reqWire[3] == 0x40 {
-			channelID := hex.EncodeToString(reqWire[:16])
-			batchSeq := binary.BigEndian.Uint64(reqWire[16:24])
+		// NNEP/5.0 opaque pipelined HTTPDuplex uplink: [52B encrypted header][opaque 25B+ frames...]
+		if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, reqWire); upErr == nil {
+			channelID := hex.EncodeToString(chID[:])
 			val, ok := channels.Load(channelID)
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -548,7 +547,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				w.WriteHeader(jsonProfile.Response.StatusCode)
 				return
 			}
-			if pErr := srvTr.pushBatch(batchSeq, reqWire[24:]); pErr != nil {
+			if pErr := srvTr.pushBatch(batchSeq, reqWire[envelope.DuplexUplinkHeaderSize:]); pErr != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -625,7 +624,7 @@ func TestAsyncDownloadThroughBurpLikeSSEThrottlingProxyAfterStreamUpgrade(t *tes
 				}
 
 				flusher, _ := w.(http.Flusher)
-				srvTr := newProxyIntegrationDuplexTransport(w, flusher, jsonProfile)
+				srvTr := newProxyIntegrationDuplexTransport(w, flusher, jsonProfile, codec)
 				channels.Store(channelID, srvTr)
 				defer func() {
 					_ = srvTr.Close()

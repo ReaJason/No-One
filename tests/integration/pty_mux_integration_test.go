@@ -211,31 +211,29 @@ public final class JavaHTTPDuplexHost {
                         return;
                     }
 
-                    if (body.length >= 64 && (body[2] & 15) == 0 && (body[3] & 0x40) != 0) {
+                    if (body.length >= 76) {
                         Object[] sidHolder = new Object[1];
-                        Object[] rawOut = new Object[2];
+                        Object[] rawOut = new Object[]{Boolean.TRUE, null};
                         DuplexWriter writer = new DuplexWriter();
-                        if (!connector.equals(new Object[]{"mux_open_duplex", body, Integer.valueOf(now), sidHolder, writer, rawOut})
-                                || !(sidHolder[0] instanceof String)) {
-                            exchange.sendResponseHeaders(403, -1);
+                        if (connector.equals(new Object[]{"mux_open_duplex", body, Integer.valueOf(now), sidHolder, writer, rawOut})
+                                && (sidHolder[0] instanceof String)) {
+                            String sid = (String) sidHolder[0];
+                            Headers hdrs = exchange.getResponseHeaders();
+                            hdrs.set("Content-Type", "application/octet-stream");
+                            hdrs.set("Cache-Control", "no-store, no-transform");
+                            hdrs.set("X-Accel-Buffering", "no");
+                            exchange.sendResponseHeaders(200, 0);
+                            try {
+                                writer.attach(exchange.getResponseBody());
+                                writer.awaitClose();
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                            } finally {
+                                writer.close();
+                                connector.equals(new Object[]{"mux_close", sid});
+                            }
                             return;
                         }
-                        String sid = (String) sidHolder[0];
-                        Headers hdrs = exchange.getResponseHeaders();
-                        hdrs.set("Content-Type", "application/octet-stream");
-                        hdrs.set("Cache-Control", "no-store, no-transform");
-                        hdrs.set("X-Accel-Buffering", "no");
-                        exchange.sendResponseHeaders(200, 0);
-                        try {
-                            writer.attach(exchange.getResponseBody());
-                            writer.awaitClose();
-                        } catch (InterruptedException ignored) {
-                            Thread.currentThread().interrupt();
-                        } finally {
-                            writer.close();
-                            connector.equals(new Object[]{"mux_close", sid});
-                        }
-                        return;
                     }
 
                     byte[][] holder = new byte[1][];
@@ -365,7 +363,7 @@ namespace DotNetWebFormsHostApp
                 byte[] wire = ms.ToArray();
                 byte[][] holder = new byte[1][];
                 int now = (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-                if (wire.Length >= 64 && connector.Equals(new object[] { "frame", wire, holder, now }) && holder[0] != null)
+                if (wire.Length >= 76 && connector.Equals(new object[] { "frame", wire, holder, now }) && holder[0] != null)
                 {
                     context.Response.StatusCode = 200;
                     context.Response.ContentType = "application/octet-stream";
@@ -474,11 +472,7 @@ const server = http.createServer((req, res) => {
   req.on('end', async () => {
     try {
       const body = Buffer.concat(chunks);
-      const m0 = connector.keys.magic[0];
-      const m1 = connector.keys.magic[1];
-      const isDuplexUp = body.length >= 24 && body[0] === m0 && body[1] === m1 && body[2] === 0x3f && body[3] === 0x40;
-      const isDuplexOpen = body.length >= 64 && body[0] === m0 && body[1] === m1 && (body[2] & 15) === 0 && (body[3] & 0x40) !== 0;
-      if ((isDuplexUp || isDuplexOpen) && connector.streamEngine && typeof connector.streamEngine.handleDuplexFrame === 'function') {
+      if (connector.streamEngine && typeof connector.streamEngine.handleDuplexFrame === 'function') {
         if (connector.streamEngine.handleDuplexFrame(body, req, res, rawFormat) === true) return;
       }
       const resp = await connector.handleInboundFrameAsync(body, Math.floor(Date.now() / 1000));

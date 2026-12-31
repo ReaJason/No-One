@@ -9,9 +9,10 @@ import (
 
 const (
 	HeaderSize           = 48
-	MinFrameSize         = HeaderSize + TagSize // 64
-	MaxFramePayloadBytes = 1048576              // 1 MiB
-	ProtocolVer          = 4
+	MinFrameSize         = OuterNonceSize + HeaderSize + TagSize // 76
+	MaxFramePayloadBytes = 1048576                               // 1 MiB
+	MaxWireFrameSize     = MinFrameSize + MaxFramePayloadBytes   // 1048652
+	ProtocolVer          = 5
 	MaxSkewSec           = 120
 )
 
@@ -39,7 +40,7 @@ const (
 )
 
 var (
-	ErrTruncatedFrame    = errors.New("envelope: frame shorter than 64 bytes")
+	ErrTruncatedFrame    = errors.New("envelope: frame shorter than 76 bytes")
 	ErrMagicMismatch     = errors.New("envelope: magic mismatch")
 	ErrVersionMismatch   = errors.New("envelope: unsupported protocol version")
 	ErrInvalidMode       = errors.New("envelope: invalid frame mode")
@@ -148,9 +149,25 @@ type UnpackOptions struct {
 	NowUnix            uint32
 	SkipTimestampCheck bool
 	ReplayCache        *ReplayCache
+	Suites             []CipherSuite
+}
+
+var allCipherSuites = []CipherSuite{
+	SuiteAES128GCM,
+	SuiteAES128CTRHMACSHA256,
+	SuiteChaCha20Poly1305,
+	SuiteChaCha20HMACSHA256,
 }
 
 func PackFrame(keys DerivedKeys, hdr Header, plaintext []byte) ([]byte, error) {
+	var outerNonce [OuterNonceSize]byte
+	if _, err := rand.Read(outerNonce[:]); err != nil {
+		return nil, err
+	}
+	return PackFrameWithOuterNonce(keys, hdr, outerNonce, plaintext)
+}
+
+func PackFrameWithOuterNonce(keys DerivedKeys, hdr Header, outerNonce [OuterNonceSize]byte, plaintext []byte) ([]byte, error) {
 	if len(plaintext) > MaxFramePayloadBytes {
 		return nil, ErrPayloadTooLarge
 	}
@@ -177,10 +194,17 @@ func PackFrame(keys DerivedKeys, hdr Header, plaintext []byte) ([]byte, error) {
 	}
 	encKey, macKey := keys.KeysForDirection(dir)
 
+	innerLen := HeaderSize + len(plaintext)
+	inner := make([]byte, innerLen)
 	headerBytes := hdr.Encode()
-	wire := make([]byte, HeaderSize+len(plaintext)+TagSize)
-	copy(wire[:HeaderSize], headerBytes[:])
-	if err := sealStateless(hdr.CipherSuite, encKey, macKey, hdr.Nonce, wire[:HeaderSize], plaintext, wire[HeaderSize:]); err != nil {
+	copy(inner[:HeaderSize], headerBytes[:])
+	copy(inner[HeaderSize:], plaintext)
+
+	aad := buildImplicitAAD(DomainStateless, dir, hdr.CipherSuite, uint32(innerLen), outerNonce)
+
+	wire := make([]byte, OuterNonceSize+innerLen+TagSize)
+	copy(wire[:OuterNonceSize], outerNonce[:])
+	if err := sealStateless(hdr.CipherSuite, encKey, macKey, outerNonce, aad[:], inner, wire[OuterNonceSize:]); err != nil {
 		return nil, err
 	}
 	return wire, nil
@@ -190,7 +214,50 @@ func UnpackFrame(keys DerivedKeys, wire []byte, opts UnpackOptions) (Header, []b
 	if len(wire) < MinFrameSize {
 		return Header{}, nil, ErrTruncatedFrame
 	}
-	hdr, err := DecodeHeader(wire[:HeaderSize])
+	if len(wire) > MaxWireFrameSize {
+		return Header{}, nil, ErrPayloadTooLarge
+	}
+
+	var outerNonce [OuterNonceSize]byte
+	copy(outerNonce[:], wire[:OuterNonceSize])
+	innerLen := len(wire) - OuterNonceSize - TagSize
+	ciphertext := wire[OuterNonceSize : OuterNonceSize+innerLen]
+	tagSlice := wire[OuterNonceSize+innerLen:]
+
+	dir := DirectionC2E
+	if opts.ExpectResponse {
+		dir = DirectionE2C
+	}
+	encKey, macKey := keys.KeysForDirection(dir)
+
+	candidates := opts.Suites
+	if len(candidates) == 0 {
+		candidates = allCipherSuites
+	}
+
+	var (
+		inner        []byte
+		matchedSuite CipherSuite
+		decrypted    bool
+	)
+	for _, suite := range candidates {
+		if !ValidCipherSuite(suite) {
+			continue
+		}
+		aad := buildImplicitAAD(DomainStateless, dir, suite, uint32(innerLen), outerNonce)
+		plain, err := openStateless(suite, encKey, macKey, outerNonce, aad[:], ciphertext, tagSlice)
+		if err == nil {
+			inner = plain
+			matchedSuite = suite
+			decrypted = true
+			break
+		}
+	}
+	if !decrypted {
+		return Header{}, nil, ErrAuthFailed
+	}
+
+	hdr, err := DecodeHeader(inner[:HeaderSize])
 	if err != nil {
 		return Header{}, nil, err
 	}
@@ -203,8 +270,8 @@ func UnpackFrame(keys DerivedKeys, wire []byte, opts UnpackOptions) (Header, []b
 	if !validMode(hdr.Mode) {
 		return Header{}, nil, fmt.Errorf("%w: 0x%x", ErrInvalidMode, hdr.Mode)
 	}
-	if !ValidCipherSuite(hdr.CipherSuite) {
-		return Header{}, nil, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(hdr.CipherSuite))
+	if hdr.CipherSuite != matchedSuite {
+		return Header{}, nil, ErrAuthFailed
 	}
 	if hdr.IsResponse() != opts.ExpectResponse {
 		return Header{}, nil, ErrDirectionMismatch
@@ -215,7 +282,7 @@ func UnpackFrame(keys DerivedKeys, wire []byte, opts UnpackOptions) (Header, []b
 	if hdr.PayloadLen > MaxFramePayloadBytes {
 		return Header{}, nil, ErrPayloadTooLarge
 	}
-	if int(hdr.PayloadLen) != len(wire)-MinFrameSize {
+	if int(hdr.PayloadLen) != innerLen-HeaderSize {
 		return Header{}, nil, ErrLengthMismatch
 	}
 	if !opts.SkipTimestampCheck {
@@ -225,24 +292,68 @@ func UnpackFrame(keys DerivedKeys, wire []byte, opts UnpackOptions) (Header, []b
 		}
 	}
 
-	dir := DirectionC2E
-	if opts.ExpectResponse {
-		dir = DirectionE2C
-	}
-	encKey, macKey := keys.KeysForDirection(dir)
-
-	ciphertext := wire[HeaderSize : HeaderSize+int(hdr.PayloadLen)]
-	tagSlice := wire[HeaderSize+int(hdr.PayloadLen):]
-	plaintext, err := openStateless(hdr.CipherSuite, encKey, macKey, hdr.Nonce, wire[:HeaderSize], ciphertext, tagSlice)
-	if err != nil {
-		return Header{}, nil, err
-	}
-
 	if opts.ReplayCache != nil {
 		if err := opts.ReplayCache.CheckAndRecord(hdr.Nonce); err != nil {
 			return Header{}, nil, err
 		}
 	}
 
-	return hdr, plaintext, nil
+	return hdr, inner[HeaderSize:], nil
+}
+
+// PackDuplexUplinkHeader seals a 24-byte (channelID || batchSeq) uplink header into
+// a 52-byte opaque random-byte-stream prefix bound to framesLen via DomainDuplexUplink AAD.
+func PackDuplexUplinkHeader(keys DerivedKeys, suite CipherSuite, channelID [DuplexChannelIDSize]byte, batchSeq uint64, framesLen int) ([DuplexUplinkHeaderSize]byte, error) {
+	var out [DuplexUplinkHeaderSize]byte
+	if !ValidCipherSuite(suite) {
+		return out, fmt.Errorf("%w: 0x%02x", ErrUnsupportedSuite, uint8(suite))
+	}
+	if framesLen < 0 || framesLen > MaxWireFrameSize {
+		return out, ErrPayloadTooLarge
+	}
+	var upNonce [OuterNonceSize]byte
+	if _, err := rand.Read(upNonce[:]); err != nil {
+		return out, err
+	}
+	var plain [DuplexUplinkPlainHdrSize]byte
+	copy(plain[:DuplexChannelIDSize], channelID[:])
+	binary.BigEndian.PutUint64(plain[DuplexChannelIDSize:], batchSeq)
+
+	aad := buildImplicitAAD(DomainDuplexUplink, DirectionC2E, suite, uint32(framesLen), upNonce)
+	copy(out[:OuterNonceSize], upNonce[:])
+	if err := sealStateless(suite, keys.C2EEncKey, keys.C2EMacKey, upNonce, aad[:], plain[:], out[OuterNonceSize:]); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+// UnpackDuplexUplinkHeader authenticates and decrypts the 52-byte opaque HTTPDuplex uplink prefix.
+func UnpackDuplexUplinkHeader(keys DerivedKeys, wire []byte, suites ...CipherSuite) ([DuplexChannelIDSize]byte, uint64, CipherSuite, error) {
+	var chID [DuplexChannelIDSize]byte
+	if len(wire) < DuplexUplinkHeaderSize {
+		return chID, 0, 0, ErrTruncatedFrame
+	}
+	framesLen := len(wire) - DuplexUplinkHeaderSize
+	var upNonce [OuterNonceSize]byte
+	copy(upNonce[:], wire[:OuterNonceSize])
+	ct := wire[OuterNonceSize : OuterNonceSize+DuplexUplinkPlainHdrSize]
+	tag := wire[OuterNonceSize+DuplexUplinkPlainHdrSize : DuplexUplinkHeaderSize]
+
+	candidates := suites
+	if len(candidates) == 0 {
+		candidates = allCipherSuites
+	}
+	for _, suite := range candidates {
+		if !ValidCipherSuite(suite) {
+			continue
+		}
+		aad := buildImplicitAAD(DomainDuplexUplink, DirectionC2E, suite, uint32(framesLen), upNonce)
+		plain, err := openStateless(suite, keys.C2EEncKey, keys.C2EMacKey, upNonce, aad[:], ct, tag)
+		if err == nil && len(plain) == DuplexUplinkPlainHdrSize {
+			copy(chID[:], plain[:DuplexChannelIDSize])
+			seq := binary.BigEndian.Uint64(plain[DuplexChannelIDSize:])
+			return chID, seq, suite, nil
+		}
+	}
+	return chID, 0, 0, ErrAuthFailed
 }

@@ -1710,7 +1710,7 @@ func BuiltinTrafficProfiles() []TrafficProfile {
 		{
 			ID:          "nnep-ws-channel-v1",
 			Name:        "WebSocket Realtime Channel",
-			Description: "Pure WebSocket upgrade gate and binary NNEP/4.0 channel for RawWebSocket / ws:// / wss:// endpoints.",
+			Description: "Pure WebSocket upgrade gate and binary NNEP/5.0 channel for RawWebSocket / ws:// / wss:// endpoints.",
 			Protocol:    ProtocolWS,
 			Builtin:     true,
 			Request: RequestSpec{
@@ -1900,8 +1900,8 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 		for _, key := range sortedMapKeys(wsHeaders) {
 			fmt.Fprintf(&req, "%s: %s\r\n", key, wsHeaders[key])
 		}
-		fmt.Fprintf(&req, "\r\n<binary NNEP/4.0 bootstrap & mux frames>")
-		fmt.Fprintf(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n<binary NNEP/4.0 bootstrap & mux frames>")
+		fmt.Fprintf(&req, "\r\n<binary NNEP/5.0 bootstrap & mux frames>")
+		fmt.Fprintf(&resp, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n<binary NNEP/5.0 bootstrap & mux frames>")
 		return HTTPExchangePreview{RequestText: req.String(), ResponseText: resp.String(), ContractHash: withHash.Hash, MaxEncodedRequestBytes: withHash.MaxEncodedRequestBytes(), MaxEncodedResponseBytes: withHash.MaxEncodedResponseBytes(), JSONValid: false}, nil
 	}
 	if withHash.EffectiveProtocol() == ProtocolDubbo {
@@ -1920,7 +1920,7 @@ func PreviewHTTPExchange(profile TrafficProfile, sampleWire []byte, now time.Tim
 			fmt.Fprintf(&req, "Attachment __nnep_header_%s: %s\n",
 				base64.RawURLEncoding.EncodeToString([]byte(key)), headers[key])
 		}
-		fmt.Fprintf(&resp, "DUBBO TCP RESPONSE\nStatus: OK\nBody: NNEP/4.0 frame returned by the bridge (%d bytes)\n", len(sampleWire))
+		fmt.Fprintf(&resp, "DUBBO TCP RESPONSE\nStatus: OK\nBody: NNEP/5.0 frame returned by the bridge (%d bytes)\n", len(sampleWire))
 		return HTTPExchangePreview{
 			RequestText:             req.String(),
 			ResponseText:            resp.String(),

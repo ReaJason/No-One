@@ -137,11 +137,11 @@ class NoOneServletStreamRegressionTest {
         assertEquals(null, downResponse.getHeader("X-NNEP-Channel"));
         java.util.List<byte[]> initialEvents = readSseFrames(downstream);
         assertEquals(1, initialEvents.size());
-        assertEquals(1, initialEvents.get(0)[2] & 15);
+        assertEquals(1, Nnep2TestVectors.unpackResponseFrame(initialEvents.get(0), PSK, site).mode);
         Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                 PSK, site, clientSalt, initialEvents.get(0));
         Request upload = request(null);
-        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 0L,
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(PSK, site, token, 0L,
                 sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload())));
         Response uploadResponse = response(upload);
         java.io.ByteArrayOutputStream ackBody = new java.io.ByteArrayOutputStream();
@@ -149,7 +149,7 @@ class NoOneServletStreamRegressionTest {
         handle.invoke(adapter, upload, uploadResponse);
         assertEquals(200, uploadResponse.getStatus());
         assertEquals(0, ackBody.size());
-        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 1L,
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(PSK, site, token, 1L,
                 sess.packC2E(3, 2, 1, new byte[]{1, 2, 3, 4})));
         uploadResponse = response(upload);
         ackBody.reset();
@@ -167,7 +167,7 @@ class NoOneServletStreamRegressionTest {
         Nnep2TestVectors.StatefulFrame echoed = sess.unpackE2C(events.get(1));
         assertEquals(3, echoed.mode);
         assertTrue(Arrays.equals(new byte[]{1, 2, 3, 4}, echoed.payload));
-        setContent(upload, Nnep2TestVectors.duplexUpBinary(token, 2L, new byte[]{0, 0, 0, 1, 0}));
+        setContent(upload, Nnep2TestVectors.duplexUpBinary(PSK, site, token, 2L, new byte[]{0, 0, 0, 1, 0}));
         uploadResponse = response(upload);
         uploadResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(new java.io.ByteArrayOutputStream()));
         handle.invoke(adapter, upload, uploadResponse);
@@ -234,7 +234,7 @@ class NoOneServletStreamRegressionTest {
         Request up = request(null);
         up.getCoyoteRequest().getMimeHeaders().addValue("X-Gate").setString("secret");
         up.getCoyoteRequest().getMimeHeaders().addValue("Content-Type").setString("application/json");
-        setContent(up, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(token, 0L, open, data)));
+        setContent(up, NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(PSK, site, token, 0L, open, data)));
         Response upResponse = response(up);
         java.io.ByteArrayOutputStream ackBody = new java.io.ByteArrayOutputStream();
         upResponse.getCoyoteResponse().setOutputBuffer(new ByteSink(ackBody));

@@ -1212,7 +1212,7 @@ export const SettingsView: React.FC<Props> = ({
                       {t('settings.preview_title')}
                     </span>
                     <span className="rounded-sm bg-primary/12 px-2 py-1 font-mono text-3xs font-medium text-primary">
-                      NNEP/4.0
+                      NNEP/5.0
                     </span>
                   </div>
                   <p className="text-xs text-muted-foreground">{t('settings.preview_body')}</p>
@@ -1793,7 +1793,7 @@ export const SettingsView: React.FC<Props> = ({
 
                     <dt className="text-muted-foreground">{t('settings.about_protocol')}</dt>
                     <dd className="font-mono tabular-nums text-foreground">
-                      {workspace ? `NNEP/4.0 · SQLite v${workspace.user_version}` : 'NNEP/4.0'}
+                      {workspace ? `NNEP/5.0 · SQLite v${workspace.user_version}` : 'NNEP/5.0'}
                     </dd>
 
                     <dt className="text-muted-foreground">{t('settings.about_runtimes')}</dt>

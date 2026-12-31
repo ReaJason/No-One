@@ -1,6 +1,6 @@
 # NoOne
 
-NoOne（无名）是面向异构 Web 运行时（Java、PHP、.NET、Node.js、Classic ASP）的本地桌面管理平台，基于 Go 控制面 + 跨平台原生桌面视图（`mygo`：macOS `WKWebView` / Windows `WebView2` / Linux `WebKitGTK`）+ React 19 + SQLite + 本机回环 Streamable HTTP MCP 构建，通过极简认证引导加载器按需下发零依赖连接器核心与内置插件，在 NNEP/4.0 上提供系统诊断、文件管理与命令执行。
+NoOne（无名）是面向异构 Web 运行时（Java、PHP、.NET、Node.js、Classic ASP）的本地桌面管理平台，基于 Go 控制面 + 跨平台原生桌面视图（`mygo`：macOS `WKWebView` / Windows `WebView2` / Linux `WebKitGTK`）+ React 19 + SQLite + 本机回环 Streamable HTTP MCP 构建，通过极简认证引导加载器按需下发零依赖连接器核心与内置插件，在 NNEP/5.0 上提供系统诊断、文件管理与命令执行。
 
 ## 文档导航
 

@@ -1,7 +1,6 @@
 package carrier
 
 import (
-	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -239,10 +238,20 @@ func (c *UnaryDubboCarrier) exchangeOnce(ctx context.Context, wire []byte) ([]by
 	if err != nil {
 		return nil, classifyDubboExchangeError(err)
 	}
-	if len(response) < envelope.MinFrameSize || !bytes.Equal(response[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
+	if len(response) < envelope.MinFrameSize {
 		return nil, &TransportError{
 			Code:    ErrCodeProtocolError,
-			Message: "endpoint did not return an authenticated NNEP/4.0 frame",
+			Message: "endpoint did not return an authenticated NNEP/5.0 frame",
+		}
+	}
+	if _, _, err := envelope.UnpackFrame(c.cfg.Keys, response, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		SkipTimestampCheck: true,
+	}); err != nil {
+		return nil, &TransportError{
+			Code:    ErrCodeProtocolError,
+			Message: "endpoint did not return an authenticated NNEP/5.0 frame",
+			Err:     err,
 		}
 	}
 	return response, nil

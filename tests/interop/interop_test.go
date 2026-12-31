@@ -4,7 +4,6 @@ package interop
 
 import (
 	"bytes"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -82,9 +81,8 @@ type endpointTestOutput struct {
 func unpackResponseBytes(t *testing.T, label string, keys envelope.DerivedKeys, now uint32, wire []byte) (envelope.Header, map[string]any) {
 	t.Helper()
 	header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: now})
-	if errors.Is(err, envelope.ErrTimestampSkew) && len(wire) >= envelope.HeaderSize {
-		responseNow := binary.BigEndian.Uint32(wire[24:28])
-		header, plain, err = envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: responseNow})
+	if errors.Is(err, envelope.ErrTimestampSkew) {
+		header, plain, err = envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, SkipTimestampCheck: true})
 	}
 	if err != nil {
 		t.Fatalf("[%s] UnpackFrame response: %v", label, err)
@@ -166,7 +164,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	}
 	text, _ := ntlv.GetString(echo, "text")
 	data, _ := ntlv.GetBytes(echo, "data")
-	if text != "NoOne NNEP/4.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
+	if text != "NoOne NNEP/5.0" || !bytes.Equal(data, []byte{0, 1, 2, 0xfe, 0xff}) {
 		t.Fatalf("[%s] echo response mismatch: %v", output.RuntimeName, echo)
 	}
 	meta, ok := ntlv.GetMap(echo, "meta")
@@ -177,7 +175,7 @@ func verifyEndpointOutputFile(t *testing.T, path string) {
 	if !ok || len(items) != 3 || items[0] != int32(1) || items[1] != int64(9007199254740991) || items[2] != true {
 		t.Fatalf("[%s] nested echo values mismatch: %#v", output.RuntimeName, meta)
 	}
-	t.Logf("[%s] verified NNEP/4.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
+	t.Logf("[%s] verified NNEP/5.0 handshake, nested echo and negative checks (avg=%d us/op)", output.RuntimeName, output.AvgOpMicros)
 }
 
 func traceID(t *testing.T, value string) [envelope.TraceIDSize]byte {

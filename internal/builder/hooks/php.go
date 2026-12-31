@@ -140,7 +140,7 @@ $nn = array();
 $nn['init'] = function (&$cfg) {
 if (!empty($cfg['rd'])) return;
 $cfg['pr'] = hash_hmac('sha256', $cfg['pk'], $cfg['si'], true);
-foreach (array('magic' => 'magic', 'dc' => 'c2e/enc', 'vf' => 'c2e/mac', 'en' => 'e2c/enc', 'sg' => 'e2c/mac') as $k => $l) $cfg[$k] = hash_hmac('sha256', "nnep4/$l\x01", $cfg['pr'], true);
+foreach (array('magic' => 'magic', 'dc' => 'c2e/enc', 'vf' => 'c2e/mac', 'en' => 'e2c/enc', 'sg' => 'e2c/mac') as $k => $l) $cfg[$k] = hash_hmac('sha256', "nnep5/$l\x01", $cfg['pr'], true);
 $cfg['magic'] = substr($cfg['magic'], 0, 2);
 $cfg['tg'] = substr(hash_hmac('sha256', 'php-slot-v4:' . $cfg['conn_tag'] . ':' . __FILE__ . ':' . (string) @md5_file(__FILE__), $cfg['pr']), 0, 16);
 $rr = getenv('RR_MODE');
@@ -307,28 +307,39 @@ $nn['openSuite'] = function ($s, $e, $m, $n, $a, $c, $t) use (&$nn) {
     $p = @openssl_decrypt($c, 'aes-128-ctr', substr($e, 0, 16), $r, $n . "\x00\x00\x00\x01");
     return $p === false ? null : $p;
 };
-$nn['pack'] = function ($cfg, $mode, $flags, $req, $plain) use (&$nn) {
-    $rand = $nn['rand']; $ch = $nn['chacha'];
-    $s = $req['su'];
-    $n = pack('N', time()) . $rand(8);
-    $l = strlen($plain);
-    $h = $cfg['magic'] . chr(64 | $mode) . chr($flags | 1) . chr($s) . chr(($l >> 16) & 255) . chr(($l >> 8) & 255) . chr($l & 255) . $cfg['si'] . $req['wk'] . $n . $req['tr'];
-    $r = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
-    if ($s === 1) { $t = ''; $c = @openssl_encrypt($plain, 'aes-128-gcm', substr($cfg['en'], 0, 16), $r, $n, $t, $h, 16); return $h . $c . $t; }
-    $c = $s === 2 ? ($l === 0 ? '' : @openssl_encrypt($plain, 'aes-128-ctr', substr($cfg['en'], 0, 16), $r, $n . "\x00\x00\x00\x01")) : $ch($cfg['en'], 1, $n, $plain);
-    return $h . $c . substr(hash_hmac('sha256', $h . $c, $cfg['sg'], true), 0, 16);
+$nn['aad'] = function ($dir, $s, $cl, $on) {
+    return "\x50" . chr($dir) . chr($s) . pack('N', $cl) . $on;
 };
-$nn['verify'] = function ($cfg, $w) use (&$nn) {
-    $u32 = $nn['u32']; $open = $nn['openSuite'];
+$nn['pack'] = function ($cfg, $mode, $flags, $req, $plain) use (&$nn) {
+    $rand = $nn['rand']; $ch = $nn['chacha']; $aadFn = $nn['aad'];
+    $s = $req['su'];
+    $on = $rand(12);
+    $in = pack('N', time()) . $rand(8);
+    $l = strlen($plain);
+    $inner = $cfg['magic'] . chr(0x50 | $mode) . chr($flags | 1) . chr($s) . chr(($l >> 16) & 255) . chr(($l >> 8) & 255) . chr($l & 255) . $cfg['si'] . $req['wk'] . $in . $req['tr'] . $plain;
+    $aad = $aadFn(1, $s, strlen($inner), $on);
+    $r = defined('OPENSSL_RAW_DATA') ? OPENSSL_RAW_DATA : true;
+    if ($s === 1) { $t = ''; $c = @openssl_encrypt($inner, 'aes-128-gcm', substr($cfg['en'], 0, 16), $r, $on, $t, $aad, 16); return $on . $c . $t; }
+    $c = $s === 2 ? @openssl_encrypt($inner, 'aes-128-ctr', substr($cfg['en'], 0, 16), $r, $on . "\x00\x00\x00\x01") : $ch($cfg['en'], 1, $on, $inner);
+    return $on . $c . substr(hash_hmac('sha256', $aad . $c, $cfg['sg'], true), 0, 16);
+};
+$nn['verify'] = function ($cfg, $w, $resp = false) use (&$nn) {
+    $u32 = $nn['u32']; $open = $nn['openSuite']; $aadFn = $nn['aad'];
     $len = strlen($w);
-    if ($len < 64 || $len > 1048640 || substr($w, 0, 2) !== $cfg['magic']) return null;
-    $vm = ord($w[2]); $s = ord($w[4]);
-    $pl = (ord($w[5]) << 16) | (ord($w[6]) << 8) | ord($w[7]);
-    if (($vm >> 4) !== 4 || ($vm & 15) > 8 || (ord($w[3]) & 1) !== 0 || substr($w, 8, 12) !== $cfg['si'] || $pl !== $len - 64 || abs(time() - $u32($w, 24)) > 120) return null;
-    $n = substr($w, 24, 12);
-    $p = $open($s, $cfg['dc'], $cfg['vf'], $n, substr($w, 0, 48), substr($w, 48, $pl), substr($w, -16));
-    if ($p === null) return null;
-    return array('md' => $vm & 15, 'fl' => ord($w[3]), 'su' => $s, 'wk' => substr($w, 20, 4), 'nc' => $n, 'tr' => substr($w, 36, 12), 'ln' => $pl, 'pl' => $p);
+    if ($len < 76 || $len > 1048652) return null;
+    $on = substr($w, 0, 12); $cph = substr($w, 12, -16); $tg = substr($w, -16); $cl = strlen($cph);
+    $ek = $resp ? $cfg['en'] : $cfg['dc']; $mk = $resp ? $cfg['sg'] : $cfg['vf'];
+    $inner = null; $ms = 0;
+    foreach (array(1, 2, 4) as $ts) {
+        $inner = $open($ts, $ek, $mk, $on, $aadFn($resp ? 1 : 0, $ts, $cl, $on), $cph, $tg);
+        if ($inner !== null) { $ms = $ts; break; }
+    }
+    if ($inner === null || strlen($inner) < 48 || substr($inner, 0, 2) !== $cfg['magic']) return null;
+    $vm = ord($inner[2]); $fl = ord($inner[3]); $s = ord($inner[4]);
+    $pl = (ord($inner[5]) << 16) | (ord($inner[6]) << 8) | ord($inner[7]);
+    if (($vm >> 4) !== 5 || ($vm & 15) > 8 || $s !== $ms || (($fl & 1) !== 0) !== $resp || substr($inner, 8, 12) !== $cfg['si'] || $pl !== strlen($inner) - 48) return null;
+    if (!$resp && abs(time() - $u32($inner, 24)) > 120) return null;
+    return array('md' => $vm & 15, 'fl' => $fl, 'su' => $s, 'wk' => substr($inner, 20, 4), 'nc' => substr($inner, 24, 12), 'tr' => substr($inner, 36, 12), 'ln' => $pl, 'pl' => substr($inner, 48));
 };
 $nn['conn'] = function ($cfg, $src, $mode) {
     $cls = 'NN_C_' . substr(hash('sha256', $src), 0, 12);
@@ -339,7 +350,7 @@ $nn['conn'] = function ($cfg, $src, $mode) {
     }
     return new $cls($cfg['pk'], $cfg['si'], 0, null, $mode);
 };
-$nn['err'] = function ($cfg, $req, $code) use (&$nn) { $pack = $nn['pack']; return $pack($cfg, 0, 0x31, $req, "NNBS\x04\xff" . $code); };
+$nn['err'] = function ($cfg, $req, $code) use (&$nn) { $pack = $nn['pack']; return $pack($cfg, 0, 0x31, $req, "NNBS\x05\xff" . $code); };
 $nn['unpack'] = function ($cfg, $d, $gz, $dig) use (&$nn) {
     $eq = $nn['eq'];
     if ($gz) { if (($cfg['cp'] & 4) === 0) return null; $d = @gzdecode($d, 262145); if (!is_string($d) || strlen($d) > 262144) return null; }
@@ -350,7 +361,7 @@ $nn['stageChunk'] = function (&$cfg, $req, $p) use (&$nn, &$conn, &$boot) {
     $u32 = $nn['u32']; $unpack = $nn['unpack']; $connFn = $nn['conn']; $eq = $nn['eq'];
     if (($cfg['cp'] & 3) === 0 || strlen($p) < 56 || ord($p[7]) !== 0) return $err($cfg, $req, 'chunk_invalid');
     $f = false; $existing = $read($cfg, 'source', $f);
-    if ($f && is_string($existing) && $eq(hash('sha256', $existing, true), substr($p, 24, 32))) return $pack($cfg, 0, 0x21, $req, "NNBS\x04\x01\x00\x00");
+    if ($f && is_string($existing) && $eq(hash('sha256', $existing, true), substr($p, 24, 32))) return $pack($cfg, 0, 0x21, $req, "NNBS\x05\x01\x00\x00");
     $idx = ord($p[16]) * 256 + ord($p[17]); $tot = ord($p[18]) * 256 + ord($p[19]); $decl = (int) $u32($p, 20);
     if ($tot < 1 || $tot > 64 || $idx >= $tot || $decl > 262144 || strlen($p) === 56 || ($decl != strlen($p) - 56 && $tot === 1)) return $err($cfg, $req, 'chunk_invalid');
     $slot = 'transfer_' . bin2hex(substr($p, 8, 8));
@@ -372,7 +383,7 @@ $nn['stageChunk'] = function (&$cfg, $req, $p) use (&$nn, &$conn, &$boot) {
     if (strlen($d) > $decl) { $del($cfg, $slot); return $err($cfg, $req, 'chunk_invalid'); }
     if ($idx + 1 < $tot) {
         if (!$write($cfg, $slot, pack('n', $idx + 1) . substr($h, 2, 39) . $d, 90)) return $err($cfg, $req, 'storage_failed');
-        return $pack($cfg, 0, 0x21, $req, "NNBS\x04\x00" . pack('n', $idx + 1));
+        return $pack($cfg, 0, 0x21, $req, "NNBS\x05\x00" . pack('n', $idx + 1));
     }
     $del($cfg, $slot);
     if (strlen($d) != $decl) return $err($cfg, $req, 'chunk_invalid');
@@ -387,7 +398,7 @@ $nn['stageChunk'] = function (&$cfg, $req, $p) use (&$nn, &$conn, &$boot) {
         $boot = $rand(8);
         $write($cfg, 'boot', $boot, 0);
     } catch (Throwable $e) { return $err($cfg, $req, 'load_failed'); } catch (Exception $e) { return $err($cfg, $req, 'load_failed'); }
-    return $pack($cfg, 0, 0x21, $req, "NNBS\x04\x01\x00\x00");
+    return $pack($cfg, 0, 0x21, $req, "NNBS\x05\x01\x00\x00");
 };
 $nn['stageInline'] = function (&$cfg, $req, $p, $isBody) use (&$nn) {
     $err = $nn['err']; $u32 = $nn['u32']; $unpack = $nn['unpack']; $connFn = $nn['conn'];
@@ -397,18 +408,19 @@ $nn['stageInline'] = function (&$cfg, $req, $p, $isBody) use (&$nn) {
     $src = $unpack($cfg, substr($p, 60, $len), ord($p[6]) === 1, substr($p, 24, 32));
     if ($src === null) return $err($cfg, $req, 'digest_mismatch');
     $in = substr($p, 60 + $len);
-    if (strlen($in) < 64 || strlen($in) > 1048640) return $err($cfg, $req, 'chunk_invalid');
+    if (strlen($in) < 76 || strlen($in) > 1048652) return $err($cfg, $req, 'chunk_invalid');
     try { $c = $connFn($cfg, $src, 'ephemeral'); return $c->handleInboundFrame($in, time()); } catch (Throwable $e) { return $err($cfg, $req, 'load_failed'); } catch (Exception $e) { return $err($cfg, $req, 'load_failed'); }
 };
 //@@NN_RESP_BEGIN
 $nn['stashResp'] = function (&$cfg, $outWire) use (&$nn) {
     if (($cfg['cp'] & 3) === 0) return null;
+    $verify = $nn['verify']; $meta = $verify($cfg, $outWire, true);
+    if ($meta === null || ($meta['fl'] & 0x20) !== 0) return null;
     $rand = $nn['rand']; $write = $nn['write']; $pack = $nn['pack'];
     $id = $rand(8);
     if (!$write($cfg, 'resp_' . bin2hex($id), $outWire, 90)) return null;
     $slice = substr($outWire, 0, 1800);
-    $req = array('su' => ord($outWire[4]), 'wk' => substr($outWire, 20, 4), 'tr' => substr($outWire, 36, 12));
-    return $pack($cfg, 0, 0x20, $req, "NNBS\x04\x04" . $id . pack('NN', strlen($outWire), 0) . $slice);
+    return $pack($cfg, 0, 0x20, $meta, "NNBS\x05\x04" . $id . pack('NN', strlen($outWire), 0) . $slice);
 };
 $nn['pullResp'] = function (&$cfg, $req, $p) use (&$nn) {
     $err = $nn['err']; $read = $nn['read']; $del = $nn['del']; $pack = $nn['pack']; $u32 = $nn['u32'];
@@ -419,7 +431,7 @@ $nn['pullResp'] = function (&$cfg, $req, $p) use (&$nn) {
     if (!$f || !is_string($data) || $off < 0 || $off >= strlen($data)) return $err($cfg, $req, 'chunk_invalid');
     $slice = substr($data, $off, 1800);
     if ($off + strlen($slice) >= strlen($data)) $del($cfg, $slot);
-    return $pack($cfg, 0, 0x20, $req, "NNBS\x04\x04" . substr($p, 6, 8) . pack('NN', strlen($data), $off) . $slice);
+    return $pack($cfg, 0, 0x20, $req, "NNBS\x05\x04" . substr($p, 6, 8) . pack('NN', strlen($data), $off) . $slice);
 };
 //@@NN_END
 //@@NN_REQ_BEGIN
@@ -427,7 +439,7 @@ $nn['frameChunk'] = function (&$cfg, $req, $p, $conn) use (&$nn) {
     $err = $nn['err']; $read = $nn['read']; $write = $nn['write']; $del = $nn['del']; $pack = $nn['pack']; $u32 = $nn['u32']; $eq = $nn['eq'];
     if (($cfg['cp'] & 3) === 0 || strlen($p) <= 56 || ord($p[6]) !== 0 || ord($p[7]) !== 0) return $err($cfg, $req, 'chunk_invalid');
     $idx = ord($p[16]) * 256 + ord($p[17]); $tot = ord($p[18]) * 256 + ord($p[19]); $decl = (int) $u32($p, 20);
-    if ($tot < 1 || $tot > 300 || $idx >= $tot || $decl < 64 || $decl > 524288 || ($decl !== strlen($p) - 56 && $tot === 1)) return $err($cfg, $req, 'chunk_invalid');
+    if ($tot < 1 || $tot > 300 || $idx >= $tot || $decl < 76 || $decl > 524288 || ($decl !== strlen($p) - 56 && $tot === 1)) return $err($cfg, $req, 'chunk_invalid');
     $slot = 'ftransfer_' . bin2hex(substr($p, 8, 8));
     if ($idx === 0 && $cfg['dk'] && $cfg['mm'] === '' && !$cfg['rs']) {
         $act = glob($cfg['tp'] . DIRECTORY_SEPARATOR . 'ftransfer_*'); $live = 0;
@@ -441,7 +453,7 @@ $nn['frameChunk'] = function (&$cfg, $req, $p, $conn) use (&$nn) {
     if (strlen($d) > $decl) { $del($cfg, $slot); return $err($cfg, $req, 'chunk_invalid'); }
     if ($idx + 1 < $tot) {
         if (!$write($cfg, $slot, pack('n', $idx + 1) . substr($h, 2, 39) . $d, 90)) return $err($cfg, $req, 'storage_failed');
-        return $pack($cfg, 0, 0x21, $req, "NNBS\x04\x00" . pack('n', $idx + 1));
+        return $pack($cfg, 0, 0x21, $req, "NNBS\x05\x00" . pack('n', $idx + 1));
     }
     $del($cfg, $slot);
     if (strlen($d) !== $decl) return $err($cfg, $req, 'chunk_invalid');
@@ -453,9 +465,13 @@ $nn['frameChunk'] = function (&$cfg, $req, $p, $conn) use (&$nn) {
 $nn['request'] = function (&$cfg, $w, $isBody) use (&$nn, &$conn, &$boot) {
     $verify = $nn['verify']; $read = $nn['read']; $write = $nn['write']; $del = $nn['del']; $pack = $nn['pack']; $err = $nn['err'];
     $connFn = $nn['conn']; $accept = $nn['acceptNonce']; $rand = $nn['rand'];
-    if ($conn !== null && (ord($w[3]) & 0x20) === 0) return $conn->handleInboundFrame($w, time());
+    if ($conn !== null) {
+        $res = $conn->handleInboundFrame($w, time());
+        if (is_string($res)) return $res;
+    }
     $req = $verify($cfg, $w); if ($req === null) return null;
     if (($req['fl'] & 0x20) === 0) {
+        if ($conn !== null) return null;
         $f = false; $src = $read($cfg, 'source', $f);
         if ($f && is_string($src)) {
             $m = $cfg['rs'] ? 'process_mem' : ($cfg['mm'] !== '' ? $cfg['mm'] : 'ephemeral');
@@ -463,11 +479,11 @@ $nn['request'] = function (&$cfg, $w, $isBody) use (&$nn, &$conn, &$boot) {
         }
         if (!$accept($cfg, $req['nc'])) return null;
         if ($boot === null) { $st = $read($cfg, 'boot', $f); if ($f && strlen($st) === 8) $boot = $st; else { $boot = $rand(8); $write($cfg, 'boot', $boot, 0); } }
-        return $pack($cfg, $req['md'], 0x31, $req, "NNBS\x04\x04" . chr($cfg['cp']) . "\x00" . pack('NN', 0, 262144) . $boot);
+        return $pack($cfg, $req['md'], 0x31, $req, "NNBS\x05\x04" . chr($cfg['cp']) . "\x00" . pack('NN', 0, 262144) . $boot);
     }
     if (!$accept($cfg, $req['nc'])) return null;
     $p = $req['pl'];
-    if (strlen($p) < 6 || substr($p, 0, 5) !== "NNBS\x04") return $err($cfg, $req, 'chunk_invalid');
+    if (strlen($p) < 6 || substr($p, 0, 5) !== "NNBS\x05") return $err($cfg, $req, 'chunk_invalid');
     $op = ord($p[5]);
 //@@NN_ANY_BEGIN
     if (%NN_CHUNK_OP_COND%) {
@@ -481,7 +497,7 @@ $nn['request'] = function (&$cfg, $w, $isBody) use (&$nn, &$conn, &$boot) {
         if ($conn === null) {
             $f = false;
             if ($boot === null) { $st = $read($cfg, 'boot', $f); if ($f && strlen($st) === 8) $boot = $st; else { $boot = $rand(8); $write($cfg, 'boot', $boot, 0); } }
-            return $pack($cfg, $req['md'], 0x31, $req, "NNBS\x04\x04" . chr($cfg['cp']) . "\x00" . pack('NN', 0, 262144) . $boot);
+            return $pack($cfg, $req['md'], 0x31, $req, "NNBS\x05\x04" . chr($cfg['cp']) . "\x00" . pack('NN', 0, 262144) . $boot);
         }
         %NN_CHUNK_OP_RETURN%
     }
@@ -677,7 +693,7 @@ elseif ($gate && isset($_POST[$f]) && is_string($_POST[$f])) $carrier = $_POST[$
 		}
 		out.WriteString("$wire = base64_decode($carrier, true);\n")
 	}
-	out.WriteString(`if (is_string($wire) && strlen($wire) >= 64 && strlen($wire) <= 1048640) {
+	out.WriteString(`if (is_string($wire) && strlen($wire) >= 76 && strlen($wire) <= 1048652) {
     $lvl = ob_get_level();
     ob_start();
     set_error_handler(function () { return true; });
@@ -710,7 +726,7 @@ elseif ($gate && isset($_POST[$f]) && is_string($_POST[$f])) $carrier = $_POST[$
 		case traffic.EncodingBase64, traffic.EncodingBase64URL:
 			stashThreshold = 3072
 		}
-		fmt.Fprintf(&out, "if (strlen($out) > %d && (ord($out[3]) & 0x20) === 0 && ($cfg['cp'] & 3) !== 0) { $stash = $nn['stashResp']; $stashed = $stash($cfg, $out); if (is_string($stashed)) $out = $stashed; }\n", stashThreshold)
+		fmt.Fprintf(&out, "if (strlen($out) > %d && ($cfg['cp'] & 3) !== 0) { $stash = $nn['stashResp']; $stashed = $stash($cfg, $out); if (is_string($stashed)) $out = $stashed; }\n", stashThreshold)
 		fmt.Fprintf(&out, "$enc = %s;\n", phpEncExpr)
 		out.WriteString("if (strlen($enc) > 4096) { header('HTTP/1.1 500 Internal Server Error', true, 500); exit; }\n")
 	} else {

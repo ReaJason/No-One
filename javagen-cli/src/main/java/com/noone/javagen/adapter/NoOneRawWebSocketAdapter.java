@@ -41,7 +41,7 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
         byte[] upgradeWire = decodeBase64Url(upgrade);
         byte[][] holder = new byte[1][];
         if (!validUpgrade(upgradeWire) || !invokeUnary(upgradeWire, holder)
-                || (holder[0][2] & 15) != 1) {
+                || !isUpgradeResponse(holder[0])) {
             chain.doFilter(request, response);
             return;
         }
@@ -159,12 +159,7 @@ public class NoOneRawWebSocketAdapter extends NoOneAdapterBase implements Filter
             }
             if (message.length < NN_MIN_FRAME_SIZE) return;
             byte[][] holder = new byte[1][];
-            Object conn = getConnector();
-            if (conn == null || (message[3] & 0x20) != 0) {
-                holder[0] = handleBootstrapFrame(message, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            } else {
-                conn.equals(new Object[]{"frame", message, holder, Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            }
+            if (!invokeUnary(message, holder)) return;
             if (holder[0] != null) {
                 sendFrame(helper, holder[0]);
             }

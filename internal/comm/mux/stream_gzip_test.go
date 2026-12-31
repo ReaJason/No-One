@@ -36,9 +36,9 @@ func TestMuxStreamGzipSlabRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// Negotiate NNEP/4.0 with stream gzip enabled.
+	// Negotiate NNEP/5.0 with stream gzip enabled.
 	if _, err := client.ExchangeMuxHello(ctx, MuxHello{
-		MuxVersion: 4,
+		MuxVersion: MuxVersion,
 		Flags:      MuxHelloFlagStreamGzip | MuxHelloFlagCoalescedFrames,
 	}); err != nil {
 		t.Fatalf("ExchangeMuxHello: %v", err)

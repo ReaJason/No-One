@@ -62,10 +62,27 @@ function encodeTunnelOpen(host, port, opts) {
   return h;
 }
 
+function headerMask(suite, hdrKey, hdrIV, seq) {
+  const nonce = seqNonce(hdrIV, seq);
+  if (suite === 1 || suite === 2) {
+    const blk = Buffer.alloc(16);
+    nonce.copy(blk, 0, 0, 12);
+    blk.writeUInt32BE(1, 12);
+    const c = crypto.createCipheriv('aes-128-ecb', hdrKey.subarray(0, 16), null);
+    c.setAutoPadding(false);
+    return Buffer.concat([c.update(blk), c.final()]).subarray(0, 9);
+  }
+  const iv = Buffer.alloc(16);
+  iv.writeUInt32LE(1, 0);
+  nonce.copy(iv, 4, 0, 12);
+  const c = crypto.createCipheriv('chacha20', hdrKey.subarray(0, 32), iv);
+  return Buffer.concat([c.update(Buffer.alloc(9)), c.final()]);
+}
+
 function encodeMuxHello(opts) {
   const o = opts || {};
   const b = Buffer.alloc(29);
-  b.writeUInt16BE(4, 0);
+  b.writeUInt16BE(5, 0);
   b[2] = 0; // controller
   b.writeUInt16BE(0x003f, 3);
   b.writeUInt16BE(o.maxTotal || 128, 5);
@@ -152,13 +169,17 @@ class Peer {
         return;
       }
       for (let off = 0; off < wire.length; ) {
-        const mode = wire[off] >>> 4;
-        const flags = wire[off] & 15;
-        const id = wire.readUInt32BE(off + 1);
-        const plen = wire.readUInt32BE(off + 5);
+        const seq = this.recvSeq++;
+        const mask = headerMask(this.sessKeys.suite, this.sessKeys.e2cHdr, this.sessKeys.e2cHdrIV, seq);
+        const plainHdr = Buffer.alloc(9);
+        for (let i = 0; i < 9; i++) plainHdr[i] = wire[off + i] ^ mask[i];
+        const mode = plainHdr[0] >>> 4;
+        const flags = plainHdr[0] & 15;
+        const id = plainHdr.readUInt32BE(1);
+        const plen = plainHdr.readUInt32BE(5);
         const flen = 25 + plen;
         assert(off + flen <= wire.length, 'coalesced frame boundary');
-        const nonce = seqNonce(this.sessKeys.e2cIV, this.recvSeq++);
+        const nonce = seqNonce(this.sessKeys.e2cIV, seq);
         let plain = openAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, wire.subarray(off, off + 9), wire.subarray(off + 9, off + 9 + plen), wire.subarray(off + 9 + plen, off + flen), true);
         assert(plain !== null, 'valid stateful response frame');
         if ((flags & 8) !== 0 && plain.length > 0) plain = zlib.gunzipSync(plain);
@@ -192,7 +213,10 @@ class Peer {
     hdr[0] = ((mode & 15) << 4) | ((flags || 0) & 15);
     hdr.writeUInt32BE(id >>> 0, 1);
     hdr.writeUInt32BE(plain.length >>> 0, 5);
-    const nonce = seqNonce(this.sessKeys.c2eIV, this.sendSeq++);
+    const seq = this.sendSeq++;
+    const mask = headerMask(this.sessKeys.suite, this.sessKeys.c2eHdr, this.sessKeys.c2eHdrIV, seq);
+    for (let i = 0; i < 9; i++) hdr[i] ^= mask[i];
+    const nonce = seqNonce(this.sessKeys.c2eIV, seq);
     const { ct, tag } = sealAEAD(this.sessKeys.suite, this.sessKeys.c2eEnc, this.sessKeys.c2eMac, nonce, hdr, plain, true);
     const wire = Buffer.concat([hdr, ct, tag]);
     assert(this.session.feed(wire, nowOverride));
@@ -289,7 +313,7 @@ async function main() {
   peer.send(1, 0, encodeMuxHello({ maxTotal: 128, reservedAdmin: 8, maxTunnel: 64 }));
   const helloResp = await peer.nextFrame((f) => f.id === 0 && f.mode === 1);
   assert.strictEqual(helloResp.plain.length, 29);
-  assert.strictEqual(helloResp.plain.readUInt16BE(0), 4);
+  assert.strictEqual(helloResp.plain.readUInt16BE(0), 5);
   assert.strictEqual(helloResp.plain[2], 7); // node16
   assert.strictEqual(helloResp.plain.readUInt16BE(3), 0x003f);
   assert.notStrictEqual(helloResp.plain.readUInt16BE(3) & 0x0020, 0, 'MUX_HELLO advertises PTY support');
@@ -440,15 +464,16 @@ async function main() {
   assert.strictEqual(muxAsyncDecoded.status, 'ok');
   assert.strictEqual(muxAsyncDecoded.data.value, 'mux-async-ok');
 
-  // 5. Stateless keepalive check (64B minimum frame)
+  // 5. Stateless keepalive check (76B minimum frame)
   const kaNonce = Buffer.alloc(12);
   kaNonce.writeUInt32BE(Math.floor(Date.now() / 1000), 0);
   crypto.randomBytes(8).copy(kaNonce, 4);
   const kaTrace = crypto.randomBytes(12);
   const kaWire = packFrame(keys, endpointID, 7, 0, 1, kaNonce, kaTrace, Buffer.alloc(0));
   const kaResp = connector.handleInboundFrame(kaWire, Math.floor(Date.now() / 1000));
-  assert(kaResp && kaResp.length === 64, 'stateless keepalive is 64B');
-  assert(kaResp.subarray(36, 48).equals(kaTrace));
+  assert(kaResp && kaResp.length === 76, 'stateless keepalive is 76B');
+  const kaUnpacked = unpackFrame(keys, kaResp, true, Math.floor(Date.now() / 1000));
+  assert(kaUnpacked && kaUnpacked.traceID.equals(kaTrace));
 
   connector.streamEngine.muxClose(session.id);
   const unstage = await request({ op: 'transport_unstage' });

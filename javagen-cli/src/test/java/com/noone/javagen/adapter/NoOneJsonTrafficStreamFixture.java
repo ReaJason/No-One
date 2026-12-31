@@ -109,9 +109,11 @@ final class NoOneJsonTrafficStreamFixture {
 
     static byte[] jsonSse(byte[] body, byte[] psk, byte[] site, int expectedMode, byte[] expectedPayload) throws Exception {
         byte[] wire = jsonSseWire(body);
-        assertEquals(expectedMode, wire[2] & 15);
+        com.noone.javagen.Nnep2TestVectors.UnpackedResponse unpacked =
+                com.noone.javagen.Nnep2TestVectors.unpackResponseFrame(wire, psk, site);
+        assertEquals(expectedMode, unpacked.mode);
         if (expectedPayload == null) return wire;
-        assertArrayEquals(expectedPayload, com.noone.javagen.Nnep2TestVectors.decryptResponsePayload(wire, psk, site));
+        assertArrayEquals(expectedPayload, unpacked.payload);
         return wire;
     }
 

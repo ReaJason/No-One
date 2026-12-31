@@ -140,7 +140,10 @@ func NewSession(transport FrameTransport, cfg Config) (*Session, error) {
 		return nil, errors.New("mux: transport is required")
 	}
 	if cfg.Codec == nil {
-		return nil, errors.New("mux: NNEP/4.0 SessionCodec is required")
+		return nil, errors.New("mux: NNEP/5.0 SessionCodec is required")
+	}
+	if binder, ok := transport.(SessionCodecBinder); ok {
+		binder.BindSessionCodec(cfg.Codec)
 	}
 	localHello := DefaultControllerMuxHello()
 	if cfg.LocalHello != nil {

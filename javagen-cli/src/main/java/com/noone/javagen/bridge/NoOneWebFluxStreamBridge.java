@@ -46,9 +46,10 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 public final class NoOneWebFluxStreamBridge implements InvocationHandler {
-    private static final int MIN_STATELESS_FRAME = 64;
+    private static final int MIN_STATELESS_FRAME = 76;
+    private static final int MIN_DUPLEX_UP_FRAME = 52;
     private static final int MIN_FRAME = 25;
-    private static final int MAX_FRAME = 1048640;
+    private static final int MAX_FRAME = 1048652;
     private static final int BACKPRESSURE_HIGH = 64;
     private static final int BACKPRESSURE_LOW = 32;
     private static final int FMT_CARRIER = 0;
@@ -158,7 +159,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         HttpHeaders headers = exchange.getRequest().getHeaders();
         String upgrade = headers.getFirst("X-NNEP-Upgrade");
         String contentType = headers.getFirst(HttpHeaders.CONTENT_TYPE);
-        return (upgrade != null && upgrade.length() >= 86) || isGrpc(contentType);
+        return (upgrade != null && upgrade.length() >= 102) || isGrpc(contentType);
     }
 
     private boolean handle(Object value, Object holder) {
@@ -176,21 +177,21 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
 
     private Mono<Void> handleStream(ServerWebExchange exchange) {
         byte[] upgrade = decodeBase64Url(exchange.getRequest().getHeaders().getFirst("X-NNEP-Upgrade"));
-        if (!isUpgradeHandshake(upgrade)) return writeStatus(exchange, 403, null);
+        if (upgrade == null || upgrade.length < MIN_STATELESS_FRAME || upgrade.length > MAX_FRAME) {
+            return writeStatus(exchange, 403, null);
+        }
         Executor eventLoop = exchangeEventLoop(exchange);
-        Mono<byte[][]> verified = invokeUpgradeHandshake(upgrade);
+        Mono<Boolean> verified = invokeUpgradeHandshake(upgrade);
         if (eventLoop != null) {
-            // Switch back to the channel EventLoop so Reactor Netty performs pipeline
-            // mutation, handshaker rebinding, and FluxReceive subscription atomically.
             verified = verified.publishOn(Schedulers.fromExecutor(eventLoop));
         }
         return verified
-                .flatMap(holder -> finishUpgrade(holder[0], exchange, eventLoop))
+                .flatMap(accepted -> finishUpgrade(Boolean.TRUE.equals(accepted), exchange, eventLoop))
                 .onErrorResume(error -> deferOnEventLoop(eventLoop, () -> writeStatus(exchange, 403, null)));
     }
 
-    private Mono<Void> finishUpgrade(byte[] response, ServerWebExchange exchange, Executor eventLoop) {
-        if (response == null || (response[2] & 15) != 1) return writeStatus(exchange, 403, null);
+    private Mono<Void> finishUpgrade(boolean accepted, ServerWebExchange exchange, Executor eventLoop) {
+        if (!accepted) return writeStatus(exchange, 403, null);
         if (isWebSocket(exchange)) return handleWebSocket(exchange);
         String contentType = exchange.getRequest().getHeaders().getFirst(HttpHeaders.CONTENT_TYPE);
         if (!isGrpc(contentType)) return writeStatus(exchange, 400, null);
@@ -225,18 +226,26 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         Object[] mux = null;
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
-            if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
-                Object[] st;
-                synchronized (channels) {
-                    st = channels.get(new String(encodeHex(wire), 0, 32, java.nio.charset.StandardCharsets.US_ASCII));
+            Object[] chOut = new Object[1];
+            if (wire.length >= MIN_DUPLEX_UP_FRAME) {
+                boolean duplexUp = connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now), chOut});
+                if (duplexUp) {
+                    String chHex = chOut[0] instanceof String ? (String) chOut[0] : null;
+                    Object[] st = null;
+                    if (chHex != null) {
+                        synchronized (channels) {
+                            st = channels.get(chHex);
+                        }
+                    }
+                    int ackStatus = (st != null && Boolean.TRUE.equals(st[MUX_RAW_BINARY])
+                            && (formatStatus(format) <= 0 || formatStatus(format) == 200)) ? 204 : 200;
+                    ack[0] = writeStatus(exchange, ackStatus, null);
+                    return true;
                 }
-                if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
-                    return false;
+                if (chOut[0] != null) {
+                    ack[0] = writeStatus(exchange, 403, null);
+                    return true;
                 }
-                int ackStatus = (st != null && Boolean.TRUE.equals(st[MUX_RAW_BINARY])
-                        && (formatStatus(format) <= 0 || formatStatus(format) == 200)) ? 204 : 200;
-                ack[0] = writeStatus(exchange, ackStatus, null);
-                return true;
             }
             if (wire.length < MIN_STATELESS_FRAME) return false;
             mux = new Object[MUX_STATE_LEN];
@@ -254,7 +263,8 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             mux[MUX_PROXY] = proxy;
             muxStates.put(proxy, mux);
             Object[] idHolder = new Object[1];
-            Object[] rawOut = new Object[2];
+            boolean formatAllowsRaw = "raw_body".equalsIgnoreCase(carrier(format)) && "raw".equalsIgnoreCase(encoding(format));
+            Object[] rawOut = new Object[]{Boolean.valueOf(formatAllowsRaw), null};
             if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), idHolder, proxy, rawOut})
                     || !(idHolder[0] instanceof String)) {
                 muxStates.remove(proxy);
@@ -263,9 +273,7 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             String sid = (String) idHolder[0];
             channel = rawOut[1] instanceof String ? (String) rawOut[1] : sid;
             mux[MUX_SESSION_ID] = sid;
-            boolean raw = Boolean.TRUE.equals(rawOut[0])
-                    && "raw_body".equalsIgnoreCase(carrier(format))
-                    && "raw".equalsIgnoreCase(encoding(format));
+            boolean raw = Boolean.TRUE.equals(rawOut[0]) && formatAllowsRaw;
             mux[MUX_RAW_BINARY] = Boolean.valueOf(raw);
             synchronized (channels) {
                 channels.put(channel, mux);
@@ -499,11 +507,6 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
             if (!url) output[out++] = '=';
         }
         return output;
-    }
-
-    private static boolean isUpgradeHandshake(byte[] wire) {
-        return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
     }
 
     private static boolean isWebSocket(ServerWebExchange exchange) {
@@ -1312,15 +1315,19 @@ public final class NoOneWebFluxStreamBridge implements InvocationHandler {
         }
     }
 
-    private Mono<byte[][]> invokeUpgradeHandshake(byte[] body) {
+    private Mono<Boolean> invokeUpgradeHandshake(byte[] body) {
         return subscribeBlocking(Mono.fromCallable(() -> {
-            byte[][] holder = new byte[1][];
-            boolean accepted = body.length >= MIN_STATELESS_FRAME && body.length <= MAX_FRAME
-                    && connector != null
-                    && connector.equals(new Object[]{"frame", body, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            if (!accepted) holder[0] = null;
-            return holder;
+            if (body == null || body.length < MIN_STATELESS_FRAME || body.length > MAX_FRAME || connector == null) {
+                return Boolean.FALSE;
+            }
+            Object[] out = new Object[1];
+            if (!connector.equals(new Object[]{"_unpack", body, Boolean.FALSE,
+                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L)), null, out})
+                    || !(out[0] instanceof Object[])) {
+                return Boolean.FALSE;
+            }
+            Object[] frame = (Object[]) out[0];
+            return Boolean.valueOf(((Integer) frame[0]).intValue() == 1 && ((((Integer) frame[1]).intValue()) & 0x61) == 0);
         }));
     }
 

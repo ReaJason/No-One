@@ -45,6 +45,22 @@ static byte[] Mac(byte[] key, byte[] data) { return Mac(key, data, 0, data.Lengt
 static byte[] Mac(byte[] key, byte[] data, int offset, int length) {
 using (HMACSHA256 hmac = new HMACSHA256(key)) return hmac.ComputeHash(data, offset, length);
 }
+static byte[] Mac2(byte[] key, byte[] aad, byte[] data, int offset, int length) {
+using (HMACSHA256 hmac = new HMACSHA256(key)) {
+hmac.TransformBlock(aad, 0, aad.Length, null, 0);
+hmac.TransformFinalBlock(data, offset, length);
+return hmac.Hash;
+}
+}
+static byte[] BuildAad(int dir, int suite, int ctLen, byte[] outer) {
+byte[] aad = new byte[19];
+aad[0] = 0x50;
+aad[1] = (byte)dir;
+aad[2] = (byte)suite;
+PutBE(aad, 3, ctLen);
+Copy(outer, 0, aad, 7, 12);
+return aad;
+}
 static byte[] Hash(byte[] data) {
 using (SHA256 sha = SHA256.Create()) return sha.ComputeHash(data);
 }
@@ -83,11 +99,11 @@ Psk = DecodeHex(Secret);
 Site = DecodeHex(SiteID);
 if (Psk == null || Psk.Length != 32 || Site == null || Site.Length != 12) throw new InvalidOperationException("invalid bootstrap identity");
 Root = Mac(Site, Psk);
-Magic = Slice(Mac(Root, Bytes("nnep4/magic\u0001")), 0, 2);
-CipherIn = Slice(Mac(Root, Bytes("nnep4/c2e/enc\u0001")), 0, 16);
-MacIn = Mac(Root, Bytes("nnep4/c2e/mac\u0001"));
-CipherOut = Slice(Mac(Root, Bytes("nnep4/e2c/enc\u0001")), 0, 16);
-MacOut = Mac(Root, Bytes("nnep4/e2c/mac\u0001"));
+Magic = Slice(Mac(Root, Bytes("nnep5/magic\u0001")), 0, 2);
+CipherIn = Slice(Mac(Root, Bytes("nnep5/c2e/enc\u0001")), 0, 16);
+MacIn = Mac(Root, Bytes("nnep5/c2e/mac\u0001"));
+CipherOut = Slice(Mac(Root, Bytes("nnep5/e2c/enc\u0001")), 0, 16);
+MacOut = Mac(Root, Bytes("nnep5/e2c/mac\u0001"));
 BootID = new byte[8];
 FillRandom(BootID);
 }
@@ -100,51 +116,58 @@ SeenAt = (SeenAt + 1) & 255;
 return true;
 }
 }
-static Frame Open(byte[] wire) {
-if (wire == null || wire.Length < FrameMin || wire.Length > WireMax) return null;
+static Frame Open(byte[] wire, bool resp) {
+if (wire == null || wire.Length < FrameMin || wire.Length > 1048652) return null;
 Init();
-if (!Match(wire, 0, Magic) || (wire[2] >> 4) != 4 || (wire[2] & 15) > 8 || (wire[3] & 1) != 0 || !Match(wire, 8, Site)) return null;
-int suite = wire[4];
-int length = (wire[5] << 16) | (wire[6] << 8) | wire[7];
-if (length < 0 || length > 1048576 || length != wire.Length - FrameMin) return null;
-long skew = (long)Now() - (ReadBE(wire, 24) & 0xffffffffL);
-if (skew < -120 || skew > 120) return null;
-byte[] nonce = Slice(wire, 24, 12);
-byte[] plain = DecryptPayload(suite, nonce, wire, length);
-if (plain == null || !Fresh(nonce)) return null;
+int ctLen = wire.Length - 28;
+byte[] outer = Slice(wire, 0, 12);
+int matched;
+byte[] inner = DecryptPayload(resp, outer, wire, ctLen, out matched);
+if (inner == null || inner.Length < 48 || !Match(inner, 0, Magic)) return null;
+int ver = inner[2] >> 4, mode = inner[2] & 15, flags = inner[3], suite = inner[4];
+if (ver != 5 || mode > 8 || suite != matched || ((flags & 1) != 0) != resp || !Match(inner, 8, Site)) return null;
+int length = (inner[5] << 16) | (inner[6] << 8) | inner[7];
+if (length < 0 || length > 1048576 || length != inner.Length - 48) return null;
+byte[] nonce = Slice(inner, 24, 12);
+if (!resp) {
+long skew = (long)Now() - (ReadBE(inner, 24) & 0xffffffffL);
+if (skew < -120 || skew > 120 || !Fresh(nonce)) return null;
+}
 Frame frame = new Frame();
-frame.Mode = wire[2] & 15;
-frame.Flags = wire[3];
+frame.Mode = mode;
+frame.Flags = flags;
 frame.Suite = suite;
-frame.Worker = Slice(wire, 20, 4);
+frame.Worker = Slice(inner, 20, 4);
 frame.Nonce = nonce;
-frame.Trace = Slice(wire, 36, 12);
-frame.Text = plain;
+frame.Trace = Slice(inner, 36, 12);
+frame.Text = Slice(inner, 48, length);
 return frame;
 }
 static byte[] Seal(Frame request, int mode, int flags, byte[] plain) {
-byte[] nonce = new byte[12], output = new byte[64 + plain.Length];
+byte[] outer = new byte[12], nonce = new byte[12], inner = new byte[48 + plain.Length], output = new byte[76 + plain.Length];
+FillRandom(outer);
 FillRandom(nonce);
 PutBE(nonce, 0, Now());
-output[0] = Magic[0];
-output[1] = Magic[1];
-output[2] = (byte)(0x40 | mode);
-output[3] = (byte)flags;
-output[4] = (byte)request.Suite;
-output[5] = (byte)(plain.Length >> 16);
-output[6] = (byte)(plain.Length >> 8);
-output[7] = (byte)plain.Length;
-Copy(Site, 0, output, 8, 12);
-Copy(request.Worker, 0, output, 20, 4);
-Copy(nonce, 0, output, 24, 12);
-Copy(request.Trace, 0, output, 36, 12);
-EncryptPayload(request.Suite, nonce, plain, output);
+inner[0] = Magic[0];
+inner[1] = Magic[1];
+inner[2] = (byte)(0x50 | mode);
+inner[3] = (byte)(flags | 1);
+inner[4] = (byte)request.Suite;
+inner[5] = (byte)(plain.Length >> 16);
+inner[6] = (byte)(plain.Length >> 8);
+inner[7] = (byte)plain.Length;
+Copy(Site, 0, inner, 8, 12);
+Copy(request.Worker, 0, inner, 20, 4);
+Copy(nonce, 0, inner, 24, 12);
+Copy(request.Trace, 0, inner, 36, 12);
+Copy(plain, 0, inner, 48, plain.Length);
+EncryptPayload(request.Suite, outer, inner, output);
 return output;
 }
 static byte[] Error(Frame request, string code) {
 byte[] msg = Bytes(code), plain = new byte[6 + msg.Length];
 PutBE(plain, 0, 0x4e4e4253);
-plain[4] = 4;
+plain[4] = 5;
 plain[5] = 255;
 Copy(msg, 0, plain, 6, msg.Length);
 return Seal(request, 0, 0x31, plain);
@@ -153,7 +176,7 @@ static byte[] Ack(Frame request, byte[] plain) { return Seal(request, 0, 0x21, p
 static byte[] Challenge(Frame request) {
 byte[] plain = new byte[24];
 PutBE(plain, 0, 0x4e4e4253);
-plain[4] = 4;
+plain[4] = 5;
 plain[5] = 2;
 plain[6] = 5;
 PutBE(plain, 8, RuntimeFlags);
@@ -189,7 +212,7 @@ if (payload.Length < 4 + FrameMin) return Error(request, "chunk_invalid");
 int length = ReadBE(payload, 0);
 if (length != bundleLength || length < 1 || length > payload.Length - 4 - FrameMin) return Error(request, "chunk_invalid");
 int businessLength = payload.Length - 4 - length;
-if (businessLength > 64 + 1048576) return Error(request, "chunk_invalid");
+if (businessLength > 76 + 1048576) return Error(request, "chunk_invalid");
 lock (Sync) {
 object created = null, inlineCtx = null;
 try {
@@ -208,7 +231,7 @@ if (created != null) try { created.Equals(new object[]{"shutdown"}); } catch { }
 }
 static byte[] StageChunk(Frame request, byte[] id, byte[] digest, int index, int count, int size, bool gzip, byte[] payload) {
 lock (Sync) {
-if (Connector != null && Equal(ConnectorDigest, digest)) return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
+if (Connector != null && Equal(ConnectorDigest, digest)) return Ack(request, new byte[]{78, 78, 66, 83, 5, 1, 0, 0});
 DateTime now = DateTime.UtcNow;
 List<string> expired = new List<string>();
 foreach (KeyValuePair<string, Transfer> entry in Transfers) {
@@ -235,7 +258,7 @@ transfer.Parts[index] = payload;
 transfer.Touched = now;
 for (int next = 0; next < count; next++) {
 if (transfer.Parts[next] != null) continue;
-byte[] pending = new byte[]{78, 78, 66, 83, 4, 0, 0, 0};
+byte[] pending = new byte[]{78, 78, 66, 83, 5, 0, 0, 0};
 pending[6] = (byte)(next >> 8);
 pending[7] = (byte)next;
 return Ack(request, pending);
@@ -254,7 +277,7 @@ if (raw == null) return Error(request, "digest_mismatch");
 object nextCtx;
 object created = Create(raw, false, out nextCtx);
 %STORE_CONNECTOR%
-return Ack(request, new byte[]{78, 78, 66, 83, 4, 1, 0, 0});
+return Ack(request, new byte[]{78, 78, 66, 83, 5, 1, 0, 0});
 }
 }
 catch { return Error(request, "load_failed"); }
@@ -262,7 +285,8 @@ catch { return Error(request, "load_failed"); }
 }
 //@@NN_RESP_BEGIN
 static byte[] StashResp(byte[] outWire) {
-Init();
+Frame synthetic = Open(outWire, true);
+if (synthetic == null || (synthetic.Flags & 0x20) != 0) return null;
 byte[] id = new byte[8];
 FillRandom(id);
 string key = "r:" + Convert.ToBase64String(id);
@@ -285,17 +309,13 @@ Transfers[key] = t;
 int sliceLen = Math.Min(1800, outWire.Length);
 byte[] plain = new byte[22 + sliceLen];
 PutBE(plain, 0, 0x4e4e4253);
-plain[4] = 4;
+plain[4] = 5;
 plain[5] = 4;
 Copy(id, 0, plain, 6, 8);
 PutBE(plain, 14, outWire.Length);
 PutBE(plain, 18, 0);
 Copy(outWire, 0, plain, 22, sliceLen);
-Frame synthetic = new Frame();
 synthetic.Mode = 0;
-synthetic.Suite = outWire[4];
-synthetic.Worker = Slice(outWire, 20, 4);
-synthetic.Trace = Slice(outWire, 36, 12);
 return Ack(synthetic, plain);
 }
 static byte[] PullResp(Frame request, byte[] plain) {
@@ -323,7 +343,7 @@ if (end >= stored.Length) Transfers.Remove(key);
 int sliceLen = end - offset;
 byte[] outPlain = new byte[22 + sliceLen];
 PutBE(outPlain, 0, 0x4e4e4253);
-outPlain[4] = 4;
+outPlain[4] = 5;
 outPlain[5] = 4;
 Copy(id, 0, outPlain, 6, 8);
 PutBE(outPlain, 14, stored.Length);
@@ -363,7 +383,7 @@ transfer.Parts[index] = payload;
 transfer.Touched = now;
 for (int next = 0; next < count; next++) {
 if (transfer.Parts[next] != null) continue;
-byte[] pending = new byte[]{78, 78, 66, 83, 4, 0, 0, 0};
+byte[] pending = new byte[]{78, 78, 66, 83, 5, 0, 0, 0};
 pending[6] = (byte)(next >> 8);
 pending[7] = (byte)next;
 return Ack(request, pending);
@@ -387,16 +407,19 @@ return response ?? Error(request, "exec_failed");
 static byte[] ProcessFrame(byte[] wire) {
 if (wire == null || wire.Length < FrameMin) return null;
 object active = Connector;
-if (active != null && (wire[3] & 0x20) == 0) return Invoke(active, wire);
-Frame request = Open(wire);
+if (active != null) {
+byte[] res = Invoke(active, wire);
+if (res != null) return res;
+}
+Frame request = Open(wire, false);
 if (request == null) return null;
-if ((request.Flags & 0x20) == 0) return Challenge(request);
+if ((request.Flags & 0x20) == 0) return (active != null || (request.Flags & 0x40) != 0) ? null : Challenge(request);
 if ((request.Flags & 0x21) != 0x20 || request.Mode != 0) return null;
 byte[] plain = request.Text;
 //@@NN_RESP_BEGIN
-if (plain.Length >= 6 && ReadBE(plain, 0) == 0x4e4e4253 && plain[4] == 4 && plain[5] == 4) return PullResp(request, plain);
+if (plain.Length >= 6 && ReadBE(plain, 0) == 0x4e4e4253 && plain[4] == 5 && plain[5] == 4) return PullResp(request, plain);
 //@@NN_END
-if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 4) return Error(request, "chunk_invalid");
+if (plain.Length <= StageHead || ReadBE(plain, 0) != 0x4e4e4253 || plain[4] != 5) return Error(request, "chunk_invalid");
 int operation = plain[5], gzip = plain[6], metadata = plain[7];
 int index = (plain[16] << 8) | plain[17], count = (plain[18] << 8) | plain[19], size = ReadBE(plain, 20);
 //@@NN_REQ_BEGIN
@@ -438,15 +461,20 @@ while (done < padded) { int n = enc.TransformBlock(ctr, done, padded - done, ks,
 for (int i = 0; i < length; i++) dst[i] = (byte)(src[offset + i] ^ ks[i]);
 return dst;
 }
-static byte[] DecryptPayload(int suite, byte[] nonce, byte[] wire, int length) {
-if (suite != 2) return null;
-if (!Equal(Slice(Mac(MacIn, wire, 0, 48 + length), 0, 16), Slice(wire, 48 + length, 16))) return null;
-return AesCtrXor(CipherIn, nonce, wire, 48, length);
+static byte[] DecryptPayload(bool resp, byte[] outer, byte[] wire, int ctLen, out int matched) {
+matched = 0;
+byte[] ek = resp ? CipherOut : CipherIn, mk = resp ? MacOut : MacIn;
+byte[] aad = BuildAad(resp ? 1 : 0, 2, ctLen, outer);
+if (!Equal(Slice(Mac2(mk, aad, wire, 12, ctLen), 0, 16), Slice(wire, 12 + ctLen, 16))) return null;
+matched = 2;
+return AesCtrXor(ek, outer, wire, 12, ctLen);
 }
-static void EncryptPayload(int suite, byte[] nonce, byte[] plain, byte[] output) {
-byte[] enc = AesCtrXor(CipherOut, nonce, plain, 0, plain.Length);
-Copy(enc, 0, output, 48, enc.Length);
-Copy(Mac(MacOut, output, 0, 48 + plain.Length), 0, output, 48 + plain.Length, 16);
+static void EncryptPayload(int suite, byte[] outer, byte[] inner, byte[] output) {
+Copy(outer, 0, output, 0, 12);
+byte[] aad = BuildAad(1, 2, inner.Length, outer);
+byte[] enc = AesCtrXor(CipherOut, outer, inner, 0, inner.Length);
+Copy(enc, 0, output, 12, enc.Length);
+Copy(Mac2(MacOut, aad, enc, 0, enc.Length), 0, output, 12 + enc.Length, 16);
 }`
 
 const dotnetCryptoModern = `static byte[] AesCtrXor(byte[] key, byte[] nonce, byte[] src, int offset, int length) {
@@ -468,39 +496,43 @@ while (done < padded) { int n = enc.TransformBlock(ctr, done, padded - done, ks,
 for (int i = 0; i < length; i++) dst[i] = (byte)(src[offset + i] ^ ks[i]);
 return dst;
 }
-static byte[] DecryptPayload(int suite, byte[] nonce, byte[] wire, int length) {
-if (suite == 1) {
-byte[] plain = new byte[length];
+static byte[] DecryptPayload(bool resp, byte[] outer, byte[] wire, int ctLen, out int matched) {
+matched = 0;
+byte[] ek = resp ? CipherOut : CipherIn, mk = resp ? MacOut : MacIn;
+int dir = resp ? 1 : 0;
+byte[] aad1 = BuildAad(dir, 1, ctLen, outer);
 try {
+byte[] inner = new byte[ctLen];
 #if NET8_0_OR_GREATER
-using (var gcm = new AesGcm(CipherIn, 16))
+using (var gcm = new AesGcm(ek, 16))
 #else
-using (var gcm = new AesGcm(CipherIn))
+using (var gcm = new AesGcm(ek))
 #endif
-gcm.Decrypt(wire.AsSpan(24, 12), wire.AsSpan(48, length), wire.AsSpan(48 + length, 16), plain.AsSpan(), wire.AsSpan(0, 48));
-return plain;
+gcm.Decrypt(wire.AsSpan(0, 12), wire.AsSpan(12, ctLen), wire.AsSpan(12 + ctLen, 16), inner.AsSpan(), aad1.AsSpan());
+matched = 1;
+return inner;
 }
-catch { return null; }
+catch { }
+byte[] aad2 = BuildAad(dir, 2, ctLen, outer);
+if (!Equal(Slice(Mac2(mk, aad2, wire, 12, ctLen), 0, 16), Slice(wire, 12 + ctLen, 16))) return null;
+matched = 2;
+return AesCtrXor(ek, outer, wire, 12, ctLen);
 }
-if (suite == 2) {
-if (!Equal(Slice(Mac(MacIn, wire, 0, 48 + length), 0, 16), Slice(wire, 48 + length, 16))) return null;
-return AesCtrXor(CipherIn, nonce, wire, 48, length);
-}
-return null;
-}
-static void EncryptPayload(int suite, byte[] nonce, byte[] plain, byte[] output) {
+static void EncryptPayload(int suite, byte[] outer, byte[] inner, byte[] output) {
+Copy(outer, 0, output, 0, 12);
+byte[] aad = BuildAad(1, suite, inner.Length, outer);
 if (suite == 1) {
 #if NET8_0_OR_GREATER
 using (var gcm = new AesGcm(CipherOut, 16))
 #else
 using (var gcm = new AesGcm(CipherOut))
 #endif
-gcm.Encrypt(output.AsSpan(24, 12), plain.AsSpan(), output.AsSpan(48, plain.Length), output.AsSpan(48 + plain.Length, 16), output.AsSpan(0, 48));
+gcm.Encrypt(output.AsSpan(0, 12), inner.AsSpan(), output.AsSpan(12, inner.Length), output.AsSpan(12 + inner.Length, 16), aad.AsSpan());
 return;
 }
-byte[] enc = AesCtrXor(CipherOut, nonce, plain, 0, plain.Length);
-Copy(enc, 0, output, 48, enc.Length);
-Copy(Mac(MacOut, output, 0, 48 + plain.Length), 0, output, 48 + plain.Length, 16);
+byte[] enc = AesCtrXor(CipherOut, outer, inner, 0, inner.Length);
+Copy(enc, 0, output, 12, enc.Length);
+Copy(Mac2(MacOut, aad, enc, 0, enc.Length), 0, output, 12 + enc.Length, 16);
 }`
 
 func dotnetBootstrapTemplateFor(runtimeFlags int, modern bool, connectorContext, createConnector, storeConnector, releaseConnector string, needReqChunk, needRespPull bool) string {

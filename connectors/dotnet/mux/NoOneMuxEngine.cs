@@ -16,7 +16,7 @@ using System.Threading.Tasks;
 
 public sealed class NoOneMuxEngine
 {
-    private const int ProtocolVer = 4;
+    private const int ProtocolVer = 5;
     private const byte SuiteAes128Gcm = 1;
     private const byte SuiteAes128CtrHmac = 2;
 
@@ -415,9 +415,11 @@ public sealed class NoOneMuxEngine
         public byte[] C2eEnc;
         public byte[] C2eMac;
         public byte[] C2eIv;
+        public byte[] C2eHdrIv;
         public byte[] E2cEnc;
         public byte[] E2cMac;
         public byte[] E2cIv;
+        public byte[] E2cHdrIv;
         public ulong RecvSeq;
         public ulong SendSeq;
 
@@ -429,6 +431,10 @@ public sealed class NoOneMuxEngine
         public SymmetricAlgorithm E2cAes;
         public ICryptoTransform C2eCtr;
         public ICryptoTransform E2cCtr;
+        public SymmetricAlgorithm C2eHdrAes;
+        public SymmetricAlgorithm E2cHdrAes;
+        public ICryptoTransform C2eHdrEcb;
+        public ICryptoTransform E2cHdrEcb;
         public HMACSHA256 C2eHmac;
         public HMACSHA256 E2cHmac;
         public byte[] C2eScratch = new byte[4096];
@@ -623,22 +629,32 @@ public sealed class NoOneMuxEngine
         Buffer.BlockCopy(clientSalt, 0, seed, 0, 16);
         Buffer.BlockCopy(serverSalt, 0, seed, 16, 16);
 
-        byte[] c2eEnc = Slice(DeriveSessionMaterial("nnep4/sess/c2e/enc", seed), 0, 16);
-        byte[] c2eMac = DeriveSessionMaterial("nnep4/sess/c2e/mac", seed);
-        byte[] c2eIv = Slice(DeriveSessionMaterial("nnep4/sess/c2e/iv", seed), 0, 12);
-        byte[] e2cEnc = Slice(DeriveSessionMaterial("nnep4/sess/e2c/enc", seed), 0, 16);
-        byte[] e2cMac = DeriveSessionMaterial("nnep4/sess/e2c/mac", seed);
-        byte[] e2cIv = Slice(DeriveSessionMaterial("nnep4/sess/e2c/iv", seed), 0, 12);
+        byte[] c2eEnc = Slice(DeriveSessionMaterial("nnep5/sess/c2e/enc", seed), 0, 16);
+        byte[] c2eMac = DeriveSessionMaterial("nnep5/sess/c2e/mac", seed);
+        byte[] c2eIv = Slice(DeriveSessionMaterial("nnep5/sess/c2e/iv", seed), 0, 12);
+        byte[] c2eHdr = Slice(DeriveSessionMaterial("nnep5/sess/c2e/hdr", seed), 0, 16);
+        byte[] c2eHdrIv = Slice(DeriveSessionMaterial("nnep5/sess/c2e/hiv", seed), 0, 12);
+        byte[] e2cEnc = Slice(DeriveSessionMaterial("nnep5/sess/e2c/enc", seed), 0, 16);
+        byte[] e2cMac = DeriveSessionMaterial("nnep5/sess/e2c/mac", seed);
+        byte[] e2cIv = Slice(DeriveSessionMaterial("nnep5/sess/e2c/iv", seed), 0, 12);
+        byte[] e2cHdr = Slice(DeriveSessionMaterial("nnep5/sess/e2c/hdr", seed), 0, 16);
+        byte[] e2cHdrIv = Slice(DeriveSessionMaterial("nnep5/sess/e2c/hiv", seed), 0, 12);
 
         entry.Suite = chosen;
         entry.C2eEnc = c2eEnc;
         entry.C2eMac = c2eMac;
         entry.C2eIv = c2eIv;
+        entry.C2eHdrIv = c2eHdrIv;
         entry.E2cEnc = e2cEnc;
         entry.E2cMac = e2cMac;
         entry.E2cIv = e2cIv;
+        entry.E2cHdrIv = e2cHdrIv;
         entry.RecvSeq = 0;
         entry.SendSeq = 0;
+        entry.C2eHdrAes = CreateAesEcb(c2eHdr);
+        entry.E2cHdrAes = CreateAesEcb(e2cHdr);
+        entry.C2eHdrEcb = entry.C2eHdrAes.CreateEncryptor();
+        entry.E2cHdrEcb = entry.E2cHdrAes.CreateEncryptor();
 #if NET8_MODERN
         if (chosen == SuiteAes128Gcm)
         {
@@ -685,7 +701,19 @@ public sealed class NoOneMuxEngine
         entry.Established = true;
         byte[] respPlain = EncodeMap(resp);
         if (respPlain == null) return null;
-        return PackStateless(ModeHandshake, StatelessFlagResponse, reqSuite, trace, respPlain);
+        byte[] respWire = PackStateless(ModeHandshake, StatelessFlagResponse, reqSuite, trace, respPlain);
+        if (respWire == null) return null;
+        if (reqMap != null && GetBool(reqMap, "raw_binary", false))
+        {
+            byte[][] maskOut = new byte[1][];
+            if (!Call(new object[] { "_init_len_mask", clientSalt, maskOut }) || maskOut[0] == null || maskOut[0].Length != 4) return null;
+            byte[] framed = new byte[4 + respWire.Length];
+            WriteBE32(framed, 0, (uint)respWire.Length);
+            for (int i = 0; i < 4; i++) framed[i] ^= maskOut[0][i];
+            Buffer.BlockCopy(respWire, 0, framed, 4, respWire.Length);
+            return framed;
+        }
+        return respWire;
     }
 
     private static void ComputeSessionNonce(byte[] iv12, ulong seq, byte[] dst12)
@@ -797,24 +825,41 @@ public sealed class NoOneMuxEngine
         return null;
     }
 
-    private bool UnpackSessionFrameAt(MuxSession session, byte[] wire, int off, int frameLen, out int mode, out int flags, out uint streamId, out byte[] plain)
+    private static void ComputeHeaderMask(ICryptoTransform hdrEcb, byte[] hdrIv12, ulong seq, byte[] mask16)
     {
-        mode = 0; flags = 0; streamId = 0; plain = null;
-        if (wire == null || frameLen < MinSessionFrameSize || frameLen > MinSessionFrameSize + MaxFramePayload || off < 0 || off + frameLen > wire.Length) return false;
-        byte tf = wire[off];
-        mode = (tf >> 4) & 0x0F;
-        flags = tf & 0x0F;
-        if (mode > ModePolicySync || (flags & SessFlagResponse) != 0) return false;
-        streamId = ReadBE32(wire, off + 1);
-        uint payloadLen = ReadBE32(wire, off + 5);
-        if (payloadLen > MaxFramePayload || frameLen != MinSessionFrameSize + (int)payloadLen) return false;
-        int len = (int)payloadLen;
-        byte[] output = new byte[len];
+        byte[] ctr = new byte[16];
+        ComputeSessionNonce(hdrIv12, seq, ctr);
+        ctr[12] = 0;
+        ctr[13] = 0;
+        ctr[14] = 0;
+        ctr[15] = 1;
+        int n = hdrEcb.TransformBlock(ctr, 0, 16, mask16, 0);
+        if (n != 16) throw new CryptographicException("AES ECB header mask failed");
+    }
+
+    private bool UnpackSessionFrameAt(MuxSession session, byte[] wire, int off, int availLen, out int mode, out int flags, out uint streamId, out byte[] plain, out int consumed)
+    {
+        mode = 0; flags = 0; streamId = 0; plain = null; consumed = 0;
+        if (wire == null || availLen < MinSessionFrameSize || off < 0 || off + availLen > wire.Length) return false;
+        byte[] output;
 
         lock (session.RecvCryptoLock)
         {
             if (session.Closed || session.RecvSeq >= MaxSessionSeq) return false;
             ulong seq = session.RecvSeq;
+            byte[] mask = new byte[16];
+            ComputeHeaderMask(session.C2eHdrEcb, session.C2eHdrIv, seq, mask);
+            byte[] plainHdr = new byte[SessionHeaderSize];
+            for (int i = 0; i < SessionHeaderSize; i++) plainHdr[i] = (byte)(wire[off + i] ^ mask[i]);
+            byte tf = plainHdr[0];
+            mode = (tf >> 4) & 0x0F;
+            flags = tf & 0x0F;
+            if (mode > ModePolicySync || (flags & SessFlagResponse) != 0) return false;
+            streamId = ReadBE32(plainHdr, 1);
+            uint payloadLen = ReadBE32(plainHdr, 5);
+            if (payloadLen > MaxFramePayload || MinSessionFrameSize + (long)payloadLen > availLen) return false;
+            int len = (int)payloadLen;
+            output = new byte[len];
             byte[] nonce = new byte[12];
             ComputeSessionNonce(session.C2eIv, seq, nonce);
 #if NET8_MODERN
@@ -840,6 +885,7 @@ public sealed class NoOneMuxEngine
                 if (len > 0) AesCtrXor(session.C2eCtr, nonce, wire, off + SessionHeaderSize, output, 0, len, ref session.C2eScratch, ref session.C2eKs);
             }
             session.RecvSeq = seq + 1;
+            consumed = MinSessionFrameSize + len;
         }
         if ((flags & SessFlagGzip) != 0 && output.Length > 0)
         {
@@ -859,6 +905,9 @@ public sealed class NoOneMuxEngine
         WriteBE32(frame, 1, streamId);
         WriteBE32(frame, 5, (uint)plainLen);
         ulong seq = session.SendSeq++;
+        byte[] mask = new byte[16];
+        ComputeHeaderMask(session.E2cHdrEcb, session.E2cHdrIv, seq, mask);
+        for (int i = 0; i < SessionHeaderSize; i++) frame[i] ^= mask[i];
         byte[] nonce = new byte[12];
         ComputeSessionNonce(session.E2cIv, seq, nonce);
 #if NET8_MODERN
@@ -970,22 +1019,10 @@ public sealed class NoOneMuxEngine
         int off = 0;
         while (off < wire.Length)
         {
-            if (off + SessionHeaderSize > wire.Length)
-            {
-                CloseMux(id);
-                return false;
-            }
-            uint payloadLen = ReadBE32(wire, off + 5);
-            if (payloadLen > MaxFramePayload || off + MinSessionFrameSize + (long)payloadLen > wire.Length)
-            {
-                CloseMux(id);
-                return false;
-            }
-            int frameLen = MinSessionFrameSize + (int)payloadLen;
-            int sMode, sFlags;
+            int sMode, sFlags, consumed;
             uint streamId;
             byte[] sPlain;
-            if (!UnpackSessionFrameAt(entry, wire, off, frameLen, out sMode, out sFlags, out streamId, out sPlain))
+            if (!UnpackSessionFrameAt(entry, wire, off, wire.Length - off, out sMode, out sFlags, out streamId, out sPlain, out consumed))
             {
                 CloseMux(id);
                 return false;
@@ -995,7 +1032,7 @@ public sealed class NoOneMuxEngine
                 CloseMux(id);
                 return false;
             }
-            off += frameLen;
+            off += consumed;
         }
         return true;
     }
@@ -3465,6 +3502,10 @@ public sealed class NoOneMuxEngine
         try { if (entry.E2cCtr != null) entry.E2cCtr.Dispose(); } catch { }
         try { if (entry.C2eAes != null) ((IDisposable)entry.C2eAes).Dispose(); } catch { }
         try { if (entry.E2cAes != null) ((IDisposable)entry.E2cAes).Dispose(); } catch { }
+        try { if (entry.C2eHdrEcb != null) entry.C2eHdrEcb.Dispose(); } catch { }
+        try { if (entry.E2cHdrEcb != null) entry.E2cHdrEcb.Dispose(); } catch { }
+        try { if (entry.C2eHdrAes != null) ((IDisposable)entry.C2eHdrAes).Dispose(); } catch { }
+        try { if (entry.E2cHdrAes != null) ((IDisposable)entry.E2cHdrAes).Dispose(); } catch { }
         try { if (entry.C2eHmac != null) ((IDisposable)entry.C2eHmac).Dispose(); } catch { }
         try { if (entry.E2cHmac != null) ((IDisposable)entry.E2cHmac).Dispose(); } catch { }
 #if NET8_MODERN

@@ -166,23 +166,17 @@ public class NoOneWebSocketAdapter extends NoOneAdapterBase implements MessageHa
             if (message.length < NN_MIN_FRAME_SIZE) return;
             Object conn = getConnector();
             byte[][] holder = new byte[1][];
-            if (conn == null || (message[3] & 0x20) != 0) {
-                holder[0] = handleBootstrapFrame(message, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            } else if (validUpgrade(message) && invokeUnary(message, holder) && holder[0] != null
-                    && holder[0].length >= 4 && (holder[0][2] & 15) == 1) {
+            boolean upgrade = validUpgrade(message);
+            if (!invokeUnary(message, holder)) return;
+            if (holder[0] != null) {
                 sendBinaryFrame(session, holder[0]);
+            }
+            if (upgrade && conn != null && isUpgradeResponse(holder[0])) {
                 Object[] idHolder = new Object[1];
                 if (conn.equals(new Object[]{"mux_open", "websocket", idHolder, this}) && idHolder[0] != null) {
                     wsSessions.put(session, idHolder[0]);
                     wsByMuxId.put(idHolder[0], session);
                 }
-                return;
-            } else {
-                conn.equals(new Object[]{"frame", message, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            }
-            if (holder[0] != null) {
-                sendBinaryFrame(session, holder[0]);
             }
         } catch (Throwable ignored) {
         } finally {

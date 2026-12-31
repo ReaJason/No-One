@@ -18,9 +18,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** NNEP/4.0 Java 5 microkernel HTTP core connector (suite 0x02 AES-128-CTR + HMAC-SHA256). */
+/** NNEP/5.0 Java 5 microkernel HTTP core connector (suite 0x02 AES-128-CTR + HMAC-SHA256). */
 public final class NoOneConnector extends ClassLoader {
-    public static final int PROTOCOL_VER = 4;
+    public static final int PROTOCOL_VER = 5;
     public static final int SUITE_AES_128_GCM = 0x01;
     public static final int SUITE_AES_128_CTR_HMAC = 0x02;
     public static final int FLAG_RESPONSE = 0x01;
@@ -41,8 +41,12 @@ public final class NoOneConnector extends ClassLoader {
     public static final int MODE_POLICY_SYNC = 8;
 
     private static final int HEADER_SIZE = 48;
-    private static final int MIN_FRAME_SIZE = 64;
+    private static final int MIN_FRAME_SIZE = 76;
+    private static final int MAX_WIRE_FRAME = 1048652;
+    private static final int DUPLEX_UP_HDR_SIZE = 52;
     private static final int MAX_PAYLOAD = 1048576;
+    private static final int DOMAIN_STATELESS = 0x50;
+    private static final int DOMAIN_DUPLEX_UPLINK = 0x51;
     private static final Object INVALID_NTLV = new Object();
     private static final ThreadLocal MAC_TL = new ThreadLocal();
     private static final ThreadLocal CIPHER_TL = new ThreadLocal();
@@ -90,11 +94,11 @@ public final class NoOneConnector extends ClassLoader {
         if (configuredSiteBaseId.length != 12) throw new IllegalArgumentException("siteBaseId must be 12 bytes");
         siteBaseId = (byte[]) configuredSiteBaseId.clone();
         prk = hmacSha256(siteBaseId, psk);
-        magic = slice(hmacSha256(prk, utf8Bytes("nnep4/magic\u0001")), 0, 2);
-        c2eEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep4/c2e/enc\u0001")), 0, 16), "AES");
-        c2eMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep4/c2e/mac\u0001")), "HmacSHA256");
-        e2cEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep4/e2c/enc\u0001")), 0, 16), "AES");
-        e2cMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep4/e2c/mac\u0001")), "HmacSHA256");
+        magic = slice(hmacSha256(prk, utf8Bytes("nnep5/magic\u0001")), 0, 2);
+        c2eEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep5/c2e/enc\u0001")), 0, 16), "AES");
+        c2eMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep5/c2e/mac\u0001")), "HmacSHA256");
+        e2cEncSpec = new SecretKeySpec(slice(hmacSha256(prk, utf8Bytes("nnep5/e2c/enc\u0001")), 0, 16), "AES");
+        e2cMacSpec = new SecretKeySpec(hmacSha256(prk, utf8Bytes("nnep5/e2c/mac\u0001")), "HmacSHA256");
         rng = new SecureRandom();
         endpointId = new byte[16];
         rng.nextBytes(endpointId);
@@ -152,11 +156,25 @@ public final class NoOneConnector extends ClassLoader {
                 return true;
             }
             if ("_is_duplex_up".equals(action)) {
-                return isDuplexUplink((byte[]) ctx[1]);
+                Object[] up = unpackDuplexUplink((byte[]) ctx[1]);
+                if (up != null && ctx.length >= 3 && ctx[2] instanceof Object[]) ((Object[]) ctx[2])[0] = up;
+                return up != null;
+            }
+            if ("_unpack_duplex_up".equals(action)) {
+                Object[] out = (Object[]) ctx[2];
+                out[0] = unpackDuplexUplink((byte[]) ctx[1]);
+                return out[0] != null;
+            }
+            if ("_init_len_mask".equals(action)) {
+                byte[] cs = (byte[]) ctx[1];
+                if (cs == null || cs.length != 16) return false;
+                ((Object[]) ctx[2])[0] = slice(hmacLabeled(prk, "nnep5/duplex/initlen", cs), 0, 4);
+                return true;
             }
             if ("_unpack".equals(action)) {
                 Object[] out = (Object[]) ctx[5];
-                out[0] = unpackFrame((byte[]) ctx[1], ((Boolean) ctx[2]).booleanValue(), ((Integer) ctx[3]).intValue(), !"peek".equals(ctx[4]));
+                int reqFlags = "duplex".equals(ctx[4]) ? FLAG_DUPLEX : 0;
+                out[0] = unpackFrame((byte[]) ctx[1], ((Boolean) ctx[2]).booleanValue(), ((Integer) ctx[3]).intValue(), !"peek".equals(ctx[4]), 0, reqFlags);
                 return out[0] != null;
             }
             if ("_pack".equals(action)) {
@@ -211,9 +229,15 @@ public final class NoOneConnector extends ClassLoader {
         }
     }
 
-    private boolean isDuplexUplink(byte[] wire) {
-        return wire != null && wire.length >= 24 && wire[0] == magic[0] && wire[1] == magic[1]
-                && (wire[2] & 255) == 0x3F && (wire[3] & 255) == 0x40;
+    private Object[] unpackDuplexUplink(byte[] wire) {
+        if (wire == null || wire.length < DUPLEX_UP_HDR_SIZE || wire.length > 5242880) return null;
+        byte[] outer = slice(wire, 0, 12);
+        byte[] aad = buildImplicitAAD(DOMAIN_DUPLEX_UPLINK, 0, SUITE_AES_128_CTR_HMAC, wire.length - DUPLEX_UP_HDR_SIZE, outer);
+        byte[] tag = hmacWithSpec2(c2eMacSpec, aad, 0, 19, wire, 12, 24);
+        if (!constantTimeEquals(tag, 0, wire, 36, 16)) return null;
+        byte[] plain = new byte[24];
+        aesCtrCrypt(c2eEncSpec, outer, wire, 12, 24, plain, 0);
+        return new Object[]{hexEncode(slice(plain, 0, 16)), new Long(readBE64(plain, 16))};
     }
 
     private boolean legacyFrameCall(Object[] ctx, int base) {
@@ -222,14 +246,11 @@ public final class NoOneConnector extends ClassLoader {
         byte[][] holder = (byte[][]) ctx[base + 1];
         int now = ctx.length >= base + 3 && ctx[base + 2] instanceof Integer ? ((Integer) ctx[base + 2]).intValue() : 0;
         try {
-            if (isDuplexUplink(wire)) {
-                Object engine = muxEngine;
-                if (engine != null && engine.equals(new Object[]{"mux_duplex_up", wire, new Integer(now)})) {
-                    holder[0] = new byte[0];
-                    return true;
-                }
-                holder[0] = null;
-                return false;
+            Object engine = muxEngine;
+            if (engine != null && wire.length >= DUPLEX_UP_HDR_SIZE
+                    && engine.equals(new Object[]{"mux_duplex_up", wire, new Integer(now)})) {
+                holder[0] = new byte[0];
+                return true;
             }
             holder[0] = handleInboundFrame(wire, now);
             return holder[0] != null;
@@ -240,7 +261,7 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     public byte[] handleInboundFrame(byte[] wire, int nowUnixSec) {
-        Object[] request = unpackFrame(wire, false, nowUnixSec, true);
+        Object[] request = unpackFrame(wire, false, nowUnixSec, true, FLAG_BOOTSTRAP | FLAG_DUPLEX, 0);
         if (request == null) return null;
         int mode = ((Integer) request[0]).intValue();
         if (mode != MODE_UNARY && mode != MODE_HANDSHAKE && mode != MODE_KEEPALIVE) return null;
@@ -301,13 +322,17 @@ public final class NoOneConnector extends ClassLoader {
         byte[] seed = new byte[32];
         System.arraycopy(clientSalt, 0, seed, 0, 16);
         System.arraycopy(serverSalt, 0, seed, 16, 16);
-        byte[] c2eEnc = slice(hmacLabeled(prk, "nnep4/sess/c2e/enc", seed), 0, 16);
-        byte[] c2eMac = hmacLabeled(prk, "nnep4/sess/c2e/mac", seed);
-        byte[] c2eIv = slice(hmacLabeled(prk, "nnep4/sess/c2e/iv", seed), 0, 12);
-        byte[] e2cEnc = slice(hmacLabeled(prk, "nnep4/sess/e2c/enc", seed), 0, 16);
-        byte[] e2cMac = hmacLabeled(prk, "nnep4/sess/e2c/mac", seed);
-        byte[] e2cIv = slice(hmacLabeled(prk, "nnep4/sess/e2c/iv", seed), 0, 12);
-        return new Object[]{c2eEnc, c2eMac, c2eIv, e2cEnc, e2cMac, e2cIv};
+        byte[] c2eEnc = slice(hmacLabeled(prk, "nnep5/sess/c2e/enc", seed), 0, 16);
+        byte[] c2eMac = hmacLabeled(prk, "nnep5/sess/c2e/mac", seed);
+        byte[] c2eIv = slice(hmacLabeled(prk, "nnep5/sess/c2e/iv", seed), 0, 12);
+        byte[] e2cEnc = slice(hmacLabeled(prk, "nnep5/sess/e2c/enc", seed), 0, 16);
+        byte[] e2cMac = hmacLabeled(prk, "nnep5/sess/e2c/mac", seed);
+        byte[] e2cIv = slice(hmacLabeled(prk, "nnep5/sess/e2c/iv", seed), 0, 12);
+        byte[] c2eHdrKey = slice(hmacLabeled(prk, "nnep5/sess/c2e/hdr", seed), 0, 16);
+        byte[] c2eHdrIv = slice(hmacLabeled(prk, "nnep5/sess/c2e/hiv", seed), 0, 12);
+        byte[] e2cHdrKey = slice(hmacLabeled(prk, "nnep5/sess/e2c/hdr", seed), 0, 16);
+        byte[] e2cHdrIv = slice(hmacLabeled(prk, "nnep5/sess/e2c/hiv", seed), 0, 12);
+        return new Object[]{c2eEnc, c2eMac, c2eIv, e2cEnc, e2cMac, e2cIv, c2eHdrKey, c2eHdrIv, e2cHdrKey, e2cHdrIv};
     }
 
     private static byte[] hmacLabeled(byte[] key, String label, byte[] seed) {
@@ -326,24 +351,41 @@ public final class NoOneConnector extends ClassLoader {
         return nonce;
     }
 
-    private Object[] unpackFrame(byte[] wire, boolean expectResponse, int now, boolean recordReplay) {
-        if (wire == null || wire.length < MIN_FRAME_SIZE || wire[0] != magic[0] || wire[1] != magic[1]) return null;
-        if (((wire[2] >>> 4) & 15) != PROTOCOL_VER) return null;
-        int mode = wire[2] & 15;
+    private static byte[] buildImplicitAAD(int domain, int dir, int suite, int len, byte[] outer) {
+        byte[] aad = new byte[19];
+        aad[0] = (byte) domain;
+        aad[1] = (byte) dir;
+        aad[2] = (byte) suite;
+        writeBE32(aad, 3, len);
+        System.arraycopy(outer, 0, aad, 7, 12);
+        return aad;
+    }
+
+    private Object[] unpackFrame(byte[] wire, boolean expectResponse, int now, boolean recordReplay, int rejectFlags, int requireFlags) {
+        if (wire == null || wire.length < MIN_FRAME_SIZE || wire.length > MAX_WIRE_FRAME) return null;
+        int ctLen = wire.length - 28;
+        byte[] outer = slice(wire, 0, 12);
+        byte[] aad = buildImplicitAAD(DOMAIN_STATELESS, expectResponse ? 1 : 0, SUITE_AES_128_CTR_HMAC, ctLen, outer);
+        byte[] tag = hmacWithSpec2(expectResponse ? e2cMacSpec : c2eMacSpec, aad, 0, 19, wire, 12, ctLen);
+        if (!constantTimeEquals(tag, 0, wire, 12 + ctLen, 16)) return null;
+        byte[] inner = new byte[ctLen];
+        aesCtrCrypt(expectResponse ? e2cEncSpec : c2eEncSpec, outer, wire, 12, ctLen, inner, 0);
+        if (inner.length < HEADER_SIZE || inner[0] != magic[0] || inner[1] != magic[1]) return null;
+        if (((inner[2] >>> 4) & 15) != PROTOCOL_VER) return null;
+        int mode = inner[2] & 15;
         if (mode > MODE_POLICY_SYNC) return null;
-        int flags = wire[3] & 255;
+        int flags = inner[3] & 255;
         if (((flags & FLAG_RESPONSE) != 0) != expectResponse) return null;
-        int suite = wire[4] & 255;
+        if ((flags & rejectFlags) != 0 || (flags & requireFlags) != requireFlags) return null;
+        int suite = inner[4] & 255;
         if (suite != SUITE_AES_128_CTR_HMAC) return null;
-        int payloadLen = readBE24(wire, 5);
-        if (payloadLen < 0 || payloadLen > MAX_PAYLOAD || payloadLen != wire.length - MIN_FRAME_SIZE) return null;
+        int payloadLen = readBE24(inner, 5);
+        if (payloadLen < 0 || payloadLen > MAX_PAYLOAD || payloadLen != inner.length - HEADER_SIZE) return null;
         if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && payloadLen != 0) return null;
-        for (int i = 0; i < 12; i++) if (wire[8 + i] != siteBaseId[i]) return null;
+        for (int i = 0; i < 12; i++) if (inner[8 + i] != siteBaseId[i]) return null;
         long current = now != 0 ? now & 0xffffffffL : System.currentTimeMillis() / 1000L;
-        if (Math.abs(current - (readBE32(wire, 24) & 0xffffffffL)) > 120L) return null;
-        byte[] tag = hmacWithSpec(expectResponse ? e2cMacSpec : c2eMacSpec, wire, 0, HEADER_SIZE + payloadLen);
-        if (!constantTimeEquals(tag, 0, wire, HEADER_SIZE + payloadLen, 16)) return null;
-        byte[] nonce = slice(wire, 24, 12);
+        if (Math.abs(current - (readBE32(inner, 24) & 0xffffffffL)) > 120L) return null;
+        byte[] nonce = slice(inner, 24, 12);
         if (recordReplay) {
             String key = hexEncode(nonce);
             synchronized (replayCache) {
@@ -356,15 +398,12 @@ public final class NoOneConnector extends ClassLoader {
                 replayCache.put(key, Boolean.TRUE);
             }
         }
-        byte[] plain = new byte[payloadLen];
-        if (payloadLen > 0) {
-            aesCtrCrypt(expectResponse ? e2cEncSpec : c2eEncSpec, nonce, wire, HEADER_SIZE, payloadLen, plain, 0);
-        }
+        byte[] plain = slice(inner, HEADER_SIZE, payloadLen);
         if ((flags & FLAG_GZIP) != 0 && plain.length > 0) {
             plain = gunzip(plain);
             if (plain == null) return null;
         }
-        return new Object[]{new Integer(mode), new Integer(flags), plain, slice(wire, 36, 12), new Long(0L), nonce, new Integer(suite)};
+        return new Object[]{new Integer(mode), new Integer(flags), plain, slice(inner, 36, 12), new Long(0L), nonce, new Integer(suite)};
     }
 
     private byte[] packFrame(int mode, int flags, byte[] traceId, byte[] nonce, byte[] plain, int suite) {
@@ -375,22 +414,26 @@ public final class NoOneConnector extends ClassLoader {
             throw new IllegalArgumentException("control frame payload must be empty");
         }
         int payloadLen = plain.length;
-        byte[] wire = new byte[HEADER_SIZE + payloadLen + 16];
-        wire[0] = magic[0];
-        wire[1] = magic[1];
-        wire[2] = (byte) ((PROTOCOL_VER << 4) | (mode & 15));
-        wire[3] = (byte) flags;
-        wire[4] = (byte) suite;
-        writeBE24(wire, 5, payloadLen);
-        System.arraycopy(endpointId, 0, wire, 8, 16);
-        System.arraycopy(nonce, 0, wire, 24, 12);
-        if (traceId != null) System.arraycopy(traceId, 0, wire, 36, Math.min(12, traceId.length));
+        byte[] outer = new byte[12];
+        rng.nextBytes(outer);
+        byte[] inner = new byte[HEADER_SIZE + payloadLen];
+        inner[0] = magic[0];
+        inner[1] = magic[1];
+        inner[2] = (byte) ((PROTOCOL_VER << 4) | (mode & 15));
+        inner[3] = (byte) flags;
+        inner[4] = (byte) suite;
+        writeBE24(inner, 5, payloadLen);
+        System.arraycopy(endpointId, 0, inner, 8, 16);
+        System.arraycopy(nonce, 0, inner, 24, 12);
+        if (traceId != null) System.arraycopy(traceId, 0, inner, 36, Math.min(12, traceId.length));
+        if (payloadLen > 0) System.arraycopy(plain, 0, inner, HEADER_SIZE, payloadLen);
         boolean isResp = (flags & FLAG_RESPONSE) != 0;
-        if (payloadLen > 0) {
-            aesCtrCrypt(isResp ? e2cEncSpec : c2eEncSpec, nonce, plain, 0, payloadLen, wire, HEADER_SIZE);
-        }
-        byte[] tag = hmacWithSpec(isResp ? e2cMacSpec : c2eMacSpec, wire, 0, HEADER_SIZE + payloadLen);
-        System.arraycopy(tag, 0, wire, HEADER_SIZE + payloadLen, 16);
+        byte[] wire = new byte[12 + inner.length + 16];
+        System.arraycopy(outer, 0, wire, 0, 12);
+        aesCtrCrypt(isResp ? e2cEncSpec : c2eEncSpec, outer, inner, 0, inner.length, wire, 12);
+        byte[] aad = buildImplicitAAD(DOMAIN_STATELESS, isResp ? 1 : 0, suite, inner.length, outer);
+        byte[] tag = hmacWithSpec2(isResp ? e2cMacSpec : c2eMacSpec, aad, 0, 19, wire, 12, inner.length);
+        System.arraycopy(tag, 0, wire, 12 + inner.length, 16);
         return wire;
     }
 
@@ -412,6 +455,10 @@ public final class NoOneConnector extends ClassLoader {
     }
 
     private static byte[] hmacWithSpec(SecretKeySpec keySpec, byte[] data, int offset, int length) {
+        return hmacWithSpec2(keySpec, data, offset, length, null, 0, 0);
+    }
+
+    private static byte[] hmacWithSpec2(SecretKeySpec keySpec, byte[] a, int aOff, int aLen, byte[] b, int bOff, int bLen) {
         try {
             Mac mac = (Mac) MAC_TL.get();
             if (mac == null) {
@@ -419,7 +466,8 @@ public final class NoOneConnector extends ClassLoader {
                 MAC_TL.set(mac);
             }
             mac.init(keySpec);
-            mac.update(data, offset, length);
+            if (aLen > 0) mac.update(a, aOff, aLen);
+            if (bLen > 0) mac.update(b, bOff, bLen);
             return mac.doFinal();
         } catch (Exception e) {
             throw new IllegalStateException(e);
@@ -519,7 +567,7 @@ public final class NoOneConnector extends ClassLoader {
 
     private Map handshake(Map request) {
         if (request != null && longValue(request.get("ver"), 0L) != PROTOCOL_VER) {
-            return errorResp("version_mismatch", "handshake ver must be 4");
+            return errorResp("version_mismatch", "handshake ver must be 5");
         }
         Map response = successResp();
         Map runtime = runtimeInfo();

@@ -24,6 +24,7 @@ import (
 
 	"golang.org/x/net/http2"
 
+	"noone/internal/comm/envelope"
 	"noone/internal/comm/ntlv"
 	"noone/internal/comm/traffic"
 )
@@ -155,7 +156,7 @@ func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 					t.Errorf("generated stub contains forbidden symbol %q", forbidden)
 				}
 			}
-			for _, required := range []string{"FrameMin=64", "StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "plain[4] = 4", "nnep4/magic", "AesCtrXor", tc.wantFlags} {
+			for _, required := range []string{"FrameMin=76", "StageHead = 56", "RawMax = 262144", "ActiveMax = 4", "PartMax = 64", "Seen = new byte[256][]", "GZipStream", "new byte[24]", "plain[4] = 5", "nnep5/magic", "AesCtrXor", tc.wantFlags} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated stub missing %q", required)
 				}
@@ -312,7 +313,7 @@ func TestDotNetGeneratedHostInlineIsolationAndDigestHotReplacement(t *testing.T)
 	stageWire := func(name string, connector []byte, trace [12]byte) []byte {
 		digest := sha256.Sum256(connector)
 		plain := make([]byte, 56+len(connector))
-		copy(plain[:6], []byte{'N', 'N', 'B', 'S', 4, 1})
+		copy(plain[:6], []byte{'N', 'N', 'B', 'S', 5, 1})
 		copy(plain[8:16], []byte(name))
 		binary.BigEndian.PutUint16(plain[18:20], 1)
 		binary.BigEndian.PutUint32(plain[20:24], uint32(len(connector)))
@@ -611,27 +612,37 @@ public static class Net45WsHarness
         byte[] site = new byte[12];
         for (int i = 0; i < 12; i++) site[i] = 1;
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
-        byte[] c2eEnc = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
-        byte[] c2eMac = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/magic\u0001"))[..2];
+        byte[] c2eEnc = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/enc\u0001"))[..16];
+        byte[] c2eMac = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/mac\u0001"));
         byte[] digest = SHA256.HashData(connBytes);
         byte[] plain = new byte[56 + connBytes.Length];
-        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 4, 1 }, 0, plain, 0, 6);
+        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 5, 1 }, 0, plain, 0, 6);
         plain[8] = 0x55;
         plain[18] = 0; plain[19] = 1;
         TestWire.W32(plain, 20, (uint)connBytes.Length);
         Buffer.BlockCopy(digest, 0, plain, 24, 32);
         Buffer.BlockCopy(connBytes, 0, plain, 56, connBytes.Length);
         byte[] nonce = new byte[12];
+        byte[] outer = new byte[12];
         RandomNumberGenerator.Fill(nonce);
+        RandomNumberGenerator.Fill(outer);
         TestWire.W32(nonce, 0, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = 0x20; wire[4] = 2;
-        TestWire.W24(wire, 5, plain.Length);
-        Buffer.BlockCopy(site, 0, wire, 8, 12);
-        Buffer.BlockCopy(nonce, 0, wire, 24, 12);
-        Buffer.BlockCopy(TestWire.AesCtrXor(c2eEnc, nonce, plain, 0, plain.Length), 0, wire, 48, plain.Length);
-        Buffer.BlockCopy(HMACSHA256.HashData(c2eMac, wire.AsSpan(0, 48 + plain.Length)), 0, wire, 48 + plain.Length, 16);
+        byte[] inner = new byte[48 + plain.Length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = 0x50; inner[3] = 0x20; inner[4] = 2;
+        TestWire.W24(inner, 5, plain.Length);
+        Buffer.BlockCopy(site, 0, inner, 8, 12);
+        Buffer.BlockCopy(nonce, 0, inner, 24, 12);
+        Buffer.BlockCopy(plain, 0, inner, 48, plain.Length);
+        byte[] aad = TestWire.BuildImplicitAAD(0x50, 0, 2, inner.Length, outer);
+        byte[] ct = TestWire.AesCtrXor(c2eEnc, outer, inner, 0, inner.Length);
+        byte[] macInput = new byte[aad.Length + ct.Length];
+        Buffer.BlockCopy(aad, 0, macInput, 0, aad.Length);
+        Buffer.BlockCopy(ct, 0, macInput, aad.Length, ct.Length);
+        byte[] wire = new byte[12 + ct.Length + 16];
+        Buffer.BlockCopy(outer, 0, wire, 0, 12);
+        Buffer.BlockCopy(ct, 0, wire, 12, ct.Length);
+        Buffer.BlockCopy(HMACSHA256.HashData(c2eMac, macInput), 0, wire, 12 + ct.Length, 16);
         var bootCtx = new HttpContext { Request = new HttpRequest { HttpMethod = "POST", ContentType = "application/octet-stream", InputStream = new MemoryStream(wire) } };
         handler.ProcessRequest(bootCtx);
         if (bootCtx.Response.StatusCode != 200) throw new InvalidOperationException("net45 boot failed");
@@ -686,7 +697,7 @@ public static class Net45WsHarness
 
             // MUX_HELLO should report tier=5 (net45)
             byte[] hello = new byte[29];
-            TestWire.W16(hello, 0, 4);
+            TestWire.W16(hello, 0, 5);
             await client.SendAsync(codec.Seal(1, 0, hello), WebSocketMessageType.Binary, true, cts.Token);
             r = await client.ReceiveAsync(buf, cts.Token);
             byte[] helloResp = codec.Open(buf[..r.Count], out int m, out _, out uint sid);
@@ -802,14 +813,14 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		t.Fatalf("probe status=%d", resp.StatusCode)
 	}
 	_, chPlain, err := testUnpackStateless(keys, body)
-	if err != nil || len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x04" || binary.BigEndian.Uint32(chPlain[8:12]) != (7|DotNetFlagNet8) {
-		t.Fatalf("unexpected NNBSv4 challenge: err=%v plain=%x", err, chPlain)
+	if err != nil || len(chPlain) != 24 || string(chPlain[:5]) != "NNBS\x05" || binary.BigEndian.Uint32(chPlain[8:12]) != (7|DotNetFlagNet8) {
+		t.Fatalf("unexpected NNBSv5 challenge: err=%v plain=%x", err, chPlain)
 	}
 
-	// 2. Stage NoOneConnector_net8.dll via NNBS\x04 chunked bootstrap
+	// 2. Stage NoOneConnector_net8.dll via NNBS\x05 chunked bootstrap
 	connDigest := sha256.Sum256(artifacts.conn8)
 	stagePlain := make([]byte, 56+len(artifacts.conn8))
-	copy(stagePlain[:6], []byte{'N', 'N', 'B', 'S', 4, 1})
+	copy(stagePlain[:6], []byte{'N', 'N', 'B', 'S', 5, 1})
 	copy(stagePlain[8:16], []byte("one-part"))
 	binary.BigEndian.PutUint16(stagePlain[18:20], 1)
 	binary.BigEndian.PutUint32(stagePlain[20:24], uint32(len(artifacts.conn8)))
@@ -821,7 +832,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	}
 	_, ackBody := postUnary(host.baseURL, stageBootWire)
 	_, ackPlain, err := testUnpackStateless(keys, ackBody)
-	if err != nil || !bytes.Equal(ackPlain, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}) {
+	if err != nil || !bytes.Equal(ackPlain, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}) {
 		t.Fatalf("bootstrap stage ack: err=%v plain=%x", err, ackPlain)
 	}
 
@@ -849,7 +860,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		}
 		return dm
 	}
-	hs := callUnary(1, map[string]any{"ver": 4})
+	hs := callUnary(1, map[string]any{"ver": 5})
 	caps, _ := ntlv.GetMap(hs, "capabilities")
 	if tier, _ := ntlv.GetString(caps, "runtime_tier"); tier != "net8" {
 		t.Fatalf("runtime_tier = %q, want net8", tier)
@@ -870,7 +881,6 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	// 4. Test raw_binary HTTPDuplex + binary uplink + reorder window + tunnel echo!
 	var token [16]byte
 	_, _ = rand.Read(token[:])
-	token[0], token[1], token[2], token[3] = keys.magic[0], keys.magic[1], 0x3F, 0x40
 	channelHex := hex.EncodeToString(token[:])
 	var clientSalt [16]byte
 	_, _ = rand.Read(clientSalt[:])
@@ -891,28 +901,18 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 	if downResp.StatusCode != 200 || downResp.Header.Get("Content-Type") != "application/octet-stream" {
 		t.Fatalf("duplex_open status=%d ct=%q", downResp.StatusCode, downResp.Header.Get("Content-Type"))
 	}
-	readRaw := func(stateless bool) []byte {
-		hdrLen := 9
-		if stateless {
-			hdrLen = 48
-		}
-		hdr := make([]byte, hdrLen)
-		if _, rErr := io.ReadFull(downResp.Body, hdr); rErr != nil {
-			t.Fatalf("read downlink header: %v", rErr)
-		}
-		var plen int
-		if stateless {
-			plen = (int(hdr[5]) << 16) | (int(hdr[6]) << 8) | int(hdr[7])
-		} else {
-			plen = int(binary.BigEndian.Uint32(hdr[5:9]))
-		}
-		rest := make([]byte, plen+16)
-		if _, rErr := io.ReadFull(downResp.Body, rest); rErr != nil {
-			t.Fatalf("read downlink body: %v", rErr)
-		}
-		return append(hdr, rest...)
+	lenPrefix := make([]byte, 4)
+	if _, rErr := io.ReadFull(downResp.Body, lenPrefix); rErr != nil {
+		t.Fatalf("read downlink init length: %v", rErr)
 	}
-	hsWire := readRaw(true)
+	lenMask := envelope.DeriveDuplexInitLenMask(keys.env.PRK, clientSalt)
+	for i := range 4 {
+		lenPrefix[i] ^= lenMask[i]
+	}
+	hsWire := make([]byte, binary.BigEndian.Uint32(lenPrefix))
+	if _, rErr := io.ReadFull(downResp.Body, hsWire); rErr != nil {
+		t.Fatalf("read downlink handshake: %v", rErr)
+	}
 	_, hsPlain, err := testUnpackStateless(keys, hsWire)
 	if err != nil {
 		t.Fatalf("duplex handshake unpack: %v", err)
@@ -924,11 +924,33 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		t.Fatalf("negotiated suite = %d, want 1 (AES-128-GCM)", suiteVal)
 	}
 	sess := testNewNnep3Session(keys, uint8(suiteVal), clientSalt[:], serverSalt)
+	readStateful := func() []byte {
+		hdr := make([]byte, 9)
+		if _, rErr := io.ReadFull(downResp.Body, hdr); rErr != nil {
+			t.Fatalf("read downlink stateful header: %v", rErr)
+		}
+		plen, pErr := sess.PeekServerPayloadLen(hdr)
+		if pErr != nil {
+			t.Fatalf("peek downlink stateful header: %v", pErr)
+		}
+		rest := make([]byte, plen+16)
+		if _, rErr := io.ReadFull(downResp.Body, rest); rErr != nil {
+			t.Fatalf("read downlink stateful body: %v", rErr)
+		}
+		return append(hdr, rest...)
+	}
 
 	postBinUp := func(batchSeq uint64, frames ...[]byte) int {
-		buf := make([]byte, 24)
-		copy(buf[:16], token[:])
-		binary.BigEndian.PutUint64(buf[16:24], batchSeq)
+		framesLen := 0
+		for _, f := range frames {
+			framesLen += len(f)
+		}
+		hdr52, hErr := envelope.PackDuplexUplinkHeader(keys.env, envelope.SuiteAES128GCM, token, batchSeq, framesLen)
+		if hErr != nil {
+			t.Fatal(hErr)
+		}
+		buf := make([]byte, 0, 52+framesLen)
+		buf = append(buf, hdr52[:]...)
 		for _, f := range frames {
 			buf = append(buf, f...)
 		}
@@ -970,15 +992,15 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		t.Fatalf("binary uplink batch 0 status = %d", code)
 	}
 
-	m, fl, sid, p, err := sess.Open(readRaw(false))
+	m, fl, sid, p, err := sess.Open(readStateful())
 	if err != nil || m != 2 || fl&testSessFlagResponse == 0 || sid != 1 || len(p) != 0 {
 		t.Fatalf("tunnel open ACK mismatch: m=%d fl=%#x sid=%d p=%x err=%v", m, fl, sid, p, err)
 	}
-	m, _, sid, p, err = sess.Open(readRaw(false))
+	m, _, sid, p, err = sess.Open(readStateful())
 	if err != nil || m != 3 || sid != 1 || string(p) != "go-to-net8-tunnel" {
 		t.Fatalf("tunnel echo mismatch: m=%d sid=%d p=%q err=%v", m, sid, p, err)
 	}
-	m, fl, sid, _, err = sess.Open(readRaw(false))
+	m, fl, sid, _, err = sess.Open(readStateful())
 	if err != nil || m != 5 || fl&testSessFlagFIN == 0 || sid != 1 {
 		t.Fatalf("tunnel FIN mismatch: m=%d fl=%#x sid=%d err=%v", m, fl, sid, err)
 	}
@@ -988,10 +1010,12 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 
 	// 5. Unknown binary uplink returns 403 without reaching downstream
 	var unknownTok [16]byte
-	unknownTok[0], unknownTok[1], unknownTok[2], unknownTok[3] = keys.magic[0], keys.magic[1], 0x3F, 0x40
-	unknownUp := make([]byte, 24)
-	copy(unknownUp[:16], unknownTok[:])
-	rUnk, _ := postUnary(host.baseURL, unknownUp)
+	_, _ = rand.Read(unknownTok[:])
+	unknownHdr, err := envelope.PackDuplexUplinkHeader(keys.env, envelope.SuiteAES128GCM, unknownTok, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rUnk, _ := postUnary(host.baseURL, unknownHdr[:])
 	if rUnk.StatusCode != http.StatusForbidden || rUnk.Header.Get("X-Downstream") != "" {
 		t.Fatalf("unknown binary uplink status=%d downstream=%q", rUnk.StatusCode, rUnk.Header.Get("X-Downstream"))
 	}
@@ -1004,7 +1028,7 @@ func TestDotNetGeneratedHostMuxIntegration(t *testing.T) {
 		},
 	}}
 	for _, badRec := range [][]byte{{0, 0, 0, 0, 1}, {0, 0}} {
-		hsP, _ := ntlv.EncodeMap(map[string]any{"ver": 4})
+		hsP, _ := ntlv.EncodeMap(map[string]any{"ver": 5})
 		upg, _ := testPackStateless(keys, 1, 0, testSuiteAes128Gcm, trace, uint32(time.Now().Unix()), hsP)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, host.grpcURL, bytes.NewReader(badRec))
 		req.Header.Set("Content-Type", "application/grpc+nnep")
@@ -1197,34 +1221,31 @@ public static class TryProcessAshxHarness
         byte[] site = new byte[12];
         for (int i = 0; i < site.Length; i++) site[i] = 1;
         byte[] root = HMACSHA256.HashData(site, psk);
-        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/magic\u0001"))[..2];
-        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/enc\u0001"))[..16];
-        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep4/c2e/mac\u0001"));
+        byte[] magic = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/magic\u0001"))[..2];
+        byte[] encKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/enc\u0001"))[..16];
+        byte[] macKey = HMACSHA256.HashData(root, Encoding.ASCII.GetBytes("nnep5/c2e/mac\u0001"));
         byte[] nonce = new byte[12];
+        byte[] outer = new byte[12];
         RandomNumberGenerator.Fill(nonce);
+        RandomNumberGenerator.Fill(outer);
         TestWire.W32(nonce, 0, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds());
-        byte[] wire = new byte[64 + plain.Length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = flags; wire[4] = 2;
-        TestWire.W24(wire, 5, plain.Length);
-        Buffer.BlockCopy(site, 0, wire, 8, site.Length);
-        Buffer.BlockCopy(nonce, 0, wire, 24, nonce.Length);
-        byte[] ct = TestWire.AesCtrXor(encKey, nonce, plain, 0, plain.Length);
-        Buffer.BlockCopy(ct, 0, wire, 48, ct.Length);
-        byte[] tag = HMACSHA256.HashData(macKey, wire.AsSpan(0, 48 + plain.Length));
-        Buffer.BlockCopy(tag, 0, wire, 48 + plain.Length, 16);
+        byte[] inner = new byte[48 + plain.Length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = 0x50; inner[3] = flags; inner[4] = 2;
+        TestWire.W24(inner, 5, plain.Length);
+        Buffer.BlockCopy(site, 0, inner, 8, site.Length);
+        Buffer.BlockCopy(nonce, 0, inner, 24, nonce.Length);
+        Buffer.BlockCopy(plain, 0, inner, 48, plain.Length);
+        byte[] aad = TestWire.BuildImplicitAAD(0x50, 0, 2, inner.Length, outer);
+        byte[] ct = TestWire.AesCtrXor(encKey, outer, inner, 0, inner.Length);
+        byte[] macInput = new byte[aad.Length + ct.Length];
+        Buffer.BlockCopy(aad, 0, macInput, 0, aad.Length);
+        Buffer.BlockCopy(ct, 0, macInput, aad.Length, ct.Length);
+        byte[] wire = new byte[12 + ct.Length + 16];
+        Buffer.BlockCopy(outer, 0, wire, 0, 12);
+        Buffer.BlockCopy(ct, 0, wire, 12, ct.Length);
+        byte[] tag = HMACSHA256.HashData(macKey, macInput);
+        Buffer.BlockCopy(tag, 0, wire, 12 + ct.Length, 16);
         return wire;
-    }
-
-    static byte[] MakeBinaryUplink(byte[] token, ulong batchSeq, params byte[][] frames)
-    {
-        int total = 24;
-        foreach (byte[] f in frames) total += f.Length;
-        byte[] buf = new byte[total];
-        Buffer.BlockCopy(token, 0, buf, 0, 16);
-        TestWire.W64(buf, 16, batchSeq);
-        int off = 24;
-        foreach (byte[] f in frames) { Buffer.BlockCopy(f, 0, buf, off, f.Length); off += f.Length; }
-        return buf;
     }
 
     public static int Main(string[] args)
@@ -1260,7 +1281,7 @@ public static class TryProcessAshxHarness
         probeCtx.Request.InputStream = new MemoryStream(BootstrapPack(Encoding.ASCII.GetBytes("probe"), 0));
         Require(handler.TryProcessRequest(probeCtx), "valid PUT NNEP probe must return true");
         byte[] probeOut = ((MemoryStream)probeCtx.Response.OutputStream).ToArray();
-        Require(probeCtx.Response.StatusCode == 200 && probeOut.Length == 88, "unexpected NNEP challenge length: " + probeOut.Length);
+        Require(probeCtx.Response.StatusCode == 200 && probeOut.Length == 100, "unexpected NNEP challenge length: " + probeOut.Length);
         Require(probeCtx.ApplicationInstance.RequestCompleted, "CompleteRequest must be called after WriteResponse");
 
         // Reentrant call via TryProcessRequest AND ProcessRequest must not overwrite or clear already-written response.
@@ -1273,7 +1294,7 @@ public static class TryProcessAshxHarness
         byte[] connRaw = File.ReadAllBytes(args[1]);
         byte[] digest = SHA256.HashData(connRaw);
         byte[] stagePlain = new byte[56 + connRaw.Length];
-        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 4, 1 }, 0, stagePlain, 0, 6);
+        Buffer.BlockCopy(new byte[] { 78, 78, 66, 83, 5, 1 }, 0, stagePlain, 0, 6);
         stagePlain[8] = 0x71;
         stagePlain[18] = 0; stagePlain[19] = 1;
         TestWire.W32(stagePlain, 20, (uint)connRaw.Length);
@@ -1297,10 +1318,8 @@ public static class TryProcessAshxHarness
         stageMuxCtx.Request.InputStream = new MemoryStream(TestWire.Pack(connector, 0, (byte[])encode.Invoke(null, new object[] { stageMap })));
         Require(handler.TryProcessRequest(stageMuxCtx), "transport_stage via POST failed");
 
-        byte[] magic = (byte[])connector.GetType().GetField("_magic", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(connector);
         byte[] token = new byte[16];
         RandomNumberGenerator.Fill(token);
-        token[0] = magic[0]; token[1] = magic[1]; token[2] = 0x3F; token[3] = 0x40;
         string channel = Convert.ToHexString(token).ToLowerInvariant();
         byte[] clientSalt = new byte[16];
         RandomNumberGenerator.Fill(clientSalt);
@@ -1318,18 +1337,20 @@ public static class TryProcessAshxHarness
             return handler.TryProcessRequest(down);
         });
 
-        for (int i = 0; i < 500 && ((MemoryStream)down.Response.OutputStream).Length < 64; i++) Thread.Sleep(10);
+        for (int i = 0; i < 500 && ((MemoryStream)down.Response.OutputStream).Length < 80; i++) Thread.Sleep(10);
         byte[] initialDown = ((MemoryStream)down.Response.OutputStream).ToArray();
-        Require(initialDown.Length >= 64, "explicit-context duplex downlink failed to write handshake");
-        int hsLen = 64 + ((initialDown[5] << 16) | (initialDown[6] << 8) | initialDown[7]);
-        var hsResp = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, initialDown[..hsLen], 1) });
+        Require(initialDown.Length >= 80, "explicit-context duplex downlink failed to write handshake");
+        int hsLen = TestWire.UnmaskInitLen(connector, clientSalt, initialDown[..4]);
+        for (int i = 0; i < 500 && ((MemoryStream)down.Response.OutputStream).Length < 4 + hsLen; i++) Thread.Sleep(10);
+        initialDown = ((MemoryStream)down.Response.OutputStream).ToArray();
+        var hsResp = (Dictionary<string, object>)decode.Invoke(null, new object[] { TestWire.Unpack(connector, initialDown[4..(4 + hsLen)], 1) });
         var codec = new TestWire.SessionCodec(connector, (byte)Convert.ToInt32(hsResp["suite"]), clientSalt, (byte[])hsResp["server_salt"]);
 
         HttpContext.Current = null;
         var up = new HttpContext();
         up.Request.HttpMethod = "PUT";
         up.Request.ContentType = "application/octet-stream";
-        up.Request.InputStream = new MemoryStream(MakeBinaryUplink(token, 0,
+        up.Request.InputStream = new MemoryStream(TestWire.PackDuplexUplink(connector, token, 0,
             codec.Seal(2, 1, TestWire.BuildGenericOpen("echo", null)),
             codec.Seal(3, 1, Encoding.ASCII.GetBytes("explicit-ctx-duplex")),
             codec.Seal(5, 1, new byte[0], 0x02)));
@@ -1338,7 +1359,7 @@ public static class TryProcessAshxHarness
         var closeCtx = new HttpContext();
         closeCtx.Request.HttpMethod = "POST";
         closeCtx.Request.ContentType = "application/octet-stream";
-        closeCtx.Request.InputStream = new MemoryStream(MakeBinaryUplink(token, ulong.MaxValue));
+        closeCtx.Request.InputStream = new MemoryStream(TestWire.PackDuplexUplink(connector, token, ulong.MaxValue));
         HttpContext.Current = null;
         Require(handler.TryProcessRequest(closeCtx), "explicit-context close uplink failed");
         Require(downlink.Wait(3000) && downlink.Result, "explicit-context downlink task did not complete cleanly");

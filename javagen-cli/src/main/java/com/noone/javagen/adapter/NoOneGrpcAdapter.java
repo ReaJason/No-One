@@ -27,18 +27,7 @@ public class NoOneGrpcAdapter extends NoOneAdapterBase {
         byte[] wire = decodeGrpcWire(raw);
         if (wire == null || wire.length < NN_MIN_FRAME_SIZE) return false;
         byte[][] holder = new byte[1][];
-        try {
-            Object conn = getConnector();
-            if (conn == null || (wire[3] & 0x20) != 0) {
-                holder[0] = handleBootstrapFrame(wire, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            } else {
-                conn.equals(new Object[]{"frame", wire, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            }
-        } catch (Exception ignored) {
-            return false;
-        }
-        if (holder[0] == null) return false;
+        if (!invokeUnary(wire, holder) || holder[0] == null) return false;
         out[0] = holder[0];
         return true;
     }

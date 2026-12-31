@@ -8,11 +8,18 @@ import (
 	"noone/internal/comm/envelope"
 )
 
-// FrameTransport delivers complete encrypted NNEP/4.0 wire frames.
+// FrameTransport delivers complete encrypted NNEP/5.0 wire frames.
 type FrameTransport interface {
 	ReadFrame(ctx context.Context) ([]byte, error)
 	WriteFrame(ctx context.Context, wire []byte) error
 	Close() error
+}
+
+// SessionCodecBinder is optionally implemented by transports that need the active
+// SessionCodec to unmask 9-byte opaque session headers while reading streams or
+// coalesced multi-frame packets.
+type SessionCodecBinder interface {
+	BindSessionCodec(codec *envelope.SessionCodec)
 }
 
 // SlabFrameTransport is optionally implemented by transports that read inbound
@@ -28,12 +35,13 @@ type QueuedFrameTransport interface {
 
 // QueuedSlabTransport is optionally implemented by pipelined transports that retain
 // outbound envelope.Slab buffers until network write completion without copying wire bytes.
+// plainMeta carries the unmasked (mode<<4)|(flags&0x0f) byte for uplink coalescing decisions.
 type QueuedSlabTransport interface {
-	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error)
+	EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, plainMeta byte, needAck bool) (<-chan error, error)
 }
 
 // CoalescingFrameTransport is optionally implemented by transports (such as WebSocket)
-// that can pack multiple NNEP/4.0 session frames into a single carrier message once negotiated.
+// that can pack multiple NNEP/5.0 session frames into a single carrier message once negotiated.
 type CoalescingFrameTransport interface {
 	SetCoalesceFrames(enabled bool)
 }

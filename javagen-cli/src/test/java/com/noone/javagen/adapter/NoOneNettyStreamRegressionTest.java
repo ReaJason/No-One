@@ -145,7 +145,7 @@ class NoOneNettyStreamRegressionTest {
             webSocket.sendBinary(ByteBuffer.wrap(sessionOpen), true).join();
             byte[] handshake = frames.poll(3, TimeUnit.SECONDS);
             assertNotNull(handshake, "Netty WebSocket 未返回 session_open 握手");
-            assertEquals(1, handshake[2] & 15);
+            assertEquals(1, Nnep2TestVectors.unpackResponseFrame(handshake, PSK, SITE_BASE_ID).mode);
             Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                     PSK, SITE_BASE_ID, clientSalt, handshake);
             byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
@@ -197,7 +197,7 @@ class NoOneNettyStreamRegressionTest {
                 assertEquals("text/event-stream", downHeaders.get("content-type"));
                 assertEquals(null, downHeaders.get("x-nnep-channel"));
                 byte[] handshake = decodeSseChunk(readSseChunk(down.getInputStream()));
-                assertEquals(1, handshake[2] & 15);
+                assertEquals(1, Nnep2TestVectors.unpackResponseFrame(handshake, PSK, SITE_BASE_ID).mode);
                 Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                         PSK, SITE_BASE_ID, clientSalt, handshake);
 
@@ -258,7 +258,7 @@ class NoOneNettyStreamRegressionTest {
 
             byte[] open = sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload());
             byte[] data = sess.packC2E(3, 2, 1, "json-netty-duplex".getBytes(StandardCharsets.UTF_8));
-            byte[] upload = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(token, 0L, open, data));
+            byte[] upload = NoOneJsonTrafficStreamFixture.jsonRequest(Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, 0L, open, data));
             java.net.Socket uploadSocket = new java.net.Socket("127.0.0.1", port(server));
             uploadSocket.setSoTimeout(3000);
             String uploadHeaders = "POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Gate: secret\r\nContent-Type: application/json\r\n"
@@ -314,7 +314,7 @@ class NoOneNettyStreamRegressionTest {
                 for (String line = readHttpLine(socket.getInputStream()); !line.isEmpty();
                      line = readHttpLine(socket.getInputStream())) { }
                 byte[] handshake = readGrpcRecord(ByteBuffer.wrap(readChunk(socket.getInputStream())));
-                assertEquals(1, handshake[2] & 15);
+                assertEquals(1, Nnep2TestVectors.unpackResponseFrame(handshake, PSK, SITE_BASE_ID).mode);
                 Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                         PSK, SITE_BASE_ID, clientSalt, handshake);
                 byte[] openRecord = grpcRecord(sess.packC2E(2, 0, 1, Nnep2TestVectors.echoOpenPayload()));
@@ -438,7 +438,7 @@ class NoOneNettyStreamRegressionTest {
             assertNotNull(sess, "Netty H2 gRPC 未收到 session_open 响应");
             java.util.List<GrpcWireRecord> records = readGrpcRecords(collected.toByteArray());
             assertEquals(grpcWeb ? 4 : 3, records.size());
-            assertEquals(1, records.get(0).payload[2] & 15);
+            assertEquals(1, Nnep2TestVectors.unpackResponseFrame(records.get(0).payload, PSK, SITE_BASE_ID).mode);
             Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(records.get(1).payload);
             assertEquals(3, f1.mode);
             assertArrayEquals(payload, f1.payload);
@@ -488,7 +488,7 @@ class NoOneNettyStreamRegressionTest {
 
     private static HttpResponse<byte[]> uploadBinary(HttpClient client, Channel server,
                                                      byte[] token, long batchSeq, byte[]... frames) throws Exception {
-        byte[] wire = Nnep2TestVectors.duplexUpBinary(token, batchSeq, frames);
+        byte[] wire = Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, batchSeq, frames);
         HttpRequest request = gated(HttpRequest.newBuilder(), server)
                 .POST(HttpRequest.BodyPublishers.ofByteArray(wire)).build();
         return client.send(request, HttpResponse.BodyHandlers.ofByteArray());

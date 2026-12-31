@@ -58,11 +58,12 @@ type GoldenFrameVectors struct {
 }
 
 type GoldenASPNonceVector struct {
-	ReqNonceHex     string `json:"req_nonce_hex"`
-	NowUnix         uint32 `json:"now_unix"`
-	NowMillisStr    string `json:"now_millis_str"`
-	Counter         uint32 `json:"counter"`
-	ExpectedRespHex string `json:"expected_resp_nonce_hex"`
+	ReqNonceHex          string `json:"req_nonce_hex"`
+	NowUnix              uint32 `json:"now_unix"`
+	NowMillisStr         string `json:"now_millis_str"`
+	Counter              uint32 `json:"counter"`
+	ExpectedRespHex      string `json:"expected_resp_nonce_hex"`
+	ExpectedRespOuterHex string `json:"expected_resp_outer_nonce_hex"`
 }
 
 type GoldenNegativeCases struct {
@@ -106,7 +107,7 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 		"f":    false,
 		"i32":  int32(-123456),
 		"i64":  int64(9007199254740991),
-		"str":  "NoOne NNEP/4.0 多维编码",
+		"str":  "NoOne NNEP/5.0 多维编码",
 		"bin":  []byte{0x00, 0x01, 0x02, 0x7f, 0x80, 0xfe, 0xff},
 		"list": []any{"a", int32(1), true, nil, []byte{0xde, 0xad}},
 		"map": map[string]any{
@@ -188,69 +189,77 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 		return n
 	}
 
+	makeOuterNonce := func(seed byte) [envelope.OuterNonceSize]byte {
+		var n [envelope.OuterNonceSize]byte
+		for i := range n {
+			n[i] = seed + byte(i*7+3)
+		}
+		return n
+	}
+
 	hsReqPlain, err := EncodeMap(map[string]any{"ver": int32(envelope.ProtocolVer)})
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
-	hsReqWire, err := envelope.PackFrame(keys, envelope.Header{
+	hsReqWire, err := envelope.PackFrameWithOuterNonce(keys, envelope.Header{
 		Mode:        envelope.ModeHandshake,
 		CipherSuite: envelope.SuiteAES128CTRHMACSHA256,
 		EndpointID:  epID,
 		Nonce:       makeStatelessNonce(0x10),
 		TraceID:     traceID,
-	}, hsReqPlain)
+	}, makeOuterNonce(0x61), hsReqPlain)
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
-	aspHsReqWire, err := envelope.PackFrame(keys, envelope.Header{
+	aspHsReqWire, err := envelope.PackFrameWithOuterNonce(keys, envelope.Header{
 		Mode:        envelope.ModeHandshake,
 		CipherSuite: envelope.SuiteChaCha20HMACSHA256,
 		EndpointID:  epID,
 		Nonce:       makeStatelessNonce(0x14),
 		TraceID:     traceID,
-	}, hsReqPlain)
+	}, makeOuterNonce(0x62), hsReqPlain)
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
 
-	hsRespWire, err := envelope.PackFrame(keys, envelope.Header{
+	hsRespWire, err := envelope.PackFrameWithOuterNonce(keys, envelope.Header{
 		Mode:        envelope.ModeHandshake,
 		Flags:       envelope.FlagResponse,
 		CipherSuite: envelope.SuiteAES128CTRHMACSHA256,
 		EndpointID:  epID,
 		Nonce:       makeStatelessNonce(0x18),
 		TraceID:     traceID,
-	}, nestedHandshakeBytes)
+	}, makeOuterNonce(0x63), nestedHandshakeBytes)
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
 
 	echoPlain, err := EncodeMap(map[string]any{
 		"op":   "echo",
-		"text": "NoOne NNEP/4.0",
+		"text": "NoOne NNEP/5.0",
 		"data": []byte{0x00, 0x01, 0x02, 0xfe, 0xff},
 		"meta": map[string]any{"items": []any{int32(1), int64(9007199254740991), true}},
 	})
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
-	echoWire, err := envelope.PackFrame(keys, envelope.Header{
+	echoWire, err := envelope.PackFrameWithOuterNonce(keys, envelope.Header{
 		Mode:        envelope.ModeUnaryRPC,
 		CipherSuite: envelope.SuiteAES128CTRHMACSHA256,
 		EndpointID:  epID,
 		Nonce:       makeStatelessNonce(0x20),
 		TraceID:     traceID,
-	}, echoPlain)
+	}, makeOuterNonce(0x64), echoPlain)
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
-	aspEchoWire, err := envelope.PackFrame(keys, envelope.Header{
+	aspEchoWire, err := envelope.PackFrameWithOuterNonce(keys, envelope.Header{
 		Mode:        envelope.ModeUnaryRPC,
 		CipherSuite: envelope.SuiteChaCha20HMACSHA256,
 		EndpointID:  epID,
 		Nonce:       makeStatelessNonce(0x24),
 		TraceID:     traceID,
-	}, echoPlain)
+	}, makeOuterNonce(0x65), echoPlain)
 	if err != nil {
 		return GoldenVectors{}, keys, err
 	}
@@ -305,11 +314,12 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 
 	aspReqNonce := makeStatelessNonce(0x40)
 	aspRespNonce := envelope.DeriveDeterministicRespNonce(keys.E2CMacKey, aspReqNonce, now, "1800000000123", 1)
+	aspRespOuterNonce := envelope.DeriveDeterministicRespOuterNonce(keys.E2CMacKey, aspReqNonce, "1800000000123", 1)
 
 	tamperedAAD := append([]byte(nil), echoWire...)
-	tamperedAAD[36] ^= 0x01
+	tamperedAAD[0] ^= 0x01
 	tamperedCT := append([]byte(nil), echoWire...)
-	tamperedCT[envelope.HeaderSize] ^= 0x80
+	tamperedCT[envelope.OuterNonceSize+envelope.HeaderSize] ^= 0x80
 	tamperedTag := append([]byte(nil), echoWire...)
 	tamperedTag[len(tamperedTag)-1] ^= 0x01
 
@@ -360,11 +370,12 @@ func BuildGoldenVectors() (GoldenVectors, envelope.DerivedKeys, error) {
 			KeepaliveWireHex:       hex.EncodeToString(keepaliveWire),
 		},
 		ASPRespNonce: GoldenASPNonceVector{
-			ReqNonceHex:     hex.EncodeToString(aspReqNonce[:]),
-			NowUnix:         now,
-			NowMillisStr:    "1800000000123",
-			Counter:         1,
-			ExpectedRespHex: hex.EncodeToString(aspRespNonce[:]),
+			ReqNonceHex:          hex.EncodeToString(aspReqNonce[:]),
+			NowUnix:              now,
+			NowMillisStr:         "1800000000123",
+			Counter:              1,
+			ExpectedRespHex:      hex.EncodeToString(aspRespNonce[:]),
+			ExpectedRespOuterHex: hex.EncodeToString(aspRespOuterNonce[:]),
 		},
 		Negative: GoldenNegativeCases{
 			TamperedAADWireHex:        hex.EncodeToString(tamperedAAD),

@@ -102,7 +102,7 @@ public static class DotNetNativeHelperHarness
         MethodInfo encodeMap,
         MethodInfo decodeMap)
     {
-        var req = new Dictionary<string, object> { { "op", "handshake" }, { "ver", 4 } };
+        var req = new Dictionary<string, object> { { "op", "handshake" }, { "ver", 5 } };
         byte[] plain = (byte[])encodeMap.Invoke(null, new object[] { req });
         byte[] wire = TestWire.Pack(connector, 1, plain);
         byte[] respWire = (byte[])handleFrame.Invoke(connector, new object[] { wire, (int)DateTimeOffset.UtcNow.ToUnixTimeSeconds() });

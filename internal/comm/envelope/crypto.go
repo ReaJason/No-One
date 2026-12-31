@@ -16,16 +16,24 @@ import (
 )
 
 const (
-	KeySize         = 32
-	AES128KeySize   = 16
-	SiteBaseIDSize  = 12
-	WorkerSubIDSize = 4
-	EndpointIDSize  = SiteBaseIDSize + WorkerSubIDSize
-	NonceSize       = 12
-	TraceIDSize     = 12
-	TagSize         = 16
-	MagicSize       = 2
-	SessionSaltSize = 16
+	KeySize                  = 32
+	AES128KeySize            = 16
+	SiteBaseIDSize           = 12
+	WorkerSubIDSize          = 4
+	EndpointIDSize           = SiteBaseIDSize + WorkerSubIDSize
+	NonceSize                = 12
+	OuterNonceSize           = 12
+	TraceIDSize              = 12
+	TagSize                  = 16
+	MagicSize                = 2
+	SessionSaltSize          = 16
+	DuplexChannelIDSize      = 16
+	DuplexUplinkPlainHdrSize = DuplexChannelIDSize + 8
+	DuplexUplinkHeaderSize   = OuterNonceSize + DuplexUplinkPlainHdrSize + TagSize // 52
+	ImplicitAADSize          = 1 + 1 + 1 + 4 + OuterNonceSize                      // 19
+
+	DomainStateless    uint8 = 0x50
+	DomainDuplexUplink uint8 = 0x51
 )
 
 const (
@@ -92,7 +100,7 @@ func (s CipherSuite) String() string {
 	}
 }
 
-// PreferredSuitesForRuntime returns the ordered list of NNEP/4.0 cipher suites
+// PreferredSuitesForRuntime returns the ordered list of NNEP/5.0 cipher suites
 // for a given runtime name and optional Stub RuntimeFlags.
 func PreferredSuitesForRuntime(runtime string, runtimeFlags uint32) []CipherSuite {
 	switch runtime {
@@ -127,15 +135,19 @@ type DerivedKeys struct {
 	E2CMacKey  [KeySize]byte
 }
 
-// SessionKeys holds per-session directional encryption, MAC, and implicit IV material.
+// SessionKeys holds per-session directional encryption, MAC, header-mask, and implicit IV material.
 type SessionKeys struct {
 	Suite     CipherSuite
 	C2EEncKey [KeySize]byte
 	C2EMacKey [KeySize]byte
 	C2EIV     [NonceSize]byte
+	C2EHdrKey [KeySize]byte
+	C2EHdrIV  [NonceSize]byte
 	E2CEncKey [KeySize]byte
 	E2CMacKey [KeySize]byte
 	E2CIV     [NonceSize]byte
+	E2CHdrKey [KeySize]byte
+	E2CHdrIV  [NonceSize]byte
 }
 
 // DefaultSiteBaseID retains the NNEP2-EP domain prefix so Schema 12->13 migrated sites
@@ -163,12 +175,12 @@ func DeriveKeys(psk []byte, siteBaseID [SiteBaseIDSize]byte) (DerivedKeys, error
 	prkMac.Write(psk)
 	copy(out.PRK[:], prkMac.Sum(nil))
 
-	magicFull := expandLabel(out.PRK, "nnep4/magic\x01")
+	magicFull := expandLabel(out.PRK, "nnep5/magic\x01")
 	copy(out.Magic[:], magicFull[:MagicSize])
-	out.C2EEncKey = expandLabel(out.PRK, "nnep4/c2e/enc\x01")
-	out.C2EMacKey = expandLabel(out.PRK, "nnep4/c2e/mac\x01")
-	out.E2CEncKey = expandLabel(out.PRK, "nnep4/e2c/enc\x01")
-	out.E2CMacKey = expandLabel(out.PRK, "nnep4/e2c/mac\x01")
+	out.C2EEncKey = expandLabel(out.PRK, "nnep5/c2e/enc\x01")
+	out.C2EMacKey = expandLabel(out.PRK, "nnep5/c2e/mac\x01")
+	out.E2CEncKey = expandLabel(out.PRK, "nnep5/e2c/enc\x01")
+	out.E2CMacKey = expandLabel(out.PRK, "nnep5/e2c/mac\x01")
 
 	return out, nil
 }
@@ -184,19 +196,46 @@ func DeriveSessionKeys(prk [KeySize]byte, suite CipherSuite, clientSalt, serverS
 	copy(seed[SessionSaltSize:], serverSalt[:])
 
 	keyLen := SuiteKeyLen(suite)
-	c2eEnc := expandLabelWithSeed(prk, "nnep4/sess/c2e/enc", seed[:])
+	c2eEnc := expandLabelWithSeed(prk, "nnep5/sess/c2e/enc", seed[:])
 	copy(out.C2EEncKey[:keyLen], c2eEnc[:keyLen])
-	out.C2EMacKey = expandLabelWithSeed(prk, "nnep4/sess/c2e/mac", seed[:])
-	c2eIV := expandLabelWithSeed(prk, "nnep4/sess/c2e/iv", seed[:])
+	out.C2EMacKey = expandLabelWithSeed(prk, "nnep5/sess/c2e/mac", seed[:])
+	c2eIV := expandLabelWithSeed(prk, "nnep5/sess/c2e/iv", seed[:])
 	copy(out.C2EIV[:], c2eIV[:NonceSize])
+	c2eHdr := expandLabelWithSeed(prk, "nnep5/sess/c2e/hdr", seed[:])
+	copy(out.C2EHdrKey[:keyLen], c2eHdr[:keyLen])
+	c2eHdrIV := expandLabelWithSeed(prk, "nnep5/sess/c2e/hiv", seed[:])
+	copy(out.C2EHdrIV[:], c2eHdrIV[:NonceSize])
 
-	e2cEnc := expandLabelWithSeed(prk, "nnep4/sess/e2c/enc", seed[:])
+	e2cEnc := expandLabelWithSeed(prk, "nnep5/sess/e2c/enc", seed[:])
 	copy(out.E2CEncKey[:keyLen], e2cEnc[:keyLen])
-	out.E2CMacKey = expandLabelWithSeed(prk, "nnep4/sess/e2c/mac", seed[:])
-	e2cIV := expandLabelWithSeed(prk, "nnep4/sess/e2c/iv", seed[:])
+	out.E2CMacKey = expandLabelWithSeed(prk, "nnep5/sess/e2c/mac", seed[:])
+	e2cIV := expandLabelWithSeed(prk, "nnep5/sess/e2c/iv", seed[:])
 	copy(out.E2CIV[:], e2cIV[:NonceSize])
+	e2cHdr := expandLabelWithSeed(prk, "nnep5/sess/e2c/hdr", seed[:])
+	copy(out.E2CHdrKey[:keyLen], e2cHdr[:keyLen])
+	e2cHdrIV := expandLabelWithSeed(prk, "nnep5/sess/e2c/hiv", seed[:])
+	copy(out.E2CHdrIV[:], e2cHdrIV[:NonceSize])
 
 	return out, nil
+}
+
+// DeriveDuplexInitLenMask derives the 4-byte mask XORed with the uint32_be length
+// of the initial stateless handshake response on raw binary HTTPDuplex downlinks.
+func DeriveDuplexInitLenMask(prk [KeySize]byte, clientSalt [SessionSaltSize]byte) [4]byte {
+	full := expandLabelWithSeed(prk, "nnep5/duplex/initlen", clientSalt[:])
+	var out [4]byte
+	copy(out[:], full[:4])
+	return out
+}
+
+func buildImplicitAAD(domain uint8, dir Direction, suite CipherSuite, length uint32, outerNonce [OuterNonceSize]byte) [ImplicitAADSize]byte {
+	var aad [ImplicitAADSize]byte
+	aad[0] = domain
+	aad[1] = uint8(dir)
+	aad[2] = uint8(suite)
+	binary.BigEndian.PutUint32(aad[3:7], length)
+	copy(aad[7:19], outerNonce[:])
+	return aad
 }
 
 func expandLabel(prk [KeySize]byte, label string) [KeySize]byte {
@@ -260,7 +299,7 @@ func VerifyTag(got []byte, want [TagSize]byte) bool {
 	return len(got) == TagSize && subtle.ConstantTimeCompare(got, want[:]) == 1
 }
 
-// DeriveDeterministicRespNonce computes the Classic ASP ES3 response nonce
+// DeriveDeterministicRespNonce computes the Classic ASP ES3 inner response nonce
 // by binding the high-entropy request nonce to E2CMacKey.
 func DeriveDeterministicRespNonce(e2cMacKey [KeySize]byte, reqNonce [NonceSize]byte, nowUnix uint32, nowMillisStr string, counter uint32) [NonceSize]byte {
 	var out [NonceSize]byte
@@ -272,6 +311,21 @@ func DeriveDeterministicRespNonce(e2cMacKey [KeySize]byte, reqNonce [NonceSize]b
 	binary.BigEndian.PutUint32(ctr[:], counter)
 	h.Write(ctr[:])
 	copy(out[4:12], h.Sum(nil)[:8])
+	return out
+}
+
+// DeriveDeterministicRespOuterNonce computes the Classic ASP ES3 12-byte uniform
+// pseudorandom outer nonce (no plaintext timestamp prefix).
+func DeriveDeterministicRespOuterNonce(e2cMacKey [KeySize]byte, reqNonce [NonceSize]byte, nowMillisStr string, counter uint32) [OuterNonceSize]byte {
+	var out [OuterNonceSize]byte
+	h := hmac.New(sha256.New, e2cMacKey[:])
+	h.Write([]byte("nnep5/resp/outer"))
+	h.Write(reqNonce[:])
+	h.Write([]byte(nowMillisStr))
+	var ctr [4]byte
+	binary.BigEndian.PutUint32(ctr[:], counter)
+	h.Write(ctr[:])
+	copy(out[:], h.Sum(nil)[:OuterNonceSize])
 	return out
 }
 

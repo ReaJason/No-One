@@ -302,6 +302,9 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 		return nil, err
 	}
 
+	if binder, ok := tr.(mux.SessionCodecBinder); ok {
+		binder.BindSessionCodec(res.codec)
+	}
 	return &DialedStream{
 		Transport:      tr,
 		Codec:          res.codec,
@@ -314,7 +317,7 @@ func (c *WebSocketCarrier) Dial(ctx context.Context) (*DialedStream, error) {
 }
 
 // NewWebSocketFrameTransport wraps a coder/websocket connection as a mux.FrameTransport
-// supporting multi-frame coalescing and zero-copy Slab reads/writes in NNEP/4.0.
+// supporting multi-frame coalescing and zero-copy Slab reads/writes in NNEP/5.0.
 func NewWebSocketFrameTransport(conn *websocket.Conn, closeReason string) mux.FrameTransport {
 	return newWebSocketFrameTransport(conn, closeReason, nil)
 }
@@ -346,6 +349,7 @@ type wsFrameTransport struct {
 	conn    *websocket.Conn
 	onClose func()
 
+	codec     atomic.Pointer[envelope.SessionCodec]
 	curReader io.Reader
 	coalesce  atomic.Bool
 
@@ -359,6 +363,10 @@ type wsFrameTransport struct {
 	doneCh     chan struct{}
 	closeOnce  sync.Once
 	wg         sync.WaitGroup
+}
+
+func (t *wsFrameTransport) BindSessionCodec(codec *envelope.SessionCodec) {
+	t.codec.Store(codec)
 }
 
 func (t *wsFrameTransport) SetCoalesceFrames(enabled bool) {
@@ -466,7 +474,12 @@ func (t *wsFrameTransport) ReadFrameSlab(ctx context.Context) (*envelope.Slab, [
 			}
 			return nil, nil, err
 		}
-		hdr, err := envelope.DecodeSessionHeader(hdrBuf[:])
+		codec := t.codec.Load()
+		if codec == nil {
+			t.curReader = nil
+			return nil, nil, &TransportError{Code: ErrCodeProtocolError, Message: "websocket session codec not bound"}
+		}
+		hdr, err := codec.PeekRecvHeader(hdrBuf[:])
 		if err != nil {
 			t.curReader = nil
 			return nil, nil, err
@@ -496,7 +509,7 @@ func (t *wsFrameTransport) startWriter() {
 	})
 }
 
-func (t *wsFrameTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, needAck bool) (<-chan error, error) {
+func (t *wsFrameTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.Slab, wire []byte, _ byte, needAck bool) (<-chan error, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -536,7 +549,7 @@ func (t *wsFrameTransport) EnqueueSlabFrame(ctx context.Context, slab *envelope.
 }
 
 func (t *wsFrameTransport) EnqueueFrame(ctx context.Context, wire []byte) (<-chan error, error) {
-	return t.EnqueueSlabFrame(ctx, nil, wire, true)
+	return t.EnqueueSlabFrame(ctx, nil, wire, 0, true)
 }
 
 func (t *wsFrameTransport) WriteFrame(ctx context.Context, wire []byte) error {

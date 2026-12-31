@@ -153,7 +153,7 @@ class NoOneExtendedAdapterRuntimeTest {
                 PSK, SITE_BASE_ID, renamed, connectorClassName, new byte[]{1, 2, 3, 4, 5, 6, 7, 8},
                 0, 1, compressed, compressed.length, true));
         assertEquals(200, bootstrap.status);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0},
                 NoOneBootstrapFixture.decryptResponse(bootstrap.body, PSK, SITE_BASE_ID));
         Object connector = NoOneBootstrapFixture.connector(shell);
         assertNotNull(connector);
@@ -263,7 +263,7 @@ class NoOneExtendedAdapterRuntimeTest {
                     0, 1, compressedConnector, compressedConnector.length, true));
             Frame stageAck = readServerFrame(bootstrapSocket.getInputStream());
             assertEquals(0x2, stageAck.opcode);
-            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0},
                     NoOneBootstrapFixture.decryptResponse(stageAck.payload, PSK, SITE_BASE_ID));
             assertNotNull(NoOneBootstrapFixture.connector(shell));
 

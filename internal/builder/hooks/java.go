@@ -442,7 +442,7 @@ return r;
 		responseEncodeExpr = `nnHexEncode(nnBinaryOut)`
 	}
 	if needRespPull {
-		responseStashStmt = fmt.Sprintf("if (nnEnc != null && nnEnc.length > %d && (nnBinaryOut[3] & 0x20) == 0) { nnBinaryOut = nnStashResp(nnBinaryOut); nnEnc = %s; }", traffic.MaxNonBodyCarrierBytes, responseEncodeExpr)
+		responseStashStmt = fmt.Sprintf("if (nnEnc != null && nnEnc.length > %d) { byte[] nnStashed = nnStashResp(nnBinaryOut); if (nnStashed != null) { nnBinaryOut = nnStashed; nnEnc = %s; } }", traffic.MaxNonBodyCarrierBytes, responseEncodeExpr)
 	}
 	responseHeadersLoop := ""
 	if len(tp.Response.Headers) > 0 {
@@ -625,12 +625,10 @@ if(!nnIsStream&&nnGateOk){
 byte[]nnCarrier=null;
 %s
 byte[]nnWire=%s;
-if(nnWire!=null&&nnWire.length<=NN_MAX_WIRE_FRAME){try{
-boolean nnDuplexUp=nnWire.length>=24&&(nnWire[2]&255)==0x3F&&(nnWire[3]&255)==0x40;
-boolean nnDuplexFrame=nnWire.length>=64&&(nnWire[3]&0x40)!=0;
+if(nnWire!=null&&nnWire.length>=52&&nnWire.length<=NN_MAX_WIRE_FRAME){try{
 byte[][]nnAck=new byte[1][];
-if(nnDuplexUp||nnDuplexFrame){if(nnBridgeInst!=null&&nnBridge(nnBridgeInst,new Object[]{"handle_duplex",nnWire,request,response,NN_DUPLEX_FMT,nnAck})){if(nnAck[0]==null)return;nnBinaryOut=nnAck[0];}}
-else if(nnWire.length>=64)nnBinaryOut=nnBootstrapProcess(nnWire,request);
+if(nnBridgeInst!=null&&nnBridge(nnBridgeInst,new Object[]{"handle_duplex",nnWire,request,response,NN_DUPLEX_FMT,nnAck})){if(nnAck[0]==null)return;nnBinaryOut=nnAck[0];}
+else if(nnWire.length>=76)nnBinaryOut=nnBootstrapProcess(nnWire,request);
 }catch(Throwable ignored){nnBinaryOut=null;}}
 }
 if(nnBinaryOut!=null){

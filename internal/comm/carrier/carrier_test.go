@@ -355,7 +355,7 @@ func TestHTTPDuplexUplinkRetriesNonEmptyFallbackAcrossLoadBalancer(t *testing.T)
 	var fallbackUplinks atomic.Int32
 	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if len(body) >= 24 && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
+		if _, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, body); upErr == nil {
 			fallbackUplinks.Add(1)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusOK)
@@ -419,7 +419,7 @@ func TestHTTPDuplexUplinkLeastConnFindsDeployedPeer(t *testing.T) {
 	var fallbackUplinks atomic.Int32
 	fallback := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if len(body) >= 24 && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
+		if _, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, body); upErr == nil {
 			fallbackUplinks.Add(1)
 		}
 		time.Sleep(5 * time.Millisecond)
@@ -1270,7 +1270,7 @@ func TestUnaryWebSocketCarrierPureWSBootstrapAndWarmMuxSkip(t *testing.T) {
 				resp, _ := envelope.PackFrame(keys, envelope.Header{
 					Mode: envelope.ModeUnaryRPC, Flags: bootstrap.FlagStageAck, CipherSuite: hdr.CipherSuite,
 					EndpointID: ep, Nonce: respNonce, TraceID: hdr.TraceID,
-				}, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0})
+				}, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0})
 				_ = conn.Write(r.Context(), websocket.MessageBinary, resp)
 				continue
 			}
@@ -1580,6 +1580,7 @@ func TestWebSocketReadFrameSlabCancellationAndContextSwitch(t *testing.T) {
 		close(releaseServer)
 		cleanup()
 	}()
+	tr.BindSessionCodec(clientCodec)
 
 	f1, err := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("frame-1"))
 	if err != nil {
@@ -1677,6 +1678,7 @@ func TestWebSocketReadFrameSlabDeadlineBehavior(t *testing.T) {
 		close(releaseServer)
 		cleanup()
 	}()
+	tr.BindSessionCodec(clientCodec)
 
 	f1, _ := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("deadline-1"))
 	f2, _ := serverCodec.SealFrame(envelope.ModeStreamData, 0, 1, []byte("deadline-2"))
@@ -1838,6 +1840,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			if !ok {
 				return
 			}
+			srvTr.BindSessionCodec(serverCodec)
 			defer func() { _ = srvTr.Close() }()
 			for range 2 {
 				slab, wire, err := srvTr.ReadFrameSlab(r.Context())
@@ -1862,7 +1865,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab1.Release()
 			t.Fatal(err)
 		}
-		errCh1, err := tr.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		errCh1, err := tr.EnqueueSlabFrame(context.Background(), slab1, wire1, envelope.ModeStreamData<<4, false)
 		slab1.Release()
 		if err != nil {
 			t.Fatalf("EnqueueSlabFrame(needAck=false): %v", err)
@@ -1879,7 +1882,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab2.Release()
 			t.Fatal(err)
 		}
-		errCh2, err := tr.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		errCh2, err := tr.EnqueueSlabFrame(context.Background(), slab2, wire2, envelope.ModeStreamData<<4, true)
 		slab2.Release()
 		if err != nil {
 			t.Fatalf("EnqueueSlabFrame(needAck=true): %v", err)
@@ -1935,7 +1938,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab1.Release()
 			t.Fatal(err)
 		}
-		errCh1, err := qst.EnqueueSlabFrame(context.Background(), slab1, wire1, false)
+		errCh1, err := qst.EnqueueSlabFrame(context.Background(), slab1, wire1, envelope.ModeStreamData<<4, false)
 		slab1.Release()
 		if err != nil {
 			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=false): %v", err)
@@ -1951,7 +1954,7 @@ func TestEnqueueSlabFrameNeedAckWebSocketAndHTTPDuplex(t *testing.T) {
 			slab2.Release()
 			t.Fatal(err)
 		}
-		errCh2, err := qst.EnqueueSlabFrame(context.Background(), slab2, wire2, true)
+		errCh2, err := qst.EnqueueSlabFrame(context.Background(), slab2, wire2, envelope.ModeStreamData<<4, true)
 		slab2.Release()
 		if err != nil {
 			t.Fatalf("httpDuplex EnqueueSlabFrame(needAck=true): %v", err)

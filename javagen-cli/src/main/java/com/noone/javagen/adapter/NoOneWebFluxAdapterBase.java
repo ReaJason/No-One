@@ -34,9 +34,9 @@ import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 public abstract class NoOneWebFluxAdapterBase extends ClassLoader {
-    protected static final int NN_MIN_FRAME_SIZE = 64;
-    protected static final int NN_MAX_FRAME_SIZE = 1048640;
-    private static final int NN_MIN_DUPLEX_SIZE = 24;
+    protected static final int NN_MIN_FRAME_SIZE = 76;
+    protected static final int NN_MAX_FRAME_SIZE = 1048652;
+    private static final int NN_MIN_DUPLEX_SIZE = 52;
     protected volatile Object connector;
     protected static volatile Object sharedConnector;
     private static volatile byte[] sharedConnectorDigest;
@@ -231,32 +231,53 @@ private static final int HEADER_BYTES = 56;
     private static Object[] respTransfers;
     private static final byte[][] REPLAY_NONCES = new byte[256][];
     private static final byte[] BOOT_ID = new byte[8];
+    private static final SecureRandom NN_RANDOM = new SecureRandom();
     private static volatile byte[][] cachedKeys;
     private static int replayCursor;
-    private static int responseCounter;
 
     static {
-        new SecureRandom().nextBytes(BOOT_ID);
+        NN_RANDOM.nextBytes(BOOT_ID);
     }
 
+
+    static byte[] handle(byte[] wire, Object hostHook,
+                         String pskHex, String siteBaseIdHex, int runtimeFlags) {
+        Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
+        if (context == null) return null;
+        byte[] header = (byte[]) context[0];
+        byte[] plain = (byte[]) context[8];
+        int mode = header[2] & 15;
+        int flags = header[3] & 255;
+        if ((flags & FLAG_BOOTSTRAP) == 0) {
+            if (connectorActive(hostHook) || (flags & FLAG_DUPLEX) != 0) return null;
+            return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
+        }
+        if ((flags & FLAG_RESPONSE) != 0 || mode != 0
+                || plain.length < 6 || !validMagic(plain)) {
+            return null;
+        }
+        return executeBootstrapStage(context, plain[5] & 255, plain);
+    }
 
     private static byte[] handleChunked(byte[] wire, Object hostHook, String pskHex,
                                         String siteBaseIdHex, int runtimeFlags) {
         Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
         if (context == null) return null;
+        byte[] header = (byte[]) context[0];
         byte[] plain = (byte[]) context[8];
-        int flags = wire[3] & 255;
+        int mode = header[2] & 15;
+        int flags = header[3] & 255;
         if ((flags & FLAG_BOOTSTRAP) == 0) {
+            if (connectorActive(hostHook) || (flags & FLAG_DUPLEX) != 0) return null;
             return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
         }
-        if ((flags & (FLAG_RESPONSE | FLAG_BOOTSTRAP)) != FLAG_BOOTSTRAP
-                || (wire[2] & 15) != 0
+        if ((flags & FLAG_RESPONSE) != 0 || mode != 0
                 || plain.length < 6 || !validMagic(plain)) {
             return null;
         }
         int operation = plain[5] & 255;
         if (operation == OP_PULL_RESPONSE) {
-            if (sharedConnector == null) {
+            if (!connectorActive(hostHook)) {
                 return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
             }
             return pullWebFluxResponse(context, plain);
@@ -265,11 +286,15 @@ private static final int HEADER_BYTES = 56;
             return bootstrapError(context, "chunk_invalid");
         }
         if (operation == OP_CHUNKED_FRAME) {
-            if (sharedConnector == null) {
+            if (!connectorActive(hostHook)) {
                 return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
             }
             return handleWebFluxChunkedFrame(context, plain);
         }
+        return executeBootstrapStage(context, operation, plain);
+    }
+
+    private static byte[] executeBootstrapStage(Object[] context, int operation, byte[] plain) {
         if (plain.length < HEADER_BYTES + 4 || (operation != OP_STAGE_CHUNK && operation != OP_STAGE_INLINE_EXEC)) {
             return bootstrapError(context, "chunk_invalid");
         }
@@ -297,81 +322,44 @@ private static final int HEADER_BYTES = 56;
         return result == null ? loadConnector(context, compression, (byte[]) context[9]) : result;
     }
 
-    static byte[] handle(byte[] wire, Object hostHook,
-                         String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        Object[] context = authenticate(wire, hostHook, pskHex, siteBaseIdHex, runtimeFlags);
-        if (context == null) return null;
-        byte[] plain = (byte[]) context[8];
-        int flags = wire[3] & 255;
-        if ((flags & FLAG_BOOTSTRAP) == 0) {
-            return response(context, FLAG_BOOTSTRAP | FLAG_ERROR, challenge(runtimeFlags));
-        }
-        if ((flags & (FLAG_RESPONSE | FLAG_BOOTSTRAP)) != FLAG_BOOTSTRAP
-                || (wire[2] & 15) != 0
-                || plain.length < HEADER_BYTES + 4 || !validMagic(plain)) {
-            return null;
-        }
-        int operation = plain[5] & 255;
-        if (operation != OP_STAGE_CHUNK && operation != OP_STAGE_INLINE_EXEC) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        int compression = plain[6] & 255;
-        int metadataLength = plain[7] & 255;
-        int chunkIndex = (java.nio.ByteBuffer.wrap(plain).getShort(16) & 65535);
-        int totalChunks = (java.nio.ByteBuffer.wrap(plain).getShort(18) & 65535);
-        int totalPayloadLength = java.nio.ByteBuffer.wrap(plain).getInt(20);
-        int payloadOffset = HEADER_BYTES + metadataLength;
-        String metadata = compression > 1 || totalChunks < 1 || totalChunks > MAX_CHUNKS
-                || totalPayloadLength < 0 || totalPayloadLength > MAX_PAYLOAD_BYTES || payloadOffset > plain.length
-                ? "" : new String(plain, HEADER_BYTES, metadataLength, java.nio.charset.Charset.forName("UTF-8"));
-        if (!validClassName(metadata)) {
-            return bootstrapError(context, "chunk_invalid");
-        }
-        byte[] digest = new byte[32];
-        System.arraycopy(plain, 24, digest, 0, digest.length);
-        byte[] payload = Arrays.copyOfRange(plain, payloadOffset, plain.length);
-        context[6] = metadata;
-        context[7] = digest;
-        if (operation == OP_STAGE_INLINE_EXEC) return inlineExecute(context, compression,
-                chunkIndex, totalChunks, totalPayloadLength, payload);
-        byte[] result = stageChunk(context, chunkIndex, totalChunks, totalPayloadLength, compression,
-                Arrays.copyOfRange(plain, 8, 16), payload);
-        return result == null ? loadConnector(context, compression, (byte[]) context[9]) : result;
-    }
-
     private static Object[] authenticate(byte[] wire, Object hostHook, String pskHex, String siteBaseIdHex, int runtimeFlags) {
-        if (wire == null || wire.length < 64 || ((wire[2] >>> 4) & 15) != 4
-                || (wire[2] & 15) > 8 || (wire[3] & FLAG_RESPONSE) != 0) return null;
-        int suite = wire[4] & 255;
-        if (suite != 1 && suite != 2) return null;
         byte[] psk = bootstrapDecodeHex(pskHex, 32);
         if (psk == null) return null;
         byte[] siteBaseId = siteBaseIdHex == null || siteBaseIdHex.length() == 0
                 ? defaultSiteBaseId(psk) : bootstrapDecodeHex(siteBaseIdHex, 12);
         if (siteBaseId == null) return null;
         byte[][] keys = keys(psk, siteBaseId);
-        if (wire[0] != keys[0][0] || wire[1] != keys[0][1]) return null;
-        for (int index = 0; index < 12; index++) {
-            if (wire[index + 8] != siteBaseId[index]) return null;
+        Object[] frame = unpackStateless(wire, false, keys, siteBaseId, true);
+        if (frame == null) return null;
+        return new Object[]{(byte[]) frame[7], (byte[]) frame[3], psk, siteBaseId, hostHook,
+                Integer.valueOf(runtimeFlags), null, null, (byte[]) frame[4], null};
+    }
+
+    private static int peekFrameFlags(byte[] wire) {
+        try {
+            byte[] psk = bootstrapDecodeHex(cfgPskHex(), 32);
+            if (psk == null) return -1;
+            String siteHex = cfgSiteBaseIdHex();
+            byte[] siteBaseId = siteHex == null || siteHex.length() == 0
+                    ? defaultSiteBaseId(psk) : bootstrapDecodeHex(siteHex, 12);
+            if (siteBaseId == null) return -1;
+            Object[] frame = unpackStateless(wire, false, keys(psk, siteBaseId), siteBaseId, false);
+            return frame == null ? -1 : ((Integer) frame[1]).intValue();
+        } catch (Throwable ignored) {
+            return -1;
         }
-        int payloadLength = ((wire[5] & 255) << 16) | ((wire[6] & 255) << 8) | (wire[7] & 255);
-        if (payloadLength < 0 || payloadLength > 1048576
-                || payloadLength != wire.length - 64) return null;
-        long currentSeconds = System.currentTimeMillis() / 1000L;
-        long requestSeconds = java.nio.ByteBuffer.wrap(wire).getInt(24) & 0xffffffffL;
-        if (Math.abs(currentSeconds - requestSeconds) > 120L) return null;
-        byte[] nonce = Arrays.copyOfRange(wire, 24, 36);
-        byte[] plain = openFrame(suite, keys, wire, nonce, payloadLength);
-        if (plain == null) return null;
-        synchronized (REPLAY_NONCES) {
-            for (byte[] previous : REPLAY_NONCES) {
-                if (Arrays.equals(nonce, previous)) return null;
-            }
-            REPLAY_NONCES[replayCursor] = nonce;
-            replayCursor = (replayCursor + 1) & 255;
+    }
+
+    private static boolean connectorActive(Object hostHook) {
+        return activeConnector(hostHook) != null;
+    }
+
+    private static Object activeConnector(Object hostHook) {
+        if (sharedConnector != null) return sharedConnector;
+        if (hostHook instanceof NoOneWebFluxAdapterBase) {
+            return ((NoOneWebFluxAdapterBase) hostHook).connector;
         }
-        return new Object[]{wire, nonce, psk, siteBaseId, hostHook, Integer.valueOf(runtimeFlags),
-                null, null, plain, null};
+        return null;
     }
 
     private static byte[][] keys(byte[] psk, byte[] siteBaseId) {
@@ -379,9 +367,9 @@ private static final int HEADER_BYTES = 56;
         if (current != null && Arrays.equals(psk, current[6]) && Arrays.equals(siteBaseId, current[7])) return current;
         byte[] prk = hmac(siteBaseId, psk, 0, psk.length);
         byte[][] result = new byte[][]{
-                hmac(prk, ascii("nnep4/magic\1"), 0, 12), hmac(prk, ascii("nnep4/c2e/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep4/c2e/mac\1"), 0, 14), hmac(prk, ascii("nnep4/e2c/enc\1"), 0, 14),
-                hmac(prk, ascii("nnep4/e2c/mac\1"), 0, 14), prk, psk.clone(), siteBaseId.clone()};
+                hmac(prk, ascii("nnep5/magic\u0001"), 0, 12), hmac(prk, ascii("nnep5/c2e/enc\u0001"), 0, 14),
+                hmac(prk, ascii("nnep5/c2e/mac\u0001"), 0, 14), hmac(prk, ascii("nnep5/e2c/enc\u0001"), 0, 14),
+                hmac(prk, ascii("nnep5/e2c/mac\u0001"), 0, 14), prk, psk.clone(), siteBaseId.clone()};
         cachedKeys = result;
         return result;
     }
@@ -392,7 +380,7 @@ private static final int HEADER_BYTES = 56;
         challenge[1] = 'N';
         challenge[2] = 'B';
         challenge[3] = 'S';
-        challenge[4] = 4;
+        challenge[4] = 5;
         challenge[5] = 1;
         challenge[6] = 5;
         java.nio.ByteBuffer.wrap(challenge).putInt(8, runtimeFlags);
@@ -409,7 +397,7 @@ private static final int HEADER_BYTES = 56;
         }
         synchronized (TRANSFERS) {
             if (sharedConnector != null && Arrays.equals(sharedConnectorDigest, (byte[]) context[7])) {
-                return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
+                return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0});
             }
             long now = System.currentTimeMillis();
             evictTransfers(now);
@@ -443,7 +431,7 @@ private static final int HEADER_BYTES = 56;
             chunks[chunkIndex] = chunk;
             int nextIndex = nextChunk(chunks);
             if (nextIndex >= 0) {
-                byte[] acknowledgement = new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 0};
+                byte[] acknowledgement = new byte[]{'N', 'N', 'B', 'S', 5, 0, 0, 0};
                 java.nio.ByteBuffer.wrap(acknowledgement).putShort(6, (short) nextIndex);
                 return response(context, FLAG_BOOTSTRAP, acknowledgement);
             }
@@ -462,7 +450,9 @@ private static final int HEADER_BYTES = 56;
         }
         int connectorLength = java.nio.ByteBuffer.wrap(payload).getInt(0);
         if (connectorLength != totalPayloadLength || connectorLength < 0
-                || connectorLength > payload.length - 4) return bootstrapError(context, "chunk_invalid");
+                || connectorLength > payload.length - 4 - NN_MIN_FRAME_SIZE) {
+            return bootstrapError(context, "chunk_invalid");
+        }
         try {
             byte[] rawBytes = decompress(Arrays.copyOfRange(payload, 4, connectorLength + 4), compression);
             if (!MessageDigest.isEqual((byte[]) context[7], MessageDigest.getInstance("SHA-256").digest(rawBytes))) {
@@ -498,7 +488,7 @@ private static final int HEADER_BYTES = 56;
         } catch (Throwable error) {
             return bootstrapError(context, "load_failed");
         }
-        return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0});
+        return response(context, FLAG_BOOTSTRAP, new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0});
     }
 
     private static Object createConnector(Object[] context, byte[] rawBytes, Object hostHook) throws Exception {
@@ -569,44 +559,39 @@ private static final int HEADER_BYTES = 56;
 
     private static byte[] bootstrapError(Object[] context, String errorCode) {
         return response(context, FLAG_BOOTSTRAP | FLAG_ERROR,
-                concat(new byte[]{'N', 'N', 'B', 'S', 4, (byte) 255}, ascii(errorCode)));
+                concat(new byte[]{'N', 'N', 'B', 'S', 5, (byte) 255}, ascii(errorCode)));
     }
 
     private static byte[] response(Object[] context, int flags, byte[] plain) {
         byte[] request = (byte[]) context[0];
-        byte[] requestNonce = (byte[]) context[1];
+        int mode = request[2] & 15;
         int suite = request[4] & 255;
         byte[][] keys = keys((byte[]) context[2], (byte[]) context[3]);
-        byte[] result = new byte[FRAME_HEADER_BYTES + plain.length + 16];
-        System.arraycopy(keys[0], 0, result, 0, 2);
-        result[2] = (byte) (0x40 | (request[2] & 15));
-        result[3] = (byte) (FLAG_RESPONSE | flags);
-        result[4] = (byte) suite;
-        result[5] = (byte) (plain.length >>> 16);
-        result[6] = (byte) (plain.length >>> 8);
-        result[7] = (byte) plain.length;
-        System.arraycopy(context[3], 0, result, 8, 12);
-        System.arraycopy(request, 20, result, 20, 4);
-        System.arraycopy(request, 36, result, 36, 12);
-        long currentTime = System.currentTimeMillis();
-        java.nio.ByteBuffer.wrap(result).putInt(24, (int) (currentTime / 1000L));
-        int counter;
-        synchronized (REPLAY_NONCES) {
-            counter = ++responseCounter;
-        }
-        byte[] currentTimeBytes = ascii(Long.toString(currentTime));
-        byte[] nonceMaterial = Arrays.copyOf(requestNonce, requestNonce.length + currentTimeBytes.length + 4);
-        System.arraycopy(currentTimeBytes, 0, nonceMaterial, requestNonce.length, currentTimeBytes.length);
-        java.nio.ByteBuffer.wrap(nonceMaterial).putInt(nonceMaterial.length - 4, counter);
-        byte[] nonce = hmac(keys[4], nonceMaterial, 0, nonceMaterial.length);
-        System.arraycopy(nonce, 0, result, 28, 8);
-        sealFrame(suite, keys, result, Arrays.copyOfRange(result, 24, 36), plain);
-        return result;
+        byte[] inner = new byte[FRAME_HEADER_BYTES + plain.length];
+        inner[0] = keys[0][0];
+        inner[1] = keys[0][1];
+        inner[2] = (byte) (0x50 | (mode & 15));
+        inner[3] = (byte) (FLAG_RESPONSE | flags);
+        inner[4] = (byte) suite;
+        inner[5] = (byte) (plain.length >>> 16);
+        inner[6] = (byte) (plain.length >>> 8);
+        inner[7] = (byte) plain.length;
+        System.arraycopy(context[3], 0, inner, 8, 12);
+        System.arraycopy(request, 20, inner, 20, 4);
+        byte[] nonce = new byte[12];
+        NN_RANDOM.nextBytes(nonce);
+        writeBigEndianInt(nonce, 0, (int) (System.currentTimeMillis() / 1000L));
+        System.arraycopy(nonce, 0, inner, 24, 12);
+        System.arraycopy(request, 36, inner, 36, 12);
+        System.arraycopy(plain, 0, inner, FRAME_HEADER_BYTES, plain.length);
+        byte[] outerNonce = new byte[12];
+        NN_RANDOM.nextBytes(outerNonce);
+        return sealStateless(suite, keys, inner, outerNonce);
     }
 
     private static boolean validMagic(byte[] plain) {
         return plain[0] == 'N' && plain[1] == 'N' && plain[2] == 'B'
-                && plain[3] == 'S' && plain[4] == 4;
+                && plain[3] == 'S' && plain[4] == 5;
     }
 
     private static boolean validClassName(String value) {
@@ -645,50 +630,145 @@ private static final int HEADER_BYTES = 56;
         }
     }
 
-    private static byte[] openFrame(int suite, byte[][] keys, byte[] wire, byte[] nonce, int payloadLen) {
+    private static byte[] hmacParts(byte[] key, byte[] first, byte[] second) {
         try {
-            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[1], 16), "AES");
-            if (suite == 1) {
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.DECRYPT_MODE, aesKey, new GCMParameterSpec(128, nonce));
-                cipher.updateAAD(wire, 0, FRAME_HEADER_BYTES);
-                return cipher.doFinal(wire, FRAME_HEADER_BYTES, payloadLen + 16);
-            }
-            if (!MessageDigest.isEqual(Arrays.copyOf(hmac(keys[2], wire, 0, wire.length - 16), 16),
-                    Arrays.copyOfRange(wire, wire.length - 16, wire.length))) return null;
-            byte[] iv = new byte[16];
-            System.arraycopy(nonce, 0, iv, 0, 12);
-            iv[15] = 1;
-            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
-            cipher.init(Cipher.DECRYPT_MODE, aesKey, new IvParameterSpec(iv));
-            return cipher.doFinal(wire, FRAME_HEADER_BYTES, payloadLen);
-        } catch (Throwable error) {
-            return null;
-        }
-    }
-
-    private static void sealFrame(int suite, byte[][] keys, byte[] out, byte[] nonce, byte[] plain) {
-        try {
-            SecretKeySpec aesKey = new SecretKeySpec(Arrays.copyOf(keys[3], 16), "AES");
-            if (suite == 1) {
-                Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-                cipher.init(Cipher.ENCRYPT_MODE, aesKey, new GCMParameterSpec(128, nonce));
-                cipher.updateAAD(out, 0, FRAME_HEADER_BYTES);
-                byte[] ctAndTag = cipher.doFinal(plain, 0, plain.length);
-                System.arraycopy(ctAndTag, 0, out, FRAME_HEADER_BYTES, ctAndTag.length);
-                return;
-            }
-            byte[] iv = new byte[16];
-            System.arraycopy(nonce, 0, iv, 0, 12);
-            iv[15] = 1;
-            Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE, aesKey, new IvParameterSpec(iv));
-            byte[] enc = cipher.doFinal(plain, 0, plain.length);
-            System.arraycopy(enc, 0, out, FRAME_HEADER_BYTES, enc.length);
-            System.arraycopy(hmac(keys[4], out, 0, out.length - 16), 0, out, out.length - 16, 16);
+            Mac mac = Mac.getInstance("HmacSHA256");
+            mac.init(new SecretKeySpec(key, "HmacSHA256"));
+            if (first != null) mac.update(first);
+            if (second != null) mac.update(second);
+            return mac.doFinal();
         } catch (Exception error) {
             throw new IllegalStateException(error);
         }
+    }
+
+    private static void writeBigEndianInt(byte[] out, int offset, int value) {
+        out[offset] = (byte) (value >>> 24);
+        out[offset + 1] = (byte) (value >>> 16);
+        out[offset + 2] = (byte) (value >>> 8);
+        out[offset + 3] = (byte) value;
+    }
+
+    private static long readUnsignedInt(byte[] value, int offset) {
+        return ((value[offset] & 255L) << 24) | ((value[offset + 1] & 255L) << 16)
+                | ((value[offset + 2] & 255L) << 8) | (value[offset + 3] & 255L);
+    }
+
+    private static byte[] statelessAad(int direction, int suite, int innerLength, byte[] outerNonce) {
+        byte[] aad = new byte[19];
+        aad[0] = 0x50;
+        aad[1] = (byte) direction;
+        aad[2] = (byte) suite;
+        writeBigEndianInt(aad, 3, innerLength);
+        System.arraycopy(outerNonce, 0, aad, 7, 12);
+        return aad;
+    }
+
+    private static byte[] aesGcm(byte[] key, byte[] nonce, byte[] aad, byte[] source,
+                                 int offset, int length, boolean encrypt) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(encrypt ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE,
+                new SecretKeySpec(Arrays.copyOf(key, 16), "AES"), new GCMParameterSpec(128, nonce));
+        cipher.updateAAD(aad);
+        return cipher.doFinal(source, offset, length);
+    }
+
+    private static byte[] aesCtr(byte[] key, byte[] nonce, byte[] source,
+                                 int offset, int length, boolean encrypt) throws Exception {
+        byte[] iv = new byte[16];
+        System.arraycopy(nonce, 0, iv, 0, 12);
+        iv[15] = 1;
+        Cipher cipher = Cipher.getInstance("AES/CTR/NoPadding");
+        cipher.init(encrypt ? Cipher.ENCRYPT_MODE : Cipher.DECRYPT_MODE,
+                new SecretKeySpec(Arrays.copyOf(key, 16), "AES"), new IvParameterSpec(iv));
+        return cipher.doFinal(source, offset, length);
+    }
+
+    private static byte[] sealStateless(int suite, byte[][] keys, byte[] inner, byte[] outerNonce) {
+        try {
+            byte[] aad = statelessAad(1, suite, inner.length, outerNonce);
+            byte[] result = new byte[12 + inner.length + 16];
+            System.arraycopy(outerNonce, 0, result, 0, 12);
+            if (suite == 1) {
+                byte[] ctAndTag = aesGcm(keys[3], outerNonce, aad, inner, 0, inner.length, true);
+                System.arraycopy(ctAndTag, 0, result, 12, ctAndTag.length);
+            } else {
+                byte[] ct = aesCtr(keys[3], outerNonce, inner, 0, inner.length, true);
+                System.arraycopy(ct, 0, result, 12, ct.length);
+                byte[] tag = hmacParts(keys[4], aad, ct);
+                System.arraycopy(tag, 0, result, 12 + ct.length, 16);
+            }
+            return result;
+        } catch (Exception error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static Object[] unpackStateless(byte[] wire, boolean expectResp, byte[][] keys,
+                                            byte[] siteBaseId, boolean checkReplay) {
+        if (wire == null || wire.length < NN_MIN_FRAME_SIZE || wire.length > NN_MAX_FRAME_SIZE) return null;
+        byte[] outerNonce = Arrays.copyOfRange(wire, 0, 12);
+        byte[] ct = Arrays.copyOfRange(wire, 12, wire.length - 16);
+        byte[] tag = Arrays.copyOfRange(wire, wire.length - 16, wire.length);
+        byte[] encKey = expectResp ? keys[3] : keys[1];
+        byte[] macKey = expectResp ? keys[4] : keys[2];
+        int direction = expectResp ? 1 : 0;
+        byte[] inner = null;
+        int matchedSuite = 0;
+        for (int suite = 1; suite <= 2; suite++) {
+            byte[] aad = statelessAad(direction, suite, ct.length, outerNonce);
+            if (suite == 1) {
+                try {
+                    inner = aesGcm(encKey, outerNonce, aad, wire, 12, ct.length + 16, false);
+                    matchedSuite = 1;
+                    break;
+                } catch (Throwable ignored) {
+                }
+            } else {
+                byte[] expectedTag = Arrays.copyOf(hmacParts(macKey, aad, ct), 16);
+                if (!MessageDigest.isEqual(expectedTag, tag)) continue;
+                try {
+                    inner = aesCtr(encKey, outerNonce, wire, 12, ct.length, false);
+                    matchedSuite = 2;
+                    break;
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (inner == null || inner.length < FRAME_HEADER_BYTES) return null;
+        if (inner[0] != keys[0][0] || inner[1] != keys[0][1]) return null;
+        int version = (inner[2] & 255) >>> 4;
+        int mode = inner[2] & 15;
+        int flags = inner[3] & 255;
+        int suite = inner[4] & 255;
+        if (version != 5 || mode > 8 || suite != matchedSuite) return null;
+        if (((flags & 1) != 0) != expectResp) return null;
+        int payloadLength = ((inner[5] & 255) << 16) | ((inner[6] & 255) << 8) | (inner[7] & 255);
+        if (payloadLength < 0 || payloadLength > 1048576 || payloadLength != inner.length - FRAME_HEADER_BYTES) {
+            return null;
+        }
+        for (int index = 0; index < 12; index++) {
+            if (inner[index + 8] != siteBaseId[index]) return null;
+        }
+        byte[] nonce = Arrays.copyOfRange(inner, 24, 36);
+        if (!expectResp) {
+            long currentSeconds = System.currentTimeMillis() / 1000L;
+            long requestSeconds = readUnsignedInt(inner, 24);
+            if (Math.abs(currentSeconds - requestSeconds) > 120L) return null;
+            if (checkReplay) {
+                synchronized (REPLAY_NONCES) {
+                    for (byte[] previous : REPLAY_NONCES) {
+                        if (previous != null && Arrays.equals(nonce, previous)) return null;
+                    }
+                    REPLAY_NONCES[replayCursor] = nonce;
+                    replayCursor = (replayCursor + 1) & 255;
+                }
+            }
+        }
+        return new Object[]{Integer.valueOf(mode), Integer.valueOf(flags), Arrays.copyOfRange(inner, 36, 48),
+                nonce, Arrays.copyOfRange(inner, FRAME_HEADER_BYTES, inner.length),
+                Arrays.copyOfRange(inner, 20, 24), Integer.valueOf(suite),
+                Arrays.copyOf(inner, FRAME_HEADER_BYTES)};
     }
 
     private static byte[] ascii(String value) {
@@ -1219,15 +1299,27 @@ private static final int HEADER_BYTES = 56;
             if (body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE) {
                 return writeWebFluxBytes(exchange, 400, "application/octet-stream", null);
             }
-            if ((body[3] & FLAG_DUPLEX) != 0) {
-                Object[] out = new Object[1];
+            int flags = peekFrameFlags(body);
+            if (flags >= 0 && (flags & FLAG_BOOTSTRAP) != 0) {
+                if (body.length < NN_MIN_FRAME_SIZE) {
+                    return writeWebFluxBytes(exchange, 400, "application/octet-stream", null);
+                }
+                byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+                return response == null
+                        ? writeWebFluxBytes(exchange, 403, "application/octet-stream", null)
+                        : writeWebFluxConfigured(exchange, response);
+            }
+            if (flags < 0 || (flags & FLAG_DUPLEX) != 0) {
                 Object bridge = streamBridge;
                 Object current = null;
                 try { if (bridge != null) current = getConnector(); } catch (Exception ignored) { }
-                if (current != null && bridge.equals(new Object[]{"handle_duplex", body, exchange, null, duplexFormat(), out})) {
-                    if (out[0] instanceof Mono) return (Mono<Void>) out[0];
-                    if (out[0] instanceof byte[]) return writeWebFluxConfigured(exchange, (byte[]) out[0]);
-                    return writeWebFluxBytes(exchange, 200, "application/octet-stream", null);
+                if (current != null) {
+                    Object[] out = new Object[1];
+                    if (bridge.equals(new Object[]{"handle_duplex", body, exchange, null, duplexFormat(), out})) {
+                        if (out[0] instanceof Mono) return (Mono<Void>) out[0];
+                        if (out[0] instanceof byte[]) return writeWebFluxConfigured(exchange, (byte[]) out[0]);
+                        return writeWebFluxBytes(exchange, 200, "application/octet-stream", null);
+                    }
                 }
                 return writeWebFluxBytes(exchange, 403, "application/octet-stream", null);
             }
@@ -1258,12 +1350,12 @@ private static final int HEADER_BYTES = 56;
             try {
                 byte[][] holder = new byte[1][];
                 Object current = getConnector();
-                if (current == null || (body[3] & FLAG_BOOTSTRAP) != 0) {
-                    return handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+                if (current != null) {
+                    boolean accepted = current.equals(new Object[]{"frame", body, holder,
+                            Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
+                    if (accepted && holder[0] != null) return holder[0];
                 }
-                boolean accepted = current.equals(new Object[]{"frame", body, holder,
-                        Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-                return accepted ? holder[0] : null;
+                return handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
             } catch (Exception error) {
                 throw new IllegalStateException(error);
             } finally {
@@ -1284,15 +1376,23 @@ private static final int HEADER_BYTES = 56;
             if (body.length < NN_MIN_DUPLEX_SIZE || body.length > NN_MAX_FRAME_SIZE) {
                 return Mono.just(webFluxEntity(400, null));
             }
-            if ((body[3] & FLAG_DUPLEX) != 0) {
-                Object[] out = new Object[1];
+            int flags = peekFrameFlags(body);
+            if (flags >= 0 && (flags & FLAG_BOOTSTRAP) != 0) {
+                if (body.length < NN_MIN_FRAME_SIZE) return Mono.just(webFluxEntity(400, null));
+                byte[] response = handleBootstrapFrame(body, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
+                return Mono.just(response == null ? webFluxEntity(403, null) : buildWebFluxEntity(exchange, response));
+            }
+            if (flags < 0 || (flags & FLAG_DUPLEX) != 0) {
                 Object bridge = streamBridge;
                 Object current = null;
                 try { if (bridge != null) current = getConnector(); } catch (Exception ignored) { }
-                if (current != null && bridge.equals(new Object[]{"handle_duplex", body, exchange, null, duplexFormat(), out})) {
-                    if (out[0] instanceof Mono) return ((Mono<Void>) out[0]).then(Mono.<ResponseEntity<byte[]>>empty());
-                    if (out[0] instanceof byte[]) return Mono.just(buildWebFluxEntity(exchange, (byte[]) out[0]));
-                    return Mono.just(webFluxEntity(200, null));
+                if (current != null) {
+                    Object[] out = new Object[1];
+                    if (bridge.equals(new Object[]{"handle_duplex", body, exchange, null, duplexFormat(), out})) {
+                        if (out[0] instanceof Mono) return ((Mono<Void>) out[0]).then(Mono.<ResponseEntity<byte[]>>empty());
+                        if (out[0] instanceof byte[]) return Mono.just(buildWebFluxEntity(exchange, (byte[]) out[0]));
+                        return Mono.just(webFluxEntity(200, null));
+                    }
                 }
                 return Mono.just(webFluxEntity(403, null));
             }
@@ -1334,6 +1434,13 @@ private static final int HEADER_BYTES = 56;
     }
     protected ResponseEntity<byte[]> buildWebFluxEntityHeader(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null) {
+            byte[] stashed = stashWebFluxResponse(wire);
+            if (stashed != null) {
+                wire = stashed;
+                encoded = encodeConfiguredPayload(wire, null);
+            }
+        }
         if (encoded.length > 4096) {
             return webFluxEntity(500, null);
         }
@@ -1344,6 +1451,13 @@ private static final int HEADER_BYTES = 56;
     }
     protected ResponseEntity<byte[]> buildWebFluxEntityCookie(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null) {
+            byte[] stashed = stashWebFluxResponse(wire);
+            if (stashed != null) {
+                wire = stashed;
+                encoded = encodeConfiguredPayload(wire, null);
+            }
+        }
         if (encoded.length > 4096) {
             return webFluxEntity(500, null);
         }
@@ -1406,7 +1520,7 @@ private static final int HEADER_BYTES = 56;
         int totalChunks = java.nio.ByteBuffer.wrap(plain).getShort(18) & 65535;
         int totalLen = java.nio.ByteBuffer.wrap(plain).getInt(20);
         if (comp != 0 || metaLen != 0 || totalChunks < 1 || totalChunks > 300 || chunkIndex >= totalChunks
-                || totalLen < 64 || totalLen > 524288 || plain.length <= HEADER_BYTES) {
+                || totalLen < NN_MIN_FRAME_SIZE || totalLen > 524288 || plain.length <= HEADER_BYTES) {
             return bootstrapError(context, "chunk_invalid");
         }
         byte[] transferId = Arrays.copyOfRange(plain, 8, 16);
@@ -1446,7 +1560,7 @@ private static final int HEADER_BYTES = 56;
             chunks[chunkIndex] = chunk;
             int nextIndex = nextChunk(chunks);
             if (nextIndex >= 0) {
-                byte[] ack = new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 0};
+                byte[] ack = new byte[]{'N', 'N', 'B', 'S', 5, 0, 0, 0};
                 java.nio.ByteBuffer.wrap(ack).putShort(6, (short) nextIndex);
                 return response(context, FLAG_BOOTSTRAP, ack);
             }
@@ -1459,7 +1573,7 @@ private static final int HEADER_BYTES = 56;
                 return bootstrapError(context, "digest_mismatch");
             }
             byte[][] holder = new byte[1][];
-            Object conn = sharedConnector;
+            Object conn = activeConnector(context[4]);
             if (conn == null || !conn.equals(new Object[]{"frame", assembled, holder,
                     Integer.valueOf((int) (System.currentTimeMillis() / 1000L))}) || holder[0] == null) {
                 return bootstrapError(context, "exec_failed");
@@ -1522,7 +1636,7 @@ private static final int HEADER_BYTES = 56;
         if (stored == null) return bootstrapError(context, "chunk_invalid");
         int sliceLen = end - offset;
         byte[] outPlain = new byte[22 + sliceLen];
-        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 4; outPlain[5] = 4;
+        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 5; outPlain[5] = 4;
         System.arraycopy(respId, 0, outPlain, 6, 8);
         java.nio.ByteBuffer.wrap(outPlain).putInt(14, stored.length);
         java.nio.ByteBuffer.wrap(outPlain).putInt(18, offset);
@@ -1530,14 +1644,22 @@ private static final int HEADER_BYTES = 56;
         return response(context, FLAG_BOOTSTRAP, outPlain);
     }
     private static byte[] stashWebFluxResponse(byte[] outWire) {
-        if (outWire == null || outWire.length < 64 || (outWire[3] & FLAG_BOOTSTRAP) != 0) return outWire;
         byte[] psk = bootstrapDecodeHex(cfgPskHex(), 32);
-        if (psk == null) return outWire;
+        if (psk == null) return null;
         String siteHex = cfgSiteBaseIdHex();
         byte[] siteBaseId = siteHex == null || siteHex.length() == 0 ? defaultSiteBaseId(psk) : bootstrapDecodeHex(siteHex, 12);
-        if (siteBaseId == null) return outWire;
+        if (siteBaseId == null) return null;
+        byte[][] keys = keys(psk, siteBaseId);
+        Object[] unpacked = unpackStateless(outWire, true, keys, siteBaseId, false);
+        if (unpacked == null) return null;
+        int flags = ((Integer) unpacked[1]).intValue();
+        if ((flags & FLAG_BOOTSTRAP) != 0) return null;
+        int suite = ((Integer) unpacked[6]).intValue();
+        byte[] worker = (byte[]) unpacked[5];
+        byte[] nonce = (byte[]) unpacked[3];
+        byte[] trace = (byte[]) unpacked[2];
         byte[] respId = new byte[8];
-        new SecureRandom().nextBytes(respId);
+        NN_RANDOM.nextBytes(respId);
         Object[] transfers = respTransfers();
         synchronized (transfers) {
             long now = System.currentTimeMillis();
@@ -1562,21 +1684,27 @@ private static final int HEADER_BYTES = 56;
         }
         int sliceLen = Math.min(1800, outWire.length);
         byte[] outPlain = new byte[22 + sliceLen];
-        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 4; outPlain[5] = 4;
+        outPlain[0] = 'N'; outPlain[1] = 'N'; outPlain[2] = 'B'; outPlain[3] = 'S'; outPlain[4] = 5; outPlain[5] = 4;
         System.arraycopy(respId, 0, outPlain, 6, 8);
         java.nio.ByteBuffer.wrap(outPlain).putInt(14, outWire.length);
         java.nio.ByteBuffer.wrap(outPlain).putInt(18, 0);
         System.arraycopy(outWire, 0, outPlain, 22, sliceLen);
-        byte[] reqHdr = Arrays.copyOf(outWire, 48);
-        reqHdr[2] = 0x40;
-        Object[] ctx = new Object[]{reqHdr, Arrays.copyOfRange(outWire, 24, 36), psk, siteBaseId, null, Integer.valueOf(0), null, null, null, null};
+        byte[] reqHdr = new byte[48];
+        reqHdr[2] = 0;
+        reqHdr[4] = (byte) suite;
+        System.arraycopy(worker, 0, reqHdr, 20, 4);
+        System.arraycopy(trace, 0, reqHdr, 36, 12);
+        Object[] ctx = new Object[]{reqHdr, nonce, psk, siteBaseId, null, Integer.valueOf(0), null, null, null, null};
         return response(ctx, FLAG_BOOTSTRAP, outPlain);
     }
     protected Mono<Void> writeWebFluxConfiguredHeader(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
-        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & FLAG_BOOTSTRAP) == 0) {
-            wire = stashWebFluxResponse(wire);
-            encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null) {
+            byte[] stashed = stashWebFluxResponse(wire);
+            if (stashed != null) {
+                wire = stashed;
+                encoded = encodeConfiguredPayload(wire, null);
+            }
         }
         if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
         return writeWebFluxResponse(exchange, cfgRespStatus(), cfgRespContentType(), new byte[0],
@@ -1584,9 +1712,12 @@ private static final int HEADER_BYTES = 56;
     }
     protected Mono<Void> writeWebFluxConfiguredCookie(ServerWebExchange exchange, byte[] wire) {
         byte[] encoded = encodeConfiguredPayload(wire, null);
-        if (encoded.length > 4096 && wire != null && wire.length >= 64 && (wire[3] & FLAG_BOOTSTRAP) == 0) {
-            wire = stashWebFluxResponse(wire);
-            encoded = encodeConfiguredPayload(wire, null);
+        if (encoded.length > 4096 && wire != null) {
+            byte[] stashed = stashWebFluxResponse(wire);
+            if (stashed != null) {
+                wire = stashed;
+                encoded = encodeConfiguredPayload(wire, null);
+            }
         }
         if (encoded.length > 4096) return writeWebFluxBytes(exchange, 500, "application/octet-stream", null);
         String cookie = cfgRespCarrierField() + "=" + new String(encoded, java.nio.charset.Charset.forName("UTF-8"))

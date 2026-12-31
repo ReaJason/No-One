@@ -1135,32 +1135,20 @@ type testDuplexServerTransport struct {
 	w          io.Writer
 	flusher    http.Flusher
 	rawBinary  bool
+	codec      *envelope.SessionCodec
+	pending    []byte
 	done       chan struct{}
 	closeOnce  sync.Once
 	mu         sync.Mutex
 	closed     bool
 	reorderMu  sync.Mutex
 	nextSeq    uint64
-	reorderBuf map[uint64][][]byte
+	reorderBuf map[uint64][]byte
 }
 
 func (s *testDuplexServerTransport) pushBatch(batchSeq uint64, raw []byte) error {
-	var frames [][]byte
-	off := 0
-	for off < len(raw) {
-		if len(raw)-off < envelope.SessionMinFrameSize {
-			return io.ErrUnexpectedEOF
-		}
-		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
-		if err != nil {
-			return err
-		}
-		fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
-		if off+fl > len(raw) {
-			return io.ErrUnexpectedEOF
-		}
-		frames = append(frames, append([]byte(nil), raw[off:off+fl]...))
-		off += fl
+	if len(raw) > 0 && len(raw) < envelope.SessionMinFrameSize {
+		return io.ErrUnexpectedEOF
 	}
 	s.reorderMu.Lock()
 	defer s.reorderMu.Unlock()
@@ -1171,9 +1159,9 @@ func (s *testDuplexServerTransport) pushBatch(batchSeq uint64, raw []byte) error
 		return errors.New("reorder overflow")
 	}
 	if s.reorderBuf == nil {
-		s.reorderBuf = make(map[uint64][][]byte)
+		s.reorderBuf = make(map[uint64][]byte)
 	}
-	s.reorderBuf[batchSeq] = frames
+	s.reorderBuf[batchSeq] = append([]byte(nil), raw...)
 	for {
 		ready, ok := s.reorderBuf[s.nextSeq]
 		if !ok {
@@ -1181,25 +1169,40 @@ func (s *testDuplexServerTransport) pushBatch(batchSeq uint64, raw []byte) error
 		}
 		delete(s.reorderBuf, s.nextSeq)
 		s.nextSeq++
-		for _, f := range ready {
-			select {
-			case s.upCh <- f:
-			case <-s.done:
-				return nil
-			}
+		if len(ready) == 0 {
+			continue
+		}
+		select {
+		case s.upCh <- ready:
+		case <-s.done:
+			return nil
 		}
 	}
 	return nil
 }
 
 func (s *testDuplexServerTransport) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case frame := <-s.upCh:
-		return frame, nil
-	case <-s.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		if len(s.pending) >= envelope.SessionHeaderSize {
+			hdr, err := s.codec.PeekRecvHeader(s.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+			if len(s.pending) >= fl {
+				frame := append([]byte(nil), s.pending[:fl]...)
+				s.pending = s.pending[fl:]
+				return frame, nil
+			}
+		}
+		select {
+		case batch := <-s.upCh:
+			s.pending = append(s.pending, batch...)
+		case <-s.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -1246,9 +1249,8 @@ func serveTestDuplexHTTP(
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
-	if len(raw) >= 24 && bytes.Equal(raw[:2], keys.Magic[:]) && raw[2] == 0x3f && raw[3] == 0x40 {
-		channelID := hex.EncodeToString(raw[:16])
-		batchSeq := binary.BigEndian.Uint64(raw[16:24])
+	if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, raw); upErr == nil {
+		channelID := hex.EncodeToString(chID[:])
 		value, ok := channels.Load(channelID)
 		if !ok {
 			w.WriteHeader(http.StatusNotFound)
@@ -1265,7 +1267,7 @@ func serveTestDuplexHTTP(
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		if err := srvTr.pushBatch(batchSeq, raw[24:]); err != nil {
+		if err := srvTr.pushBatch(batchSeq, raw[envelope.DuplexUplinkHeaderSize:]); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
@@ -1333,6 +1335,7 @@ func serveTestDuplexHTTP(
 				w:         w,
 				flusher:   flusher,
 				rawBinary: rawBinary,
+				codec:     codec,
 				done:      make(chan struct{}),
 			}
 			channels.Store(channelID, srvTr)
@@ -1348,6 +1351,15 @@ func serveTestDuplexHTTP(
 			w.WriteHeader(http.StatusOK)
 			if flusher != nil {
 				flusher.Flush()
+			}
+			if rawBinary {
+				mask := envelope.DeriveDuplexInitLenMask(keys.PRK, clientSalt)
+				var lenHdr [4]byte
+				binary.BigEndian.PutUint32(lenHdr[:], uint32(len(hsWire)))
+				for i := range 4 {
+					lenHdr[i] ^= mask[i]
+				}
+				_, _ = w.Write(lenHdr[:])
 			}
 			if err := srvTr.WriteFrame(r.Context(), hsWire); err != nil {
 				return

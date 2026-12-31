@@ -1,7 +1,6 @@
 package carrier
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"time"
@@ -54,7 +53,10 @@ func (c *UnaryWebSocketCarrier) Exchange(ctx context.Context, wire []byte) ([]by
 	}
 
 	suite := primaryCipherSuite(c.ws.cfg.PreferredSuites)
-	if hdr, hdrErr := envelope.DecodeHeader(wire); hdrErr == nil && envelope.ValidCipherSuite(hdr.CipherSuite) {
+	if hdr, _, hdrErr := envelope.UnpackFrame(c.cfg.Keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	}); hdrErr == nil && envelope.ValidCipherSuite(hdr.CipherSuite) {
 		suite = hdr.CipherSuite
 	}
 	tr, err := c.ws.dialRawWithSuite(opCtx, suite)
@@ -75,18 +77,24 @@ func (c *UnaryWebSocketCarrier) exchangeOnTransport(ctx context.Context, tr mux.
 	if err := tr.WriteFrame(ctx, wire); err != nil {
 		return nil, classifyNetError(err)
 	}
-	reqHdr, reqHdrErr := envelope.DecodeHeader(wire)
+	reqHdr, _, reqHdrErr := envelope.UnpackFrame(c.cfg.Keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	})
 	var zeroTrace [envelope.TraceIDSize]byte
 	for range 2 {
 		respWire, err := tr.ReadFrame(ctx)
 		if err != nil {
 			return nil, classifyNetError(err)
 		}
-		if len(respWire) < envelope.MinFrameSize || !bytes.Equal(respWire[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/4.0 frame"}
+		respHdr, _, err := envelope.UnpackFrame(c.cfg.Keys, respWire, envelope.UnpackOptions{
+			ExpectResponse:     true,
+			SkipTimestampCheck: true,
+		})
+		if err != nil {
+			return nil, &TransportError{Code: ErrCodeProtocolError, Message: "endpoint did not return an authenticated NNEP/5.0 frame", Err: err}
 		}
-		respHdr, err := envelope.DecodeHeader(respWire)
-		if err == nil && reqHdrErr == nil && reqHdr.TraceID != zeroTrace &&
+		if reqHdrErr == nil && reqHdr.TraceID != zeroTrace &&
 			respHdr.Mode == envelope.ModeHandshake &&
 			respHdr.Flags&envelope.FlagResponse != 0 &&
 			respHdr.Flags&envelope.FlagBootstrap == 0 &&

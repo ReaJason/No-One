@@ -35,9 +35,9 @@ import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
 import javax.crypto.spec.SecretKeySpec;
 
-/** NNEP/4.0 Java 5 single-class NIO Selector multiplexed stream & tunnel engine (suite 0x02). */
+/** NNEP/5.0 Java 5 single-class NIO Selector multiplexed stream & tunnel engine (suite 0x02). */
 public final class NoOneMuxEngine implements Runnable {
-    private static final int MUX_VERSION = 4;
+    private static final int MUX_VERSION = 5;
     private static final int MUX_LOCAL_FLAGS = 0x00FD;
     private static final int COALESCE_MAX_BYTES = 262144;
     private static final int ROLE_ENGINE = 0;
@@ -159,8 +159,12 @@ public final class NoOneMuxEngine implements Runnable {
     private Mac e2cMac;
     private Cipher c2eCipher;
     private Cipher e2cCipher;
+    private Cipher c2eHdrCipher;
+    private Cipher e2cHdrCipher;
     private byte[] c2eIv;
     private byte[] e2cIv;
+    private byte[] c2eHdrIv;
+    private byte[] e2cHdrIv;
     private long c2eSeq;
     private long e2cSeq;
     private Object c2eLock;
@@ -390,7 +394,7 @@ public final class NoOneMuxEngine implements Runnable {
                 || ctx[4] == null || !(ctx[5] instanceof Object[])) return false;
         int now = ctx[2] instanceof Number ? ((Number) ctx[2]).intValue() : 0;
         Object[] unpackOut = new Object[1];
-        if (!core.equals(new Object[]{"_unpack", ctx[1], Boolean.FALSE, new Integer(now), null, unpackOut})
+        if (!core.equals(new Object[]{"_unpack", ctx[1], Boolean.FALSE, new Integer(now), "duplex", unpackOut})
                 || !(unpackOut[0] instanceof Object[])) return false;
         Object[] frame = (Object[]) unpackOut[0];
         int mode = ((Integer) frame[0]).intValue();
@@ -407,8 +411,10 @@ public final class NoOneMuxEngine implements Runnable {
         if (!"duplex_open".equals(op)) return false;
         NoOneMuxEngine s = createSession(ctx[4], channel);
         if (s == null) return false;
+        Object[] rawOut = (Object[]) ctx[5];
+        boolean formatAllowsRaw = rawOut.length < 1 || !Boolean.FALSE.equals(rawOut[0]);
         s.isDuplexSession = true;
-        s.rawBinaryMode = boolValue(req.get("raw_binary"), false);
+        s.rawBinaryMode = formatAllowsRaw && boolValue(req.get("raw_binary"), false);
         if (req.containsKey("grace_ms")) {
             long g = longValue(req.get("grace_ms"), DEFAULT_GRACE_MS);
             s.graceMs = g <= 0L ? 0L : Math.max(MIN_GRACE_MS, Math.min(MAX_GRACE_MS, g));
@@ -420,7 +426,6 @@ public final class NoOneMuxEngine implements Runnable {
             return false;
         }
         ((Object[]) ctx[3])[0] = s.sessionId;
-        Object[] rawOut = (Object[]) ctx[5];
         rawOut[0] = Boolean.valueOf(s.rawBinaryMode);
         if (rawOut.length >= 2) rawOut[1] = channel;
         return true;
@@ -595,11 +600,9 @@ public final class NoOneMuxEngine implements Runnable {
     private boolean feedFrameBuffer(NoOneMuxEngine s, byte[] buf, int start, int end) {
         int off = start;
         while (off < end) {
-            if (end - off < 25) { closeSession(s); return false; }
-            int plen = readBE32(buf, off + 5);
-            if (plen < 0 || plen > 1048576 || end - off < 25 + plen) { closeSession(s); return false; }
-            if (!feedStatefulFrame(s, buf, off, 25 + plen)) return false;
-            off += 25 + plen;
+            int consumed = feedStatefulFrame(s, buf, off, end - off);
+            if (consumed <= 0) return false;
+            off += consumed;
         }
         return true;
     }
@@ -607,10 +610,13 @@ public final class NoOneMuxEngine implements Runnable {
     private boolean muxDuplexUp(Object[] ctx) {
         if (core == null || ctx.length < 2 || !(ctx[1] instanceof byte[])) return false;
         byte[] wire = (byte[]) ctx[1];
-        if (wire.length < 24 || magic == null || wire[0] != magic[0] || wire[1] != magic[1]
-                || (wire[2] & 255) != 0x3F || (wire[3] & 255) != 0x40) return false;
-        String channelHex = hexEncode(wire, 0, 16);
-        long batchSeq = readBE64(wire, 16);
+        if (wire.length < 52) return false;
+        Object[] upOut = new Object[1];
+        if (!core.equals(new Object[]{"_unpack_duplex_up", wire, upOut}) || !(upOut[0] instanceof Object[])) return false;
+        Object[] up = (Object[]) upOut[0];
+        String channelHex = (String) up[0];
+        long batchSeq = ((Long) up[1]).longValue();
+        if (ctx.length >= 4 && ctx[3] instanceof Object[]) ((Object[]) ctx[3])[0] = channelHex;
         NoOneMuxEngine s;
         synchronized (engineLock) { s = (NoOneMuxEngine) duplexChannels.get(channelHex); }
         if (s == null || s.sessionClosed || !s.handshakeDone) return false;
@@ -618,12 +624,10 @@ public final class NoOneMuxEngine implements Runnable {
             closeSession(s);
             return true;
         }
-        int vOff = 24;
-        while (vOff < wire.length) {
-            if (wire.length - vOff < 25) { closeSession(s); return false; }
-            int plen = readBE32(wire, vOff + 5);
-            if (plen < 0 || plen > 1048576 || wire.length - vOff < 25 + plen) { closeSession(s); return false; }
-            vOff += 25 + plen;
+        int framesLen = wire.length - 52;
+        if (framesLen > 0 && framesLen < 25) {
+            closeSession(s);
+            return false;
         }
         synchronized (s.duplexLock) {
             if (s.sessionClosed) return false;
@@ -631,20 +635,20 @@ public final class NoOneMuxEngine implements Runnable {
             if (cmp < 0) return true;
             if (batchSeq == s.duplexNextBatchSeq) {
                 s.duplexNextBatchSeq++;
-                if (!feedFrameBuffer(s, wire, 24, wire.length)) return false;
+                if (framesLen > 0 && !feedFrameBuffer(s, wire, 52, wire.length)) return false;
             } else {
                 long diff = batchSeq - s.duplexNextBatchSeq;
                 if (diff < 0L || diff >= 24L) return false;
                 Long bKey = new Long(batchSeq);
                 if (s.duplexReorder.containsKey(bKey)) return true;
-                s.duplexReorder.put(bKey, slice(wire, 24, wire.length - 24));
+                s.duplexReorder.put(bKey, slice(wire, 52, framesLen));
             }
             while (!s.duplexReorder.isEmpty()) {
                 Long key = new Long(s.duplexNextBatchSeq);
                 byte[] next = (byte[]) s.duplexReorder.remove(key);
                 if (next == null) break;
                 s.duplexNextBatchSeq++;
-                if (!feedFrameBuffer(s, next, 0, next.length)) return false;
+                if (next.length > 0 && !feedFrameBuffer(s, next, 0, next.length)) return false;
             }
         }
         return true;
@@ -673,6 +677,12 @@ public final class NoOneMuxEngine implements Runnable {
             s.e2cMac.init(new SecretKeySpec((byte[]) keys[4], "HmacSHA256"));
             s.e2cIv = (byte[]) keys[5];
             s.e2cCipher = Cipher.getInstance("AES/CTR/NoPadding");
+            s.c2eHdrCipher = Cipher.getInstance("AES/ECB/NoPadding");
+            s.c2eHdrCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec((byte[]) keys[6], "AES"));
+            s.c2eHdrIv = (byte[]) keys[7];
+            s.e2cHdrCipher = Cipher.getInstance("AES/ECB/NoPadding");
+            s.e2cHdrCipher.init(Cipher.ENCRYPT_MODE, new SecretKeySpec((byte[]) keys[8], "AES"));
+            s.e2cHdrIv = (byte[]) keys[9];
             s.c2eSeq = 0L;
             s.e2cSeq = 0L;
             s.selector = Selector.open();
@@ -707,7 +717,18 @@ public final class NoOneMuxEngine implements Runnable {
                 new Long(0L), traceId, nonce, respNtlv, packOut, new Integer(reqSuite)}) || !(packOut[0] instanceof byte[])) {
             return false;
         }
-        if (!muxWrite(s, (byte[]) packOut[0])) return false;
+        byte[] hsWire = (byte[]) packOut[0];
+        if (s.isDuplexSession && s.rawBinaryMode) {
+            Object[] maskOut = new Object[1];
+            if (!core.equals(new Object[]{"_init_len_mask", clientSalt, maskOut}) || !(maskOut[0] instanceof byte[])) return false;
+            byte[] mask = (byte[]) maskOut[0];
+            byte[] framed = new byte[4 + hsWire.length];
+            writeBE32(framed, 0, hsWire.length);
+            for (int i = 0; i < 4; i++) framed[i] ^= mask[i];
+            System.arraycopy(hsWire, 0, framed, 4, hsWire.length);
+            hsWire = framed;
+        }
+        if (!muxWrite(s, hsWire)) return false;
         s.handshakeDone = true;
         Thread senderThread = new Thread(new NoOneMuxEngine(this, s, ROLE_SENDER), "nio-mux-sender-" + s.sessionId.substring(0, 8));
         senderThread.setDaemon(true);
@@ -737,31 +758,49 @@ public final class NoOneMuxEngine implements Runnable {
         return false;
     }
 
-    private boolean feedStatefulFrame(NoOneMuxEngine s, byte[] wire, int off, int frameLen) {
-        if (s.sessionClosed || wire == null || frameLen < 25 || wire.length - off < frameLen) {
+    private static void computeHeaderMask(Cipher hdrCipher, byte[] hdrIv12, long seq, byte[] mask16) throws Exception {
+        byte[] in = new byte[16];
+        computeNonce(hdrIv12, seq, in);
+        in[15] = 1;
+        hdrCipher.doFinal(in, 0, 16, mask16, 0);
+    }
+
+    private int feedStatefulFrame(NoOneMuxEngine s, byte[] wire, int off, int avail) {
+        if (s.sessionClosed || wire == null || avail < 25 || wire.length - off < avail) {
             closeSession(s);
-            return false;
+            return -1;
         }
-        int typeAndFlags = wire[off] & 255;
-        int mode = (typeAndFlags >>> 4) & 15;
-        int flags = typeAndFlags & 15;
-        if ((flags & SESS_FLAG_RESPONSE) != 0 || mode > MODE_POLICY_SYNC) {
-            closeSession(s);
-            return false;
-        }
-        long sid = readBE32(wire, off + 1) & 0xffffffffL;
-        int plen = readBE32(wire, off + 5);
-        if (plen < 0 || plen > 1048576 || plen != frameLen - 25) {
-            closeSession(s);
-            return false;
-        }
-        if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && plen != 0) {
-            closeSession(s);
-            return false;
-        }
+        int mode, flags, plen;
+        long sid;
         byte[] plain;
         synchronized (s.c2eLock) {
-            if (s.sessionClosed) return false;
+            if (s.sessionClosed) return -1;
+            byte[] mask = new byte[16];
+            try {
+                computeHeaderMask(s.c2eHdrCipher, s.c2eHdrIv, s.c2eSeq, mask);
+            } catch (Throwable t) {
+                closeSession(s);
+                return -1;
+            }
+            byte[] hdr = new byte[9];
+            for (int i = 0; i < 9; i++) hdr[i] = (byte) (wire[off + i] ^ mask[i]);
+            int typeAndFlags = hdr[0] & 255;
+            mode = (typeAndFlags >>> 4) & 15;
+            flags = typeAndFlags & 15;
+            if ((flags & SESS_FLAG_RESPONSE) != 0 || mode > MODE_POLICY_SYNC) {
+                closeSession(s);
+                return -1;
+            }
+            sid = readBE32(hdr, 1) & 0xffffffffL;
+            plen = readBE32(hdr, 5);
+            if (plen < 0 || plen > 1048576 || avail < 25 + plen) {
+                closeSession(s);
+                return -1;
+            }
+            if ((mode == MODE_CLOSE || mode == MODE_KEEPALIVE) && plen != 0) {
+                closeSession(s);
+                return -1;
+            }
             byte[] nonce = new byte[12];
             computeNonce(s.c2eIv, s.c2eSeq, nonce);
             s.c2eMac.reset();
@@ -770,7 +809,7 @@ public final class NoOneMuxEngine implements Runnable {
             byte[] tag = s.c2eMac.doFinal();
             if (!constantTimeEquals(tag, 0, wire, off + 9 + plen, 16)) {
                 closeSession(s);
-                return false;
+                return -1;
             }
             s.c2eSeq++;
             plain = new byte[plen];
@@ -783,34 +822,35 @@ public final class NoOneMuxEngine implements Runnable {
                     s.c2eCipher.doFinal(wire, off + 9, plen, plain, 0);
                 } catch (Throwable t) {
                     closeSession(s);
-                    return false;
+                    return -1;
                 }
             }
         }
-        if (sid == 0L) return handleStream0Frame(s, mode, flags, plain);
+        int frameLen = 25 + plen;
+        if (sid == 0L) return handleStream0Frame(s, mode, flags, plain) ? frameLen : -1;
         if (mode == MODE_OPEN) {
             handleStreamOpen(s, sid, plain);
-            return true;
+            return frameLen;
         }
         NoOneMuxEngine st = getStream(s, sid);
-        if (st == null || st.streamClosed) return true;
+        if (st == null || st.streamClosed) return frameLen;
         if (mode == MODE_RESET) {
             abortStreamLocal(s, st, false, 0, null);
-            return true;
+            return frameLen;
         }
         if (mode == MODE_DATA) {
             handleStreamData(s, st, flags, plain);
-            return true;
+            return frameLen;
         }
         if (mode == MODE_WINDOW) {
             handleStreamWindow(s, st, plain);
-            return true;
+            return frameLen;
         }
         if (mode == MODE_CLOSE) {
             handleStreamCloseInbound(s, st);
-            return true;
+            return frameLen;
         }
-        return true;
+        return frameLen;
     }
 
     private byte[] applyMuxHello(NoOneMuxEngine s, byte[] plain) {
@@ -2034,9 +2074,12 @@ public final class NoOneMuxEngine implements Runnable {
         writeBE32(wire, 1, (int) sid);
         writeBE32(wire, 5, plen);
         byte[] nonce = new byte[12];
+        byte[] mask = new byte[16];
         long seq = s.e2cSeq++;
         computeNonce(s.e2cIv, seq, nonce);
         try {
+            computeHeaderMask(s.e2cHdrCipher, s.e2cHdrIv, seq, mask);
+            for (int i = 0; i < 9; i++) wire[i] ^= mask[i];
             if (plen > 0) {
                 byte[] iv = new byte[16];
                 System.arraycopy(nonce, 0, iv, 0, 12);

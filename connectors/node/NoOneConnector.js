@@ -1,411 +1,263 @@
 'use strict';
-
-const crypto = require('crypto');
-const zlib = require('zlib');
-const vm = require('vm');
-const fs = require('fs');
-const path = require('path');
-const os = require('os');
+const C = require('crypto'), Z = require('zlib'), vm = require('vm'), fs = require('fs'), path = require('path'), os = require('os');
 const { AsyncLocalStorage } = require('async_hooks');
-
-const HEADER_SIZE = 48, TAG_SIZE = 16, MIN_FRAME = 64, MAX_FRAME = 1048576;
-const PROTO_VER = 4, MAX_SKEW = 120, MAX_DEPTH = 16, MAX_ELEMS = 16384;
-const MAX_SAFE = 9007199254740991;
-const MODE_UNARY = 0, MODE_HANDSHAKE = 1, MODE_KEEPALIVE = 7, MODE_POLICY = 8;
-const FLAG_RESP = 1, FLAG_GZIP = 8, FLAG_ERR = 16;
-const SUITE_AES_GCM = 1, SUITE_AES_CTR_HMAC = 2, SUITE_CHACHA_POLY = 3;
-const MAX_PAYLOAD = 262144, MAX_PLUGINS = 16, MAX_CACHE = 2097152, MAX_DETAIL = 512;
-const DEF_TIMEOUT = 5000, MAX_TIMEOUT = 30000;
-const RUNTIME = 'nodejs ' + process.version;
-const ALLOWED_MODS = new Set(['os', 'v8', 'path', 'util', 'crypto', 'zlib', 'perf_hooks', 'url', 'querystring', 'fs', 'net', 'tls', 'http', 'https', 'child_process', 'dgram', 'dns', 'sqlite']);
+const B = Buffer, isBuf = B.isBuffer, alloc = B.allocUnsafe, bFrom = B.from, concat = B.concat;
+const rand = C.randomBytes, safeEq = C.timingSafeEqual;
+const HDR_SZ = 48, NONCE_SZ = 12, TAG_SZ = 16, MIN_FRAME = 76, MAX_FRAME = 1048576, DUP_HDR = 52;
+const VER = 5, SKEW = 120, MAX_D = 16, MAX_E = 16384, MAX_SAFE = 9007199254740991;
+const M_UNARY = 0, M_HS = 1, M_KA = 7, M_POL = 8;
+const F_RESP = 1, F_GZ = 8, F_ERR = 16, F_BOOT = 32, F_DUP = 64;
+const D_SL = 0x50, D_DUP = 0x51, S_GCM = 1, S_CTR = 2, S_CC = 3, SUITES = [1, 3, 2];
+const MAX_PL = 262144, MAX_PLUG = 16, MAX_CACHE = 2097152, MAX_DET = 512, DEF_MS = 5000, MAX_MS = 30000;
+const RT = 'nodejs ' + process.version;
+const ALLOW_MODS = new Set(['os', 'v8', 'path', 'util', 'crypto', 'zlib', 'perf_hooks', 'url', 'querystring', 'fs', 'net', 'tls', 'http', 'https', 'child_process', 'dgram', 'dns', 'sqlite']);
 const MUX_MODS = new Set(['crypto', 'net', 'dns', 'zlib', 'child_process', 'os', 'fs']);
-const ENV_KEYS = ['APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'LANG', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE'];
-const RE_ID = /^[A-Za-z0-9._-]{1,64}$/;
-const RE_VER = /^[A-Za-z0-9._+-]{1,32}$/;
+const ENV_K = ['APP_ENV', 'HOSTNAME', 'OS', 'PATH', 'HOME', 'USER', 'LANG', 'TEMP', 'TMP', 'COMPUTERNAME', 'PROCESSOR_ARCHITECTURE'];
+const RE_ID = /^[A-Za-z0-9._-]{1,64}$/, RE_VER = /^[A-Za-z0-9._+-]{1,32}$/;
 const requestContext = new AsyncLocalStorage();
-
-const isBuf = Buffer.isBuffer;
-const alloc = Buffer.allocUnsafe;
-const concat = Buffer.concat;
-const rand = crypto.randomBytes;
-const safeEq = crypto.timingSafeEqual;
 const emptyMap = () => Object.create(null);
 const nowSec = () => Math.floor(Date.now() / 1000);
-const sha256 = (data) => crypto.createHash('sha256').update(data).digest();
-const hmac256 = (key, data) => crypto.createHmac('sha256', key).update(data).digest();
+const sha256 = (d) => C.createHash('sha256').update(d).digest();
+const hmac256 = (k, d) => C.createHmac('sha256', k).update(d).digest();
 const codedErr = (code, msg) => Object.assign(new Error(msg || code), { code });
 const fail = (msg) => { throw new Error(msg); };
-const clampMs = (v) => Math.max(50, Math.min(MAX_TIMEOUT, number(v, DEF_TIMEOUT)));
+const clampMs = (v) => Math.max(50, Math.min(MAX_MS, num(v, DEF_MS)));
+const tlvH = (t, l) => { const h = alloc(5); h[0] = t; h.writeUInt32BE(l, 1); return h; };
+const u32 = (b, o) => { if (o + 4 > b.length) fail('truncated uint32'); return b.readUInt32BE(o); };
 
-function tlvHead(tag, len) {
-  const h = alloc(5);
-  h[0] = tag;
-  h.writeUInt32BE(len, 1);
-  return h;
-}
-
-function uint32(buf, off) {
-  if (off + 4 > buf.length) fail('truncated uint32');
-  return buf.readUInt32BE(off);
-}
-
-function encodeNTLV(value) {
-  const parts = [];
-  let elems = 0;
-  function write(v, depth) {
-    if (depth > MAX_DEPTH || ++elems > MAX_ELEMS) fail('NTLV limit');
-    if (v === null || v === undefined) { parts.push(Buffer.from([0])); return; }
-    if (typeof v === 'boolean') { parts.push(Buffer.from([1, v ? 1 : 0])); return; }
+function encodeNTLV(val) {
+  const p = []; let e = 0;
+  function w(v, d) {
+    if (d > MAX_D || ++e > MAX_E) fail('NTLV limit');
+    if (v === null || v === undefined) { p.push(bFrom([0])); return; }
+    if (typeof v === 'boolean') { p.push(bFrom([1, v ? 1 : 0])); return; }
     if (typeof v === 'bigint' || typeof v === 'number') {
       if (typeof v === 'number') {
         if (!Number.isSafeInteger(v)) fail('unsafe number');
-        if (v >= -2147483648 && v <= 2147483647) {
-          const b = alloc(5); b[0] = 2; b.writeInt32BE(v, 1); parts.push(b); return;
-        }
+        if (v >= -2147483648 && v <= 2147483647) { const b = alloc(5); b[0] = 2; b.writeInt32BE(v, 1); p.push(b); return; }
         v = BigInt(v);
       } else if (v > 9223372036854775807n || v < -9223372036854775808n) fail('int64 range');
-      const b = alloc(9); b[0] = 3; b.writeBigInt64BE(v, 1); parts.push(b); return;
+      const b = alloc(9); b[0] = 3; b.writeBigInt64BE(v, 1); p.push(b); return;
     }
-    if (typeof v === 'string') { const raw = Buffer.from(v, 'utf8'); parts.push(tlvHead(4, raw.length), raw); return; }
-    if (isBuf(v)) { parts.push(tlvHead(5, v.length), v); return; }
-    if (Array.isArray(v)) { parts.push(tlvHead(6, v.length)); for (const item of v) write(item, depth + 1); return; }
+    if (typeof v === 'string') { const r = bFrom(v, 'utf8'); p.push(tlvH(4, r.length), r); return; }
+    if (isBuf(v)) { p.push(tlvH(5, v.length), v); return; }
+    if (Array.isArray(v)) { p.push(tlvH(6, v.length)); for (const x of v) w(x, d + 1); return; }
     if (typeof v === 'object' && Object.prototype.toString.call(v) === '[object Object]') {
-      const keys = Object.keys(v).sort();
-      parts.push(tlvHead(7, keys.length));
-      for (const k of keys) {
-        const kb = Buffer.from(k, 'utf8');
-        if (kb.length > 65535) fail('key too long');
-        const kh = alloc(2); kh.writeUInt16BE(kb.length, 0);
-        parts.push(kh, kb); write(v[k], depth + 1);
+      const ks = Object.keys(v).sort(); p.push(tlvH(7, ks.length));
+      for (const k of ks) {
+        const kb = bFrom(k, 'utf8'); if (kb.length > 65535) fail('key too long');
+        const kh = alloc(2); kh.writeUInt16BE(kb.length, 0); p.push(kh, kb); w(v[k], d + 1);
       }
       return;
     }
     fail('unsupported NTLV');
   }
-  write(value, 0);
-  return concat(parts);
+  w(val, 0); return concat(p);
 }
 
 function decodeNTLV(raw, rootMap) {
   if (!isBuf(raw) || !raw.length) return null;
-  let off = 0, elems = 0;
-  function read(depth) {
-    if (depth > MAX_DEPTH || ++elems > MAX_ELEMS || off >= raw.length) fail('NTLV limit');
-    const tag = raw[off++];
-    if (tag === 0) return null;
-    if (tag === 1) { if (off >= raw.length || raw[off] > 1) fail('bad bool'); return raw[off++] === 1; }
-    if (tag === 2) { if (off + 4 > raw.length) fail('bad int32'); const v = raw.readInt32BE(off); off += 4; return v; }
-    if (tag === 3) { if (off + 8 > raw.length) fail('bad int64'); const v = raw.readBigInt64BE(off); off += 8; return v; }
-    if (tag < 4 || tag > 7) fail('bad tag');
-    const n = uint32(raw, off); off += 4;
-    if (tag === 4 || tag === 5) {
-      if (n > raw.length - off) fail('truncated');
-      const v = tag === 4 ? raw.toString('utf8', off, off + n) : Buffer.from(raw.subarray(off, off + n));
-      off += n; return v;
+  let o = 0, e = 0;
+  function r(d) {
+    if (d > MAX_D || ++e > MAX_E || o >= raw.length) fail('NTLV limit');
+    const t = raw[o++];
+    if (t === 0) return null;
+    if (t === 1) { if (o >= raw.length || raw[o] > 1) fail('bad bool'); return raw[o++] === 1; }
+    if (t === 2) { if (o + 4 > raw.length) fail('bad int32'); const v = raw.readInt32BE(o); o += 4; return v; }
+    if (t === 3) { if (o + 8 > raw.length) fail('bad int64'); const v = raw.readBigInt64BE(o); o += 8; return v; }
+    if (t < 4 || t > 7) fail('bad tag');
+    const n = u32(raw, o); o += 4;
+    if (t === 4 || t === 5) {
+      if (n > raw.length - o) fail('truncated');
+      const v = t === 4 ? raw.toString('utf8', o, o + n) : bFrom(raw.subarray(o, o + n));
+      o += n; return v;
     }
-    if (tag === 6) {
-      if (n > raw.length - off) fail('truncated');
-      const out = []; for (let i = 0; i < n; i++) out.push(read(depth + 1)); return out;
-    }
-    if (n * 3 > raw.length - off) fail('truncated');
-    const out = emptyMap();
+    if (t === 6) { if (n > raw.length - o) fail('truncated'); const a = []; for (let i = 0; i < n; i++) a.push(r(d + 1)); return a; }
+    if (n * 3 > raw.length - o) fail('truncated');
+    const m = emptyMap();
     for (let i = 0; i < n; i++) {
-      if (off + 2 > raw.length) fail('truncated');
-      const len = raw.readUInt16BE(off); off += 2;
-      if (len > raw.length - off) fail('truncated');
-      const k = raw.toString('utf8', off, off + len); off += len;
+      if (o + 2 > raw.length) fail('truncated');
+      const l = raw.readUInt16BE(o); o += 2; if (l > raw.length - o) fail('truncated');
+      const k = raw.toString('utf8', o, o + l); o += l;
       if (k === '__proto__' || k === 'constructor' || k === 'prototype') fail('unsafe key');
-      out[k] = read(depth + 1);
+      m[k] = r(d + 1);
     }
-    return out;
+    return m;
   }
   try {
-    const val = read(0);
-    if (off !== raw.length || (rootMap && (val === null || Array.isArray(val) || isBuf(val) || typeof val !== 'object'))) return null;
-    return val;
+    const v = r(0);
+    if (o !== raw.length || (rootMap && (v === null || Array.isArray(v) || isBuf(v) || typeof v !== 'object'))) return null;
+    return v;
   } catch (_) { return null; }
 }
 
 const encodeMap = (m) => encodeNTLV(m || emptyMap());
-const decodeMap = (raw) => decodeNTLV(raw, true);
+const decodeMap = (r) => decodeNTLV(r, true);
 const bool = (v) => v === true || v === 1 || v === '1' || v === 'true';
-const text = (v, fb) => (v === undefined || v === null) ? (fb || '') : (isBuf(v) ? v.toString('utf8') : String(v));
-
-function number(v, fb) {
+const str = (v, fb) => (v === undefined || v === null) ? (fb || '') : (isBuf(v) ? v.toString('utf8') : String(v));
+function num(v, fb) {
   if (v === undefined || v === null || v === '') return fb;
   if (typeof v === 'bigint' && v <= BigInt(MAX_SAFE) && v >= -BigInt(MAX_SAFE)) return Number(v);
   if (typeof v === 'number' && Number.isSafeInteger(v)) return v;
-  const n = Number(text(v, ''));
-  return Number.isSafeInteger(n) ? n : fb;
+  const n = Number(str(v, '')); return Number.isSafeInteger(n) ? n : fb;
 }
-
 function errRes(code, detail) {
-  const out = { status: 'error', error: code, error_code: code, runtime: RUNTIME };
-  if (detail) out.error_detail = Buffer.from(String(detail), 'utf8').subarray(0, MAX_DETAIL);
+  const out = { status: 'error', error: code, error_code: code, runtime: RT };
+  if (detail) out.error_detail = bFrom(String(detail), 'utf8').subarray(0, MAX_DET);
   return out;
 }
-
-const okRes = (data) => ({ status: 'ok', runtime: RUNTIME, data: data || emptyMap() });
-const isPlainObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !isBuf(v) && typeof v.then !== 'function';
+const okRes = (d) => ({ status: 'ok', runtime: RT, data: d || emptyMap() });
+const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !isBuf(v) && typeof v.then !== 'function';
 
 function deriveKeys(psk, siteBaseID) {
-  const base = siteBaseID ? Buffer.from(siteBaseID) : crypto.createHash('sha256').update('NNEP2-EP').update(psk).digest().subarray(0, 12);
+  const base = siteBaseID ? bFrom(siteBaseID) : C.createHash('sha256').update('NNEP2-EP').update(psk).digest().subarray(0, 12);
   if (base.length !== 12) fail('siteBaseID must be 12 bytes');
-  const prk = hmac256(base, psk), exp = (lbl) => hmac256(prk, lbl);
-  return {
-    base, prk, magic: exp('nnep4/magic\x01').subarray(0, 2),
-    c2eEnc: exp('nnep4/c2e/enc\x01'), c2eMac: exp('nnep4/c2e/mac\x01'),
-    e2cEnc: exp('nnep4/e2c/enc\x01'), e2cMac: exp('nnep4/e2c/mac\x01'),
-  };
+  const prk = hmac256(base, psk), x = (l) => hmac256(prk, 'nnep5/' + l + '\x01');
+  return { base, prk, magic: x('magic').subarray(0, 2), c2eEnc: x('c2e/enc'), c2eMac: x('c2e/mac'), e2cEnc: x('e2c/enc'), e2cMac: x('e2c/mac') };
 }
-
-function deriveSessionKeys(prk, clientSalt, serverSalt, suite) {
-  const seed = concat([clientSalt, serverSalt]);
-  const keyLen = (suite === SUITE_AES_GCM || suite === SUITE_AES_CTR_HMAC) ? 16 : 32;
-  const exp = (lbl) => hmac256(prk, concat([Buffer.from(lbl, 'latin1'), seed]));
+function deriveSessionKeys(prk, cSalt, sSalt, suite) {
+  const sd = concat([cSalt, sSalt]), kl = (suite === S_GCM || suite === S_CTR) ? 16 : 32;
+  const x = (l) => hmac256(prk, concat([bFrom('nnep5/sess/' + l, 'latin1'), sd]));
   return {
     suite,
-    c2eEnc: exp('nnep4/sess/c2e/enc').subarray(0, keyLen),
-    c2eMac: exp('nnep4/sess/c2e/mac'),
-    c2eIV: exp('nnep4/sess/c2e/iv').subarray(0, 12),
-    e2cEnc: exp('nnep4/sess/e2c/enc').subarray(0, keyLen),
-    e2cMac: exp('nnep4/sess/e2c/mac'),
-    e2cIV: exp('nnep4/sess/e2c/iv').subarray(0, 12),
+    c2eEnc: x('c2e/enc').subarray(0, kl), c2eMac: x('c2e/mac'), c2eIV: x('c2e/iv').subarray(0, 12), c2eHdr: x('c2e/hdr').subarray(0, kl), c2eHdrIV: x('c2e/hiv').subarray(0, 12),
+    e2cEnc: x('e2c/enc').subarray(0, kl), e2cMac: x('e2c/mac'), e2cIV: x('e2c/iv').subarray(0, 12), e2cHdr: x('e2c/hdr').subarray(0, kl), e2cHdrIV: x('e2c/hiv').subarray(0, 12),
   };
 }
-
-function sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce) {
-  if (suite === SUITE_AES_GCM || suite === SUITE_CHACHA_POLY) {
-    const algo = suite === SUITE_AES_GCM ? 'aes-128-gcm' : 'chacha20-poly1305';
-    const key = suite === SUITE_AES_GCM ? encKey.subarray(0, 16) : encKey;
-    const c = suite === SUITE_AES_GCM ? crypto.createCipheriv(algo, key, nonce) : crypto.createCipheriv(algo, key, nonce, { authTagLength: TAG_SIZE });
-    c.setAAD(aad);
-    const ct = plain.length ? concat([c.update(plain), c.final()]) : c.final();
-    return { ct, tag: c.getAuthTag() };
-  }
-  if (suite === SUITE_AES_CTR_HMAC) {
-    let ct = Buffer.alloc(0);
-    if (plain.length) {
-      const iv = alloc(16); nonce.copy(iv, 0, 0, 12); iv.writeUInt32BE(1, 12);
-      const c = crypto.createCipheriv('aes-128-ctr', encKey.subarray(0, 16), iv);
-      ct = concat([c.update(plain), c.final()]);
-    }
-    const m = crypto.createHmac('sha256', macKey);
-    if (bindNonce) m.update(nonce);
-    return { ct, tag: m.update(aad).update(ct).digest().subarray(0, TAG_SIZE) };
-  }
+function deriveDuplexInitLenMask(prk, cSalt) { return hmac256(prk, concat([bFrom('nnep5/duplex/initlen', 'latin1'), cSalt])).subarray(0, 4); }
+function buildImplicitAAD(dom, dir, s, len, on) { const a = alloc(19); a[0] = dom & 255; a[1] = dir & 255; a[2] = s & 255; a.writeUInt32BE(len >>> 0, 3); on.copy(a, 7, 0, NONCE_SZ); return a; }
+function aead(enc, s, k, n) { const g = s === S_GCM; return (enc ? C.createCipheriv : C.createDecipheriv)(g ? 'aes-128-gcm' : 'chacha20-poly1305', g ? k.subarray(0, 16) : k, n, g ? undefined : { authTagLength: TAG_SZ }); }
+function ctrXor(k, n, d) { if (!d.length) return B.alloc(0); const iv = alloc(16); n.copy(iv, 0, 0, 12); iv.writeUInt32BE(1, 12); const c = C.createCipheriv('aes-128-ctr', k.subarray(0, 16), iv); return concat([c.update(d), c.final()]); }
+function sealAEAD(s, ek, mk, n, aad, pl, bn) {
+  if (s === S_GCM || s === S_CC) { const c = aead(1, s, ek, n); c.setAAD(aad); const ct = pl.length ? concat([c.update(pl), c.final()]) : c.final(); return { ct, tag: c.getAuthTag() }; }
+  if (s === S_CTR) { const ct = ctrXor(ek, n, pl), m = C.createHmac('sha256', mk); if (bn) m.update(n); return { ct, tag: m.update(aad).update(ct).digest().subarray(0, TAG_SZ) }; }
   fail('unsupported cipher suite');
 }
-
-function openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce) {
+function openAEAD(s, ek, mk, n, aad, ct, tg, bn) {
   try {
-    if (suite === SUITE_AES_GCM || suite === SUITE_CHACHA_POLY) {
-      const algo = suite === SUITE_AES_GCM ? 'aes-128-gcm' : 'chacha20-poly1305';
-      const key = suite === SUITE_AES_GCM ? encKey.subarray(0, 16) : encKey;
-      const d = suite === SUITE_AES_GCM ? crypto.createDecipheriv(algo, key, nonce) : crypto.createDecipheriv(algo, key, nonce, { authTagLength: TAG_SIZE });
-      d.setAAD(aad); d.setAuthTag(tag);
-      return concat([d.update(ct), d.final()]);
-    }
-    if (suite === SUITE_AES_CTR_HMAC) {
-      const m = crypto.createHmac('sha256', macKey);
-      if (bindNonce) m.update(nonce);
-      if (!safeEq(m.update(aad).update(ct).digest().subarray(0, TAG_SIZE), tag)) return null;
-      if (!ct.length) return Buffer.alloc(0);
-      const iv = alloc(16); nonce.copy(iv, 0, 0, 12); iv.writeUInt32BE(1, 12);
-      const d = crypto.createDecipheriv('aes-128-ctr', encKey.subarray(0, 16), iv);
-      return concat([d.update(ct), d.final()]);
-    }
+    if (s === S_GCM || s === S_CC) { const d = aead(0, s, ek, n); d.setAAD(aad); d.setAuthTag(tg); return concat([d.update(ct), d.final()]); }
+    if (s === S_CTR) { const m = C.createHmac('sha256', mk); if (bn) m.update(n); if (!safeEq(m.update(aad).update(ct).digest().subarray(0, TAG_SZ), tg)) return null; return ctrXor(ek, n, ct); }
   } catch (_) {}
   return null;
 }
 
 class ReplayCache {
   constructor() { this.ring = new Array(256); this.seen = new Set(); this.next = 0; this.count = 0; }
-  accept(nonce) {
-    const k = nonce.toString('hex');
-    if (this.seen.has(k)) return false;
-    if (this.count === this.ring.length) this.seen.delete(this.ring[this.next].toString('hex'));
-    else this.count++;
-    this.ring[this.next] = Buffer.from(nonce);
-    this.seen.add(k);
-    this.next = (this.next + 1) % this.ring.length;
-    return true;
+  accept(n) {
+    const k = n.toString('hex'); if (this.seen.has(k)) return false;
+    if (this.count === 256) this.seen.delete(this.ring[this.next].toString('hex')); else this.count++;
+    this.ring[this.next] = bFrom(n); this.seen.add(k); this.next = (this.next + 1) & 255; return true;
   }
 }
 
-function packFrame(keys, epID, mode, flags, suite, nonce, traceID, plain) {
-  const s = suite || SUITE_AES_GCM;
-  if (!isBuf(plain)) plain = Buffer.from(plain || '');
-  if (plain.length > MAX_FRAME) fail('payload too large');
-  const h = Buffer.alloc(HEADER_SIZE);
-  keys.magic.copy(h, 0);
-  h[2] = (PROTO_VER << 4) | (mode & 15);
-  h[3] = flags & 255;
-  h[4] = s & 255;
-  h[5] = (plain.length >>> 16) & 255;
-  h[6] = (plain.length >>> 8) & 255;
-  h[7] = plain.length & 255;
-  epID.copy(h, 8, 0, 16);
-  nonce.copy(h, 24, 0, 12);
-  traceID.copy(h, 36, 0, 12);
-  const isResp = (flags & FLAG_RESP) !== 0;
-  const { ct, tag } = sealAEAD(s, isResp ? keys.e2cEnc : keys.c2eEnc, isResp ? keys.e2cMac : keys.c2eMac, nonce, h, plain);
-  return concat([h, ct, tag]);
+function packFrame(keys, epID, mode, flags, suite, nonce, traceID, pl) {
+  const s = suite || S_GCM; if (!isBuf(pl)) pl = bFrom(pl || ''); if (pl.length > MAX_FRAME) fail('payload too large');
+  const inn = alloc(HDR_SZ + pl.length); keys.magic.copy(inn, 0);
+  inn[2] = (VER << 4) | (mode & 15); inn[3] = flags & 255; inn[4] = s & 255;
+  inn[5] = (pl.length >>> 16) & 255; inn[6] = (pl.length >>> 8) & 255; inn[7] = pl.length & 255;
+  epID.copy(inn, 8, 0, 16); nonce.copy(inn, 24, 0, 12); traceID.copy(inn, 36, 0, 12); if (pl.length) pl.copy(inn, HDR_SZ);
+  const resp = (flags & F_RESP) !== 0, on = rand(NONCE_SZ);
+  const { ct, tag } = sealAEAD(s, resp ? keys.e2cEnc : keys.c2eEnc, resp ? keys.e2cMac : keys.c2eMac, on, buildImplicitAAD(D_SL, resp ? 1 : 0, s, inn.length, on), inn, false);
+  return concat([on, ct, tag]);
 }
 
-function unpackFrame(keys, wire, expectResp, now) {
+function unpackFrame(keys, wire, resp, now) {
   if (!isBuf(wire) || wire.length < MIN_FRAME || wire.length > MIN_FRAME + MAX_FRAME) return null;
-  if (wire[0] !== keys.magic[0] || wire[1] !== keys.magic[1]) return null;
-  const ver = wire[2] >>> 4, mode = wire[2] & 15, flags = wire[3], suite = wire[4];
-  if (ver !== PROTO_VER || mode > MODE_POLICY) return null;
-  if ((flags & FLAG_RESP) !== (expectResp ? FLAG_RESP : 0)) return null;
-  if (suite !== SUITE_AES_GCM && suite !== SUITE_AES_CTR_HMAC && suite !== SUITE_CHACHA_POLY) return null;
-  const n = (wire[5] << 16) | (wire[6] << 8) | wire[7];
-  if (n > MAX_FRAME || wire.length !== MIN_FRAME + n) return null;
-  if (!wire.subarray(8, 20).equals(keys.base)) return null;
-  if (Math.abs(number(now, nowSec()) - wire.readUInt32BE(24)) > MAX_SKEW) return null;
-  const nonce = Buffer.from(wire.subarray(24, 36));
-  const aad = wire.subarray(0, HEADER_SIZE);
-  const ct = wire.subarray(HEADER_SIZE, HEADER_SIZE + n);
-  const tag = wire.subarray(HEADER_SIZE + n);
-  let plain = openAEAD(suite, expectResp ? keys.e2cEnc : keys.c2eEnc, expectResp ? keys.e2cMac : keys.c2eMac, nonce, aad, ct, tag);
-  if (plain === null) return null;
-  if ((flags & FLAG_GZIP) && plain.length) {
-    try { plain = zlib.gunzipSync(plain, { maxOutputLength: MAX_FRAME }); } catch (_) { return null; }
+  const on = wire.subarray(0, NONCE_SZ), il = wire.length - NONCE_SZ - TAG_SZ;
+  const ct = wire.subarray(NONCE_SZ, NONCE_SZ + il), tg = wire.subarray(NONCE_SZ + il);
+  const dir = resp ? 1 : 0, ek = resp ? keys.e2cEnc : keys.c2eEnc, mk = resp ? keys.e2cMac : keys.c2eMac;
+  let inn = null, ms = 0;
+  for (const s of SUITES) { const dec = openAEAD(s, ek, mk, on, buildImplicitAAD(D_SL, dir, s, il, on), ct, tg, false); if (dec !== null && dec.length === il && dec[4] === s) { inn = dec; ms = s; break; } }
+  if (inn === null || inn[0] !== keys.magic[0] || inn[1] !== keys.magic[1]) return null;
+  const v = inn[2] >>> 4, mode = inn[2] & 15, flags = inn[3];
+  if (v !== VER || mode > M_POL || (flags & F_RESP) !== (resp ? F_RESP : 0)) return null;
+  const n = (inn[5] << 16) | (inn[6] << 8) | inn[7];
+  if (n > MAX_FRAME || il !== HDR_SZ + n || !inn.subarray(8, 20).equals(keys.base) || Math.abs(num(now, nowSec()) - inn.readUInt32BE(24)) > SKEW) return null;
+  let pl = bFrom(inn.subarray(HDR_SZ));
+  if ((flags & F_GZ) && pl.length) { try { pl = Z.gunzipSync(pl, { maxOutputLength: MAX_FRAME }); } catch (_) { return null; } }
+  return { mode, flags, suite: ms, endpointID: bFrom(inn.subarray(8, 24)), nonce: bFrom(inn.subarray(24, 36)), traceID: bFrom(inn.subarray(36, 48)), payloadLength: n, plain: pl };
+}
+
+function unpackDuplexUplink(keys, wire) {
+  if (!isBuf(wire) || wire.length < DUP_HDR) return null;
+  const fl = wire.length - DUP_HDR; if (fl !== 0 && fl < 25) return null;
+  const on = wire.subarray(0, NONCE_SZ), ct = wire.subarray(NONCE_SZ, 36), tg = wire.subarray(36, DUP_HDR);
+  for (const s of SUITES) {
+    const dec = openAEAD(s, keys.c2eEnc, keys.c2eMac, on, buildImplicitAAD(D_DUP, 0, s, fl, on), ct, tg, false);
+    if (dec !== null && dec.length === 24) return { channel: dec.subarray(0, 16).toString('hex'), batchSeq: dec.readBigUInt64BE(16), body: wire.subarray(DUP_HDR) };
   }
-  return {
-    mode, flags, suite,
-    endpointID: Buffer.from(wire.subarray(8, 24)),
-    nonce,
-    traceID: Buffer.from(wire.subarray(36, 48)),
-    payloadLength: n,
-    plain,
-  };
+  return null;
 }
 
 class NoOneConnector {
   constructor(psk, siteBaseID, workerSubID, options) {
-    const key = Buffer.from(psk);
-    if (key.length !== 32) fail('PSK must be 32 bytes');
+    const key = bFrom(psk); if (key.length !== 32) fail('PSK must be 32 bytes');
     if (siteBaseID && !isBuf(siteBaseID) && typeof siteBaseID === 'object') { options = siteBaseID; siteBaseID = options.siteBaseID; }
-    const opts = Object.assign({}, options);
-    if (isBuf(workerSubID)) opts.workerSubID = workerSubID;
-    else if (typeof workerSubID === 'number') { opts.runtimeFlags = workerSubID; opts.reactive = (workerSubID & 1) !== 0; }
-    else if (workerSubID && typeof workerSubID === 'object') Object.assign(opts, workerSubID);
-    this.options = opts;
-    this.keys = deriveKeys(key, siteBaseID || opts.siteBaseID);
-    this.endpointID = concat([this.keys.base, opts.workerSubID ? Buffer.from(opts.workerSubID) : rand(4)]);
+    const o = Object.assign({}, options);
+    if (isBuf(workerSubID)) o.workerSubID = workerSubID;
+    else if (typeof workerSubID === 'number') { o.runtimeFlags = workerSubID; o.reactive = (workerSubID & 1) !== 0; }
+    else if (workerSubID && typeof workerSubID === 'object') Object.assign(o, workerSubID);
+    this.options = o; this.keys = deriveKeys(key, siteBaseID || o.siteBaseID);
+    this.endpointID = concat([this.keys.base, o.workerSubID ? bFrom(o.workerSubID) : rand(4)]);
     if (this.endpointID.length !== 16) fail('workerSubID must be 4 bytes');
-    this.bootInstanceID = rand(8).toString('hex');
-    this.replay = new ReplayCache();
-    this.pluginCache = new Map();
-    this.cacheBytes = 0;
-    this.context = requestContext;
-    this.sessions = new Map();
-    this.streamEngine = null;
-    this.streamBridge = null;
-    this.streamEngineDigest = null;
-    this.server = null;
-    this.upgradeGate = null;
-    this.allowedModules = opts.allowedModules ? new Set(opts.allowedModules) : ALLOWED_MODS;
-    this.allowedRoots = opts.allowedRoots || '';
-    this.memoryResident = opts.memoryResident !== false;
-    this.reactive = opts.reactive === true;
-    this.websocketUpgrade = opts.websocketUpgrade === true;
-    this.http2Trailers = opts.http2Trailers === true;
-    this.chunkedStreaming = opts.chunkedStreaming !== false;
+    this.bootInstanceID = rand(8).toString('hex'); this.replay = new ReplayCache(); this.pluginCache = new Map(); this.cacheBytes = 0;
+    this.context = requestContext; this.sessions = new Map();
+    this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.server = null; this.upgradeGate = null;
+    this.allowedModules = o.allowedModules ? new Set(o.allowedModules) : ALLOW_MODS;
+    this.allowedRoots = o.allowedRoots || ''; this.memoryResident = o.memoryResident !== false;
+    this.reactive = o.reactive === true; this.websocketUpgrade = o.websocketUpgrade === true;
+    this.http2Trailers = o.http2Trailers === true; this.chunkedStreaming = o.chunkedStreaming !== false;
   }
-
-  _unpack(wire, now) {
-    const hdr = unpackFrame(this.keys, wire, false, now);
-    if (!hdr) return null;
-    if (!this.replay.accept(hdr.nonce)) return null;
-    return hdr;
+  _unpack(wire, now, o) {
+    const h = unpackFrame(this.keys, wire, false, now); if (!h) return null;
+    const rj = o && o.rejectFlags ? o.rejectFlags : 0, rq = o && o.requireFlags ? o.requireFlags : 0;
+    return ((h.flags & rj) !== 0 || (h.flags & rq) !== rq || !this.replay.accept(h.nonce)) ? null : h;
   }
-
-  _pack(hdr, res, flags, now) {
-    let outFlags = (flags || 0) | FLAG_RESP;
-    if (res && res.status === 'error') outFlags |= FLAG_ERR;
-    let raw = res === null ? Buffer.alloc(0) : encodeMap(res);
-    if (hdr.mode === MODE_UNARY && raw.length >= 1024) {
-      try { const gz = zlib.gzipSync(raw, { level: 1 }); if (gz.length <= (raw.length * 85) / 100) { raw = gz; outFlags |= FLAG_GZIP; } } catch (_) {}
-    }
-    const nonce = Buffer.alloc(12);
-    nonce.writeUInt32BE(number(now, nowSec()) >>> 0, 0);
-    rand(8).copy(nonce, 4);
-    return packFrame(this.keys, this.endpointID, hdr.mode, outFlags, hdr.suite || SUITE_AES_GCM, nonce, hdr.traceID, raw);
+  _pack(h, res, fl, now) {
+    let of = (fl || 0) | F_RESP; if (res && res.status === 'error') of |= F_ERR;
+    let raw = res === null ? B.alloc(0) : encodeMap(res);
+    if (h.mode === M_UNARY && raw.length >= 1024) { try { const gz = Z.gzipSync(raw, { level: 1 }); if (gz.length <= (raw.length * 85) / 100) { raw = gz; of |= F_GZ; } } catch (_) {} }
+    const n = B.alloc(12); n.writeUInt32BE(num(now, nowSec()) >>> 0, 0); rand(8).copy(n, 4);
+    return packFrame(this.keys, this.endpointID, h.mode, of, h.suite || S_GCM, n, h.traceID, raw);
   }
-
   unpackUnary(wire, nowUnix) {
-    const now = number(nowUnix, nowSec()), hdr = this._unpack(wire, now);
-    if (!hdr) return null;
-    if (hdr.mode === MODE_KEEPALIVE) return !hdr.plain.length ? { hdr, req: null, now } : null;
-    if (hdr.mode !== MODE_UNARY && hdr.mode !== MODE_HANDSHAKE) return null;
-    const req = decodeMap(hdr.plain);
-    return req ? { hdr, req, now } : null;
+    const now = num(nowUnix, nowSec()), h = this._unpack(wire, now, { rejectFlags: F_BOOT | F_DUP }); if (!h) return null;
+    if (h.mode === M_KA) return !h.plain.length ? { hdr: h, req: null, now } : null;
+    if (h.mode !== M_UNARY && h.mode !== M_HS) return null;
+    const req = decodeMap(h.plain); return req ? { hdr: h, req, now } : null;
   }
-
-  packUnary(req, res) {
-    if (req.hdr.mode === MODE_KEEPALIVE) return this._pack(req.hdr, null, 0, req.now);
-    res.boot_instance_id = this.bootInstanceID;
-    return this._pack(req.hdr, res, 0, req.now);
-  }
-
-  runCtx(req, fn) { return requestContext.run({ connector: this, header: req.hdr, request: req.req }, fn); }
-
+  packUnary(r, res) { if (r.hdr.mode === M_KA) return this._pack(r.hdr, null, 0, r.now); res.boot_instance_id = this.bootInstanceID; return this._pack(r.hdr, res, 0, r.now); }
+  runCtx(r, fn) { return requestContext.run({ connector: this, header: r.hdr, request: r.req }, fn); }
   handleInboundFrame(wire, nowUnix) {
-    const req = this.unpackUnary(wire, nowUnix);
-    if (!req) return null;
-    if (req.hdr.mode === MODE_KEEPALIVE) return this.packUnary(req, null);
-    let res;
-    try { res = this.runCtx(req, () => this.dispatch(req.req, req.hdr.mode)); }
-    catch (e) { res = errRes('exec_failed', e && e.message ? e.message : String(e)); }
-    return this.packUnary(req, res);
+    const r = this.unpackUnary(wire, nowUnix); if (!r) return null;
+    if (r.hdr.mode === M_KA) return this.packUnary(r, null);
+    let res; try { res = this.runCtx(r, () => this.dispatch(r.req, r.hdr.mode)); } catch (e) { res = errRes('exec_failed', e && e.message ? e.message : String(e)); }
+    return this.packUnary(r, res);
   }
-
   async handleInboundFrameAsync(wire, nowUnix) {
-    if (this.streamBridge) return this.streamBridge.handleUnaryFrame(wire, number(nowUnix, nowSec()));
-    const req = this.unpackUnary(wire, nowUnix);
-    if (!req) return null;
-    if (req.hdr.mode === MODE_KEEPALIVE) return this.packUnary(req, null);
-    let res;
-    try {
-      res = await this.runCtx(req, () => text(req.req.op) === 'plugin_exec' ? this.pluginExecAsync(req.req) : this.dispatch(req.req, req.hdr.mode));
-    } catch (e) { res = errRes('exec_failed', e && e.message ? e.message : String(e)); }
-    return this.packUnary(req, res);
+    if (this.streamBridge) return this.streamBridge.handleUnaryFrame(wire, num(nowUnix, nowSec()));
+    const r = this.unpackUnary(wire, nowUnix); if (!r) return null;
+    if (r.hdr.mode === M_KA) return this.packUnary(r, null);
+    let res; try { res = await this.runCtx(r, () => str(r.req.op) === 'plugin_exec' ? this.pluginExecAsync(r.req) : this.dispatch(r.req, r.hdr.mode)); } catch (e) { res = errRes('exec_failed', e && e.message ? e.message : String(e)); }
+    return this.packUnary(r, res);
   }
-
-  runtimeInfo() {
-    return {
-      language: 'nodejs', version: process.version, container: 'node-eventloop',
-      os: process.platform, arch: process.arch, work_dir: process.cwd(),
-      path_sep: path.sep, worker_model: 'resident', reactive: this.reactive,
-    };
-  }
-
+  runtimeInfo() { return { language: 'nodejs', version: process.version, container: 'node-eventloop', os: process.platform, arch: process.arch, work_dir: process.cwd(), path_sep: path.sep, worker_model: 'resident', reactive: this.reactive }; }
   capabilities() {
     return {
       status: 'ok', boot_instance_id: this.bootInstanceID, runtime: this.runtimeInfo(),
-      capabilities: {
-        memory_resident: this.memoryResident, local_cache_store: this.memoryResident ? 'vm_context' : 'none',
-        websocket_upgrade: this.websocketUpgrade, http2_trailers: this.http2Trailers,
-        chunked_streaming: this.chunkedStreaming, reverse_outbound: false,
-        stream_staged: Boolean(this.streamEngine), host_track: 'nodejs_http', gzip_supported: true,
-      },
-      limits: { max_payload_bytes: MAX_PAYLOAD, max_cache_bytes: MAX_CACHE, max_cached_plugins: MAX_PLUGINS },
-      cached_plugins: Array.from(this.pluginCache.entries()).map(([id, e]) => id + '@' + e.ver),
-      builtin_apis: ['sys.env_probe'],
+      capabilities: { memory_resident: this.memoryResident, local_cache_store: this.memoryResident ? 'vm_context' : 'none', websocket_upgrade: this.websocketUpgrade, http2_trailers: this.http2Trailers, chunked_streaming: this.chunkedStreaming, reverse_outbound: false, stream_staged: Boolean(this.streamEngine), host_track: 'nodejs_http', gzip_supported: true },
+      limits: { max_payload_bytes: MAX_PL, max_cache_bytes: MAX_CACHE, max_cached_plugins: MAX_PLUG },
+      cached_plugins: Array.from(this.pluginCache.entries()).map(([id, e]) => id + '@' + e.ver), builtin_apis: ['sys.env_probe'],
     };
   }
-
   dispatch(req, mode) {
-    if (mode === MODE_HANDSHAKE || text(req.op) === 'handshake') return number(req.ver, 0) === PROTO_VER ? this.capabilities() : errRes('version_mismatch');
-    switch (text(req.op)) {
-      case 'ping': return { status: 'ok', pong: '1', runtime: RUNTIME };
-      case 'echo': return { status: 'ok', runtime: RUNTIME, data: req.data || Buffer.alloc(0), text: req.text, meta: req.meta };
+    if (mode === M_HS || str(req.op) === 'handshake') return num(req.ver, 0) === VER ? this.capabilities() : errRes('version_mismatch');
+    switch (str(req.op)) {
+      case 'ping': return { status: 'ok', pong: '1', runtime: RT };
+      case 'echo': return { status: 'ok', runtime: RT, data: req.data || B.alloc(0), text: req.text, meta: req.meta };
       case 'transport_stage': return this.transportStage(req);
       case 'transport_unstage': return this.transportUnstage();
-      case 'api.call': return this.callAPI(text(req.method), req.args || emptyMap());
+      case 'api.call': return this.callAPI(str(req.method), req.args || emptyMap());
       case 'plugin_load': return this.pluginLoad(req);
       case 'plugin_exec': return this.pluginExec(req);
       case 'plugin_list': return this.pluginList();
@@ -413,270 +265,137 @@ class NoOneConnector {
       default: return errRes('unknown_op');
     }
   }
-
-  callAPI(method) {
-    if (method === 'sys.env_probe') return okRes(this.environmentProbe());
-    return errRes('unknown_api');
-  }
-
+  callAPI(m) { return m === 'sys.env_probe' ? okRes(this.environmentProbe()) : errRes('unknown_api'); }
   environmentProbe() {
-    const rt = this.runtimeInfo(), env = emptyMap();
-    for (const k of ENV_KEYS) if (process.env[k]) env[k] = process.env[k];
-    let total = 0n, free = 0n;
-    try {
-      const st = fs.statfsSync(process.cwd()), bs = BigInt(st.bsize);
-      total = bs * BigInt(st.blocks); free = bs * BigInt(st.bavail);
-    } catch (_) {}
-    return {
-      runtime: rt, language: rt.language, version: rt.version, os: rt.os, arch: rt.arch,
-      work_dir: rt.work_dir, path_sep: rt.path_sep, env, environment: env,
-      memory_bytes: BigInt(process.memoryUsage().rss), free_memory: BigInt(os.freemem()), total_memory: BigInt(os.totalmem()),
-      disk_free_bytes: free, disk_total_bytes: total,
-      mounts: [{ path: path.parse(process.cwd()).root, free_bytes: free, total_bytes: total }], temp_dir: os.tmpdir(),
-    };
+    const rt = this.runtimeInfo(), env = emptyMap(); for (const k of ENV_K) if (process.env[k]) env[k] = process.env[k];
+    let tot = 0n, fr = 0n; try { const st = fs.statfsSync(process.cwd()), bs = BigInt(st.bsize); tot = bs * BigInt(st.blocks); fr = bs * BigInt(st.bavail); } catch (_) {}
+    return { runtime: rt, language: rt.language, version: rt.version, os: rt.os, arch: rt.arch, work_dir: rt.work_dir, path_sep: rt.path_sep, env, environment: env, memory_bytes: BigInt(process.memoryUsage().rss), free_memory: BigInt(os.freemem()), total_memory: BigInt(os.totalmem()), disk_free_bytes: fr, disk_total_bytes: tot, mounts: [{ path: path.parse(process.cwd()).root, free_bytes: fr, total_bytes: tot }], temp_dir: os.tmpdir() };
   }
-
-  validatePlugin(id, ver, payload, digest, sizeCode) {
+  validatePlugin(id, ver, pl, dig, sc) {
     if (!RE_ID.test(id)) throw codedErr('invalid_plugin_id');
     if (!RE_VER.test(ver)) throw codedErr('invalid_plugin_ver');
-    if (!isBuf(payload) || !payload.length || payload.length > MAX_PAYLOAD) throw codedErr(sizeCode || 'invalid_payload');
-    const actual = sha256(payload);
-    if (digest && (!isBuf(digest) || digest.length !== 32 || !safeEq(digest, actual))) throw codedErr('digest_mismatch');
-    return actual;
+    if (!isBuf(pl) || !pl.length || pl.length > MAX_PL) throw codedErr(sc || 'invalid_payload');
+    const act = sha256(pl); if (dig && (!isBuf(dig) || dig.length !== 32 || !safeEq(dig, act))) throw codedErr('digest_mismatch');
+    return act;
   }
-
-  _load(id, ver, payload, digest) {
-    const actual = this.validatePlugin(id, ver, payload, digest, 'invalid_payload');
-    const ex = this.pluginCache.get(id);
-    if (ex && ex.ver === ver && ex.sha256.equals(actual)) {
-      this.pluginCache.delete(id); this.pluginCache.set(id, ex);
-      return { entry: ex, loaded: false };
-    }
-    const entry = this.compile(id, ver, actual, payload);
-    this.putCache(id, entry);
-    return { entry, loaded: true };
+  _load(id, ver, pl, dig) {
+    const act = this.validatePlugin(id, ver, pl, dig, 'invalid_payload'), ex = this.pluginCache.get(id);
+    if (ex && ex.ver === ver && ex.sha256.equals(act)) { this.pluginCache.delete(id); this.pluginCache.set(id, ex); return { entry: ex, loaded: false }; }
+    const entry = this.compile(id, ver, act, pl); this.putCache(id, entry); return { entry, loaded: true };
   }
-
   pluginLoad(req) {
     if (!this.memoryResident) return errRes('cache_unsupported');
-    try {
-      const r = this._load(text(req.plugin_id), text(req.plugin_ver), req.payload, req.sha256);
-      return { status: 'ok', runtime: RUNTIME, plugin_id: r.entry.id, plugin_ver: r.entry.ver, already_loaded: r.loaded ? '0' : '1' };
-    } catch (e) { return errRes(e.code || 'load_failed', e.message); }
+    try { const r = this._load(str(req.plugin_id), str(req.plugin_ver), req.payload, req.sha256); return { status: 'ok', runtime: RT, plugin_id: r.entry.id, plugin_ver: r.entry.ver, already_loaded: r.loaded ? '0' : '1' }; }
+    catch (e) { return errRes(e.code || 'load_failed', e.message); }
   }
-
   preparePluginExec(req) {
-    const id = text(req.plugin_id, 'ephemeral'), ver = text(req.plugin_ver, '0');
-    let entry, cacheHit = false, ephemeral = false;
+    const id = str(req.plugin_id, 'ephemeral'), ver = str(req.plugin_ver, '0'); let entry, cacheHit = false, ephemeral = false;
     if (isBuf(req.payload) && req.payload.length) {
-      if (bool(req.cache) && this.memoryResident) {
-        const r = this._load(id, ver, req.payload, req.sha256); entry = r.entry; cacheHit = !r.loaded;
-      } else {
-        entry = this.compile(id, ver, this.validatePlugin(id, ver, req.payload, req.sha256, 'payload_too_large'), req.payload);
-        ephemeral = true;
-      }
+      if (bool(req.cache) && this.memoryResident) { const r = this._load(id, ver, req.payload, req.sha256); entry = r.entry; cacheHit = !r.loaded; }
+      else { entry = this.compile(id, ver, this.validatePlugin(id, ver, req.payload, req.sha256, 'payload_too_large'), req.payload); ephemeral = true; }
     } else {
-      entry = this.pluginCache.get(id);
-      if (!entry) throw codedErr('plugin_not_staged');
+      entry = this.pluginCache.get(id); if (!entry) throw codedErr('plugin_not_staged');
       if (ver && entry.ver !== ver) throw codedErr('plugin_version_mismatch');
       if (isBuf(req.sha256) && req.sha256.length === 32 && !safeEq(entry.sha256, req.sha256)) throw codedErr('plugin_version_mismatch');
       this.pluginCache.delete(id); this.pluginCache.set(id, entry); cacheHit = true;
     }
-    const args = req.args || emptyMap();
-    if (!isPlainObj(args)) { if (ephemeral) this.closeEntry(entry); throw codedErr('invalid_payload', 'args must be a map'); }
+    const args = req.args || emptyMap(); if (!isObj(args)) { if (ephemeral) this.closeEntry(entry); throw codedErr('invalid_payload', 'args must be a map'); }
     return { id, ver, entry, cacheHit, ephemeral, args, started: Date.now() };
   }
-
-  execPrepared(prep, ms) {
-    const { entry, args } = prep;
-    try { entry.context.__args = args; return entry.invoke.runInContext(entry.context, { timeout: clampMs(ms) }); }
-    finally { entry.context.__args = null; }
-  }
-
-  pluginResp(prep, res) {
-    prep.entry.hits++;
-    return Object.assign(okRes(res), {
-      plugin_id: prep.id, plugin_ver: prep.entry.ver, cache_hit: prep.cacheHit ? '1' : '0',
-      duration_ms: String(Date.now() - prep.started), result: res,
-    });
-  }
-
+  execPrepared(p, ms) { try { p.entry.context.__args = p.args; return p.entry.invoke.runInContext(p.entry.context, { timeout: clampMs(ms) }); } finally { p.entry.context.__args = null; } }
+  pluginResp(p, res) { p.entry.hits++; return Object.assign(okRes(res), { plugin_id: p.id, plugin_ver: p.entry.ver, cache_hit: p.cacheHit ? '1' : '0', duration_ms: String(Date.now() - p.started), result: res }); }
   pluginErr(e) { return errRes(e.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT' ? 'exec_timeout' : e.code || 'exec_failed', e.message); }
-
   pluginExec(req) {
-    let prep;
-    try {
-      prep = this.preparePluginExec(req);
-      const res = this.execPrepared(prep, req.timeout_ms);
-      if (!isPlainObj(res)) throw codedErr('abi_mismatch');
-      return this.pluginResp(prep, res);
-    } catch (e) { return this.pluginErr(e); }
-    finally { if (prep && prep.ephemeral) this.closeEntry(prep.entry); }
+    let p; try { p = this.preparePluginExec(req); const res = this.execPrepared(p, req.timeout_ms); if (!isObj(res)) throw codedErr('abi_mismatch'); return this.pluginResp(p, res); }
+    catch (e) { return this.pluginErr(e); } finally { if (p && p.ephemeral) this.closeEntry(p.entry); }
   }
-
   async pluginExecAsync(req) {
-    let prep, timer;
+    let p, t;
     try {
-      prep = this.preparePluginExec(req);
-      let res = this.execPrepared(prep, req.timeout_ms);
-      if (res && typeof res.then === 'function') {
-        const deadline = new Promise((_, rej) => {
-          timer = setTimeout(() => rej(codedErr('exec_timeout')), clampMs(req.timeout_ms));
-          timer.unref();
-        });
-        res = await Promise.race([res, deadline]);
-      }
-      if (!isPlainObj(res)) throw codedErr('abi_mismatch');
-      return this.pluginResp(prep, res);
-    } catch (e) { return this.pluginErr(e); }
-    finally { if (timer) clearTimeout(timer); if (prep && prep.ephemeral) this.closeEntry(prep.entry); }
+      p = this.preparePluginExec(req); let res = this.execPrepared(p, req.timeout_ms);
+      if (res && typeof res.then === 'function') { res = await Promise.race([res, new Promise((_, rej) => { t = setTimeout(() => rej(codedErr('exec_timeout')), clampMs(req.timeout_ms)); t.unref(); })]); }
+      if (!isObj(res)) throw codedErr('abi_mismatch'); return this.pluginResp(p, res);
+    } catch (e) { return this.pluginErr(e); } finally { if (t) clearTimeout(t); if (p && p.ephemeral) this.closeEntry(p.entry); }
   }
-
   pluginList() {
-    const list = Array.from(this.pluginCache.values());
-    return {
-      status: 'ok', runtime: RUNTIME, cache_mode: this.memoryResident ? 'vm_context' : 'none',
-      cache_count: this.pluginCache.size, cache_cap: MAX_PLUGINS, cache_bytes: this.cacheBytes,
-      cache_max_bytes: MAX_CACHE, max_payload_bytes: MAX_PAYLOAD,
-      plugins: list.map((e) => e.id + '@' + e.ver),
-      plugin_details: list.map((e) => ({ plugin_id: e.id, plugin_ver: e.ver, hits: e.hits, size: e.size, sha256: e.sha256.toString('hex') })),
-    };
+    const l = Array.from(this.pluginCache.values());
+    return { status: 'ok', runtime: RT, cache_mode: this.memoryResident ? 'vm_context' : 'none', cache_count: this.pluginCache.size, cache_cap: MAX_PLUG, cache_bytes: this.cacheBytes, cache_max_bytes: MAX_CACHE, max_payload_bytes: MAX_PL, plugins: l.map((e) => e.id + '@' + e.ver), plugin_details: l.map((e) => ({ plugin_id: e.id, plugin_ver: e.ver, hits: e.hits, size: e.size, sha256: e.sha256.toString('hex') })) };
   }
-
-  evict(id, entry) { this.pluginCache.delete(id); this.cacheBytes -= entry.size; this.closeEntry(entry); }
-
+  evict(id, e) { this.pluginCache.delete(id); this.cacheBytes -= e.size; this.closeEntry(e); }
   pluginUnload(req) {
-    const id = text(req.plugin_id); let count = 0;
-    if (id === '*') {
-      count = this.pluginCache.size;
-      for (const e of this.pluginCache.values()) this.closeEntry(e);
-      this.pluginCache.clear(); this.cacheBytes = 0;
-    } else if (this.pluginCache.has(id)) { this.evict(id, this.pluginCache.get(id)); count = 1; }
-    return { status: 'ok', runtime: RUNTIME, unloaded: count };
+    const id = str(req.plugin_id); let n = 0;
+    if (id === '*') { n = this.pluginCache.size; for (const e of this.pluginCache.values()) this.closeEntry(e); this.pluginCache.clear(); this.cacheBytes = 0; }
+    else if (this.pluginCache.has(id)) { this.evict(id, this.pluginCache.get(id)); n = 1; }
+    return { status: 'ok', runtime: RT, unloaded: n };
   }
-
-  compile(id, ver, digest, payload) {
-    const allowed = this.allowedModules, timers = new Set(), noop = () => {};
-    const requireAllowed = (name) => {
-      const norm = String(name).replace(/^node:/, '');
-      if (!allowed.has(norm)) fail('module not allowed: ' + name);
-      return require(norm === 'sqlite' ? 'node:sqlite' : norm);
-    };
-    const sandbox = {
+  compile(id, ver, dig, pl) {
+    const al = this.allowedModules, ts = new Set(), noop = () => {};
+    const rq = (nm) => { const n = String(nm).replace(/^node:/, ''); if (!al.has(n)) fail('module not allowed: ' + nm); return require(n === 'sqlite' ? 'node:sqlite' : n); };
+    const sb = {
       Buffer, TextEncoder, TextDecoder, URL, process, queueMicrotask, __requestContext: requestContext,
       console: { log: noop, warn: noop, error: noop, info: noop, debug: noop },
-      setTimeout(cb, d, ...a) {
-        let t; t = setTimeout((...v) => { timers.delete(t); cb(...v); }, Math.max(0, Math.min(MAX_TIMEOUT, Number(d) || 0)), ...a);
-        t.unref(); timers.add(t); return t;
-      },
-      clearTimeout(t) { clearTimeout(t); timers.delete(t); },
-      setInterval(cb, d, ...a) {
-        const t = setInterval(cb, Math.max(1, Math.min(MAX_TIMEOUT, Number(d) || 0)), ...a);
-        t.unref(); timers.add(t); return t;
-      },
-      clearInterval(t) { clearInterval(t); timers.delete(t); },
+      setTimeout(cb, d, ...a) { let t; t = setTimeout((...v) => { ts.delete(t); cb(...v); }, Math.max(0, Math.min(MAX_MS, Number(d) || 0)), ...a); t.unref(); ts.add(t); return t; },
+      clearTimeout(t) { clearTimeout(t); ts.delete(t); },
+      setInterval(cb, d, ...a) { const t = setInterval(cb, Math.max(1, Math.min(MAX_MS, Number(d) || 0)), ...a); t.unref(); ts.add(t); return t; },
+      clearInterval(t) { clearInterval(t); ts.delete(t); },
       __args: null, __execFn: null, __closeFn: null,
     };
-    const ctx = vm.createContext(sandbox), mod = { exports: {} };
-    new vm.Script('(function(exports, require, module){"use strict";\n' + payload.toString('utf8') + '\n})', { filename: 'ext:' + id }).runInContext(ctx, { timeout: 2000 })(mod.exports, requireAllowed, mod);
-    const exp = mod.exports;
-    const execFn = typeof exp === 'function' ? exp : exp && typeof exp.exec === 'function' ? exp.exec.bind(exp) : null;
-    if (!execFn) throw codedErr('abi_mismatch');
-    ctx.__execFn = execFn;
-    ctx.__closeFn = exp && typeof exp.close === 'function' ? exp.close.bind(exp) : null;
-    return { id, ver, sha256: digest, size: payload.length, hits: 0, timers, context: ctx, exported: exp, invoke: new vm.Script('__execFn(__args)'), close: new vm.Script('if(__closeFn)__closeFn()') };
+    const ctx = vm.createContext(sb), mod = { exports: {} };
+    new vm.Script('(function(exports, require, module){"use strict";\n' + pl.toString('utf8') + '\n})', { filename: 'ext:' + id }).runInContext(ctx, { timeout: 2000 })(mod.exports, rq, mod);
+    const ex = mod.exports, fn = typeof ex === 'function' ? ex : ex && typeof ex.exec === 'function' ? ex.exec.bind(ex) : null;
+    if (!fn) throw codedErr('abi_mismatch');
+    ctx.__execFn = fn; ctx.__closeFn = ex && typeof ex.close === 'function' ? ex.close.bind(ex) : null;
+    return { id, ver, sha256: dig, size: pl.length, hits: 0, timers: ts, context: ctx, exported: ex, invoke: new vm.Script('__execFn(__args)'), close: new vm.Script('if(__closeFn)__closeFn()') };
   }
-
-  putCache(id, entry) {
-    const old = this.pluginCache.get(id);
-    if (old) this.evict(id, old);
-    while (this.pluginCache.size && (this.pluginCache.size >= MAX_PLUGINS || this.cacheBytes + entry.size > MAX_CACHE)) {
-      const oldest = this.pluginCache.keys().next().value;
-      this.evict(oldest, this.pluginCache.get(oldest));
-    }
-    this.pluginCache.set(id, entry); this.cacheBytes += entry.size;
+  putCache(id, e) {
+    const old = this.pluginCache.get(id); if (old) this.evict(id, old);
+    while (this.pluginCache.size && (this.pluginCache.size >= MAX_PLUG || this.cacheBytes + e.size > MAX_CACHE)) { const k = this.pluginCache.keys().next().value; this.evict(k, this.pluginCache.get(k)); }
+    this.pluginCache.set(id, e); this.cacheBytes += e.size;
   }
-
-  closeEntry(entry) {
-    for (const t of entry.timers) { clearTimeout(t); clearInterval(t); }
-    entry.timers.clear();
-    try { entry.close.runInContext(entry.context, { timeout: 1000 }); } catch (_) {}
-    entry.context.__execFn = null; entry.context.__closeFn = null;
-  }
-
-  attachServer(server) {
-    if (!server || typeof server.on !== 'function' || typeof server.removeListener !== 'function') throw new TypeError('server is required');
-    this.server = server; this.websocketUpgrade = true; this.chunkedStreaming = true;
-    this.http2Trailers = this.http2Trailers || server.constructor.name === 'Http2Server' || server.constructor.name === 'Http2SecureServer';
+  closeEntry(e) { for (const t of e.timers) { clearTimeout(t); clearInterval(t); } e.timers.clear(); try { e.close.runInContext(e.context, { timeout: 1000 }); } catch (_) {} e.context.__execFn = null; e.context.__closeFn = null; }
+  attachServer(srv) {
+    if (!srv || typeof srv.on !== 'function' || typeof srv.removeListener !== 'function') throw new TypeError('server is required');
+    this.server = srv; this.websocketUpgrade = true; this.chunkedStreaming = true;
+    this.http2Trailers = this.http2Trailers || srv.constructor.name === 'Http2Server' || srv.constructor.name === 'Http2SecureServer';
     if (this.streamBridge) this.streamBridge.mount();
-    return server;
+    return srv;
   }
-
-  setUpgradeGate(gate) { this.upgradeGate = typeof gate === 'function' ? gate : null; }
-  streamNonce() { const h = Buffer.alloc(4); h.writeUInt32BE(nowSec()); return concat([h, rand(8)]); }
-  streamError(code) { return errRes(code); }
-  streamPack(mode, flags, suite, nonce, traceID, plain) { return packFrame(this.keys, this.endpointID, mode, flags | FLAG_RESP, suite || SUITE_AES_GCM, nonce, traceID, plain); }
-  streamUnpack(wire, now) { return this._unpack(wire, now); }
-  deriveSessionKeys(clientSalt, serverSalt, suite) { return deriveSessionKeys(this.keys.prk, clientSalt, serverSalt, suite); }
-  sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce) { return sealAEAD(suite, encKey, macKey, nonce, aad, plain, bindNonce); }
-  openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce) { return openAEAD(suite, encKey, macKey, nonce, aad, ct, tag, bindNonce); }
-  streamDecode(raw) { return decodeNTLV(raw, true); }
-  streamEncode(map) { return encodeMap(map); }
-  streamDispatch(req, hdr) { return requestContext.run({ connector: this, header: hdr, request: req }, () => this.dispatch(req, hdr.mode)); }
-
+  setUpgradeGate(g) { this.upgradeGate = typeof g === 'function' ? g : null; }
+  streamNonce() { const h = B.alloc(4); h.writeUInt32BE(nowSec()); return concat([h, rand(8)]); }
+  streamError(c) { return errRes(c); }
+  streamPack(m, fl, s, n, t, pl) { return packFrame(this.keys, this.endpointID, m, fl | F_RESP, s || S_GCM, n, t, pl); }
+  streamUnpack(w, now, o) { return this._unpack(w, now, o); }
+  unpackDuplexUplink(w) { return unpackDuplexUplink(this.keys, w); }
+  deriveDuplexInitLenMask(cs) { return deriveDuplexInitLenMask(this.keys.prk, cs); }
+  deriveSessionKeys(cs, ss, s) { return deriveSessionKeys(this.keys.prk, cs, ss, s); }
+  sealAEAD(s, ek, mk, n, a, p, b) { return sealAEAD(s, ek, mk, n, a, p, b); }
+  openAEAD(s, ek, mk, n, a, c, t, b) { return openAEAD(s, ek, mk, n, a, c, t, b); }
+  streamDecode(r) { return decodeNTLV(r, true); }
+  streamEncode(m) { return encodeMap(m); }
+  streamDispatch(req, h) { return requestContext.run({ connector: this, header: h, request: req }, () => this.dispatch(req, h.mode)); }
   transportStage(req) {
     if (!this.memoryResident) return errRes('capability_unsupported');
-    const payload = req.mux_payload, digest = req.mux_sha256;
-    if (!isBuf(payload) || !payload.length || payload.length > MAX_FRAME || !isBuf(digest) || digest.length !== 32 || !safeEq(digest, sha256(payload))) {
-      return errRes('digest_mismatch');
-    }
-    if (this.streamEngine && this.streamEngineDigest && safeEq(this.streamEngineDigest, digest)) {
-      return this.transportResult(true);
-    }
-    let loaded = null;
-    const prevEngine = this.streamEngine;
-    const prevUpgrades = this.server ? this.server.rawListeners('upgrade').map((fn) => ({ once: typeof fn.listener === 'function', fn: fn.listener || fn })) : [];
+    const pl = req.mux_payload, dg = req.mux_sha256;
+    if (!isBuf(pl) || !pl.length || pl.length > MAX_FRAME || !isBuf(dg) || dg.length !== 32 || !safeEq(dg, sha256(pl))) return errRes('digest_mismatch');
+    if (this.streamEngine && this.streamEngineDigest && safeEq(this.streamEngineDigest, dg)) return this.transportResult(true);
+    let ld = null; const prev = this.streamEngine;
+    const prevUp = this.server ? this.server.rawListeners('upgrade').map((fn) => ({ once: typeof fn.listener === 'function', fn: fn.listener || fn })) : [];
     try {
-      const mod = { exports: {} };
-      const requireAllowed = (name) => {
-        const norm = String(name).replace(/^node:/, '');
-        if (!MUX_MODS.has(norm)) fail('module not allowed');
-        return require(norm);
-      };
-      new vm.Script('(function(module,exports,require,owner){' + payload.toString('utf8') + '\n})', { filename: 'ext:mux' }).runInThisContext({ timeout: 2000 })(mod, mod.exports, requireAllowed, this);
-      loaded = mod.exports;
-      if (!loaded || typeof loaded.mount !== 'function' || typeof loaded.unmount !== 'function' || typeof loaded.handleUnaryFrame !== 'function') fail('invalid stream extension');
-      if (prevEngine) {
-        this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear();
-        try { prevEngine.unmount(); } catch (_) {}
-      }
-      loaded.mount();
-      this.streamBridge = loaded; this.streamEngine = loaded; this.streamEngineDigest = Buffer.from(digest);
+      const mod = { exports: {} }, rq = (nm) => { const n = String(nm).replace(/^node:/, ''); if (!MUX_MODS.has(n)) fail('module not allowed'); return require(n); };
+      new vm.Script('(function(module,exports,require,owner){' + pl.toString('utf8') + '\n})', { filename: 'ext:mux' }).runInThisContext({ timeout: 2000 })(mod, mod.exports, rq, this);
+      ld = mod.exports; if (!ld || typeof ld.mount !== 'function' || typeof ld.unmount !== 'function' || typeof ld.handleUnaryFrame !== 'function') fail('invalid stream extension');
+      if (prev) { this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear(); try { prev.unmount(); } catch (_) {} }
+      ld.mount(); this.streamBridge = ld; this.streamEngine = ld; this.streamEngineDigest = bFrom(dg);
       return this.transportResult(true);
     } catch (err) {
-      if (loaded) try { loaded.unmount(true); } catch (_) {}
+      if (ld) try { ld.unmount(true); } catch (_) {}
       this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null;
-      if (this.server) {
-        this.server.removeAllListeners('upgrade');
-        for (const item of prevUpgrades) item.once ? this.server.once('upgrade', item.fn) : this.server.on('upgrade', item.fn);
-      }
+      if (this.server) { this.server.removeAllListeners('upgrade'); for (const x of prevUp) x.once ? this.server.once('upgrade', x.fn) : this.server.on('upgrade', x.fn); }
       return errRes('stage_failed', err && err.message);
     }
   }
-
-  transportUnstage() {
-    const engine = this.streamEngine;
-    this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear();
-    if (engine) engine.unmount();
-    return this.transportResult(false);
-  }
-
-  transportResult(staged) {
-    return { status: 'ok', runtime: RUNTIME, stream_staged: staged, capabilities: Object.assign({}, this.capabilities().capabilities) };
-  }
+  transportUnstage() { const e = this.streamEngine; this.streamEngine = null; this.streamBridge = null; this.streamEngineDigest = null; this.sessions.clear(); if (e) e.unmount(); return this.transportResult(false); }
+  transportResult(st) { return { status: 'ok', runtime: RT, stream_staged: st, capabilities: Object.assign({}, this.capabilities().capabilities) }; }
 }
 
-module.exports = {
-  NoOneConnector, encodeNTLV, decodeNTLV, encodeMap, decodeMap,
-  packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD, requestContext,
-};
+module.exports = { NoOneConnector, encodeNTLV, decodeNTLV, encodeMap, decodeMap, packFrame, unpackFrame, unpackDuplexUplink, deriveKeys, deriveSessionKeys, deriveDuplexInitLenMask, buildImplicitAAD, sealAEAD, openAEAD, requestContext };

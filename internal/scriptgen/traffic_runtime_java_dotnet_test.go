@@ -987,8 +987,8 @@ public interface JspPage {
 		t.Helper()
 		digest := sha256.Sum256(raw)
 		plain := make([]byte, 56+len(fqcn)+len(raw))
-		copy(plain[0:5], "NNBS\x04")
-		plain[4] = 4
+		copy(plain[0:5], "NNBS\x05")
+		plain[4] = 5
 		plain[5] = 1
 		plain[6] = 0
 		plain[7] = byte(len(fqcn))
@@ -1007,7 +1007,7 @@ public interface JspPage {
 		if err != nil {
 			t.Fatalf("unpack stage response for %s: %v", path, err)
 		}
-		if header.Flags&envelope.FlagBootstrap == 0 || string(responsePlain) != "NNBS\x04\x01\x00\x00" {
+		if header.Flags&envelope.FlagBootstrap == 0 || string(responsePlain) != "NNBS\x05\x01\x00\x00" {
 			t.Fatalf("stage response for %s = flags=%#x plain=%x", path, header.Flags, responsePlain)
 		}
 	}
@@ -1184,7 +1184,7 @@ public interface JspPage {
 		t.Fatalf("cold start challenge unpack: %v", err)
 	}
 	if coldHeader.Flags&envelope.FlagBootstrap == 0 || len(coldResponse) != 24 ||
-		string(coldResponse[:5]) != "NNBS\x04" || coldResponse[5] != 1 {
+		string(coldResponse[:5]) != "NNBS\x05" || coldResponse[5] != 1 {
 		t.Fatalf("destroyed page did not return cold-start challenge: flags=%#x plain=%x", coldHeader.Flags, coldResponse)
 	}
 	assertContextClean()
@@ -1869,7 +1869,7 @@ public final class JspHttpDuplexHarness {
 			t.Errorf("decode request frame: %v", err)
 			return nil, nil
 		}
-		if len(wire) >= 24 && bytes.Equal(wire[:2], keys.Magic[:]) && wire[2] == 0x3f && wire[3] == 0x40 {
+		if _, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, wire); upErr == nil {
 			return nil, map[string]any{"op": "duplex_up"}
 		}
 		header, plain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{NowUnix: uint32(time.Now().Unix())})

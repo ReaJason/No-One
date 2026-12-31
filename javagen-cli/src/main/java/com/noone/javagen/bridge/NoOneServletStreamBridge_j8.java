@@ -23,9 +23,10 @@ import java.util.Map;
  * gRPC H2/Web, and NNEP/4.0 zero-double-encryption binary pipelined HTTPDuplex.
  */
 public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
-    private static final int MIN_STATELESS_FRAME = 64;
+    private static final int MIN_STATELESS_FRAME = 76;
+    private static final int MIN_DUPLEX_UP_FRAME = 52;
     private static final int MIN_FRAME = 25;
-    private static final int MAX_FRAME = 1048640;
+    private static final int MAX_FRAME = 1048652;
     private static final int MODE_UPGRADE = 1;
     private static final int MODE_DUPLEX = 2;
     private static final int MODE_GRPC = 3;
@@ -85,7 +86,7 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
         HttpServletRequest req = (HttpServletRequest) value;
         String upgrade = req.getHeader("X-NNEP-Upgrade");
         String contentType = req.getContentType();
-        return (upgrade != null && upgrade.length() >= 86)
+        return (upgrade != null && upgrade.length() >= 102)
                 || (contentType != null && (contentType.startsWith("application/grpc+nnep")
                 || contentType.startsWith("application/grpc-web+nnep")));
     }
@@ -107,9 +108,7 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
 
     private void handleStream(HttpServletRequest req, HttpServletResponse resp) throws Exception {
         byte[] upgradeWire = decodeBase64Url(req.getHeader("X-NNEP-Upgrade"));
-        byte[][] upgradeResponse = new byte[1][];
-        if (!validUpgrade(upgradeWire) || !invokeUnary(upgradeWire, upgradeResponse)
-                || (upgradeResponse[0][2] & 15) != MODE_UPGRADE) {
+        if (!verifyUpgrade(upgradeWire)) {
             writeResponse(resp, HttpServletResponse.SC_FORBIDDEN, null);
             return;
         }
@@ -189,21 +188,27 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
         if (!(request instanceof HttpServletRequest) || !(response instanceof HttpServletResponse)) return false;
         try {
             int now = (int) (System.currentTimeMillis() / 1000L);
-            if (connector.equals(new Object[]{"_is_duplex_up", wire})) {
-                String chHex = bytesToHex(wire, 0, 16);
-                Object[] st = (Object[]) muxBridges.get(chHex);
-                if (st != null) touch(st);
-                if (!connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now)})) {
-                    return false;
+            Object[] chOut = new Object[1];
+            if (wire.length >= MIN_DUPLEX_UP_FRAME) {
+                boolean duplexUp = connector.equals(new Object[]{"mux_duplex_up", wire, Integer.valueOf(now), chOut});
+                if (duplexUp) {
+                    String chHex = chOut[0] instanceof String ? (String) chOut[0] : null;
+                    Object[] st = chHex == null ? null : (Object[]) muxBridges.get(chHex);
+                    if (st != null) touch(st);
+                    int ackStatus = (st != null && rawBinary(st) && (status(format) <= 0 || status(format) == 200))
+                            ? HttpServletResponse.SC_NO_CONTENT : 200;
+                    writeResponse((HttpServletResponse) response, ackStatus, null);
+                    ack[0] = null;
+                    return true;
                 }
-                int ackStatus = (st != null && rawBinary(st) && (status(format) <= 0 || status(format) == 200))
-                        ? HttpServletResponse.SC_NO_CONTENT : 200;
-                writeResponse((HttpServletResponse) response, ackStatus, null);
-                ack[0] = null;
-                return true;
+                if (chOut[0] != null) {
+                    writeResponse((HttpServletResponse) response, HttpServletResponse.SC_FORBIDDEN, null);
+                    ack[0] = null;
+                    return true;
+                }
             }
             if (wire.length < MIN_STATELESS_FRAME) return false;
-            openDuplex(wire, now, (HttpServletResponse) response, format);
+            if (!openDuplex(wire, now, (HttpServletResponse) response, format)) return false;
             ack[0] = null;
             return true;
         } catch (Throwable error) {
@@ -244,19 +249,18 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
     private static String[] headers(Object[] format) { return (String[]) format[FMT_HEADERS]; }
     private static int status(Object[] format) { return ((Number) format[FMT_STATUS]).intValue(); }
 
-    private void openDuplex(byte[] wire, int now, HttpServletResponse resp, Object[] format) throws Exception {
+    private boolean openDuplex(byte[] wire, int now, HttpServletResponse resp, Object[] format) throws Exception {
         Object[] state = new Object[]{null, resp, Integer.valueOf(MODE_DUPLEX), Boolean.FALSE, format, new ArrayList(), null,
                 Long.valueOf(System.currentTimeMillis()), Boolean.FALSE};
         Object writer = registerWriter(state);
-        Object[] rawOut = new Object[2];
+        boolean formatAllowsRaw = "raw_body".equalsIgnoreCase(carrier(format)) && "raw".equalsIgnoreCase(encoding(format));
+        Object[] rawOut = new Object[]{Boolean.valueOf(formatAllowsRaw), null};
         if (!connector.equals(new Object[]{"mux_open_duplex", wire, Integer.valueOf(now), state, writer, rawOut})
                 || !(state[ST_SESSION_ID] instanceof String)) {
             closeState(state);
-            throw new IOException("duplex mux_open_duplex rejected");
+            return false;
         }
-        boolean raw = Boolean.TRUE.equals(rawOut[0])
-                && "raw_body".equalsIgnoreCase(carrier(format))
-                && "raw".equalsIgnoreCase(encoding(format));
+        boolean raw = Boolean.TRUE.equals(rawOut[0]) && formatAllowsRaw;
         state[ST_RAW_BINARY] = Boolean.valueOf(raw);
         String channelKey = rawOut[1] instanceof String ? (String) rawOut[1] : sessionId(state);
         synchronized (muxBridges) {
@@ -290,6 +294,7 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
                 resp.flushBuffer();
             }
             awaitMux(state);
+            return true;
         } finally {
             detachMux(state, channelKey);
         }
@@ -719,9 +724,15 @@ public final class NoOneServletStreamBridge_j8 implements InvocationHandler {
         connector = null;
     }
 
-    private static boolean validUpgrade(byte[] wire) {
-        return wire != null && wire.length >= MIN_STATELESS_FRAME && wire.length <= MAX_FRAME
-                && ((wire[2] >>> 4) & 15) == 4 && (wire[2] & 15) == 1 && (wire[3] & 1) == 0;
+    private boolean verifyUpgrade(byte[] wire) {
+        if (wire == null || wire.length < MIN_STATELESS_FRAME || wire.length > MAX_FRAME || connector == null) return false;
+        Object[] out = new Object[1];
+        if (!connector.equals(new Object[]{"_unpack", wire, Boolean.FALSE,
+                Integer.valueOf((int) (System.currentTimeMillis() / 1000L)), null, out}) || !(out[0] instanceof Object[])) {
+            return false;
+        }
+        Object[] frame = (Object[]) out[0];
+        return ((Integer) frame[0]).intValue() == MODE_UPGRADE && ((((Integer) frame[1]).intValue()) & 0x61) == 0;
     }
 
     private static byte[] decodeBase64Url(String s) {

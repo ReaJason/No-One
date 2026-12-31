@@ -150,10 +150,10 @@ func TestStageOrInlineMultiChunkAndRetry(t *testing.T) {
 		if total < 2 {
 			return nil, errors.New("payload was not split")
 		}
-		ack := []byte("NNBS\x04\x00\x00\x00")
+		ack := []byte("NNBS\x05\x00\x00\x00")
 		if index == total-1 {
 			staged = true
-			ack = []byte("NNBS\x04\x01\x00\x00")
+			ack = []byte("NNBS\x05\x01\x00\x00")
 		} else {
 			binary.BigEndian.PutUint16(ack[6:8], index+1)
 		}
@@ -270,11 +270,11 @@ func sealTestResponse(t *testing.T, keys envelope.DerivedKeys, epID [envelope.En
 }
 
 func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
-	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 4, 0xff}, []byte("digest_mismatch")...))
+	err := stageRejection(append([]byte{'N', 'N', 'B', 'S', 5, 0xff}, []byte("digest_mismatch")...))
 	if !errors.Is(err, ErrBootstrapRejected) || !strings.Contains(err.Error(), "digest_mismatch") {
 		t.Fatalf("stageRejection = %v, want ErrBootstrapRejected with digest_mismatch", err)
 	}
-	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 4, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
+	if err := stageRejection([]byte{'N', 'N', 'B', 'S', 5, 0x00, 'x'}); !errors.Is(err, ErrInvalidStageAck) {
 		t.Fatalf("invalid status error = %v, want ErrInvalidStageAck", err)
 	}
 
@@ -299,7 +299,7 @@ func TestStageRejectionAndConcurrentEarlyCompletion(t *testing.T) {
 		}
 		if reqHdr.Flags&envelope.FlagBootstrap != 0 {
 			stageFrames++
-			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
+			return sealTestResponse(t, keys, reqHdr.EndpointID, reqHdr, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}), nil
 		}
 		if string(plain) != "hello" || reqHdr.EndpointID != epID {
 			return nil, errors.New("retried business frame lost payload or WorkerSubID")
@@ -363,7 +363,7 @@ func TestExchangeChunkedFrameRoundTrip(t *testing.T) {
 		receivedChunks++
 		reassembled[index] = append([]byte(nil), plain[StageHeadSize:]...)
 		if index+1 < total {
-			ack := []byte{'N', 'N', 'B', 'S', 4, 0, 0, 0}
+			ack := []byte{'N', 'N', 'B', 'S', 5, 0, 0, 0}
 			binary.BigEndian.PutUint16(ack[6:8], index+1)
 			return sealTestResponseFlags(t, keys, epID, outerHdr, FlagStageAck, ack), nil
 		}
@@ -515,7 +515,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 					return nil, errors.New("expected stage chunk")
 				}
 				stageRounds++
-				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
+				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}), nil
 			}
 			if !bytes.Equal(plain, businessPlain) {
 				return nil, errors.New("business retry payload changed")
@@ -573,14 +573,14 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 				if index == 1 && !rejectedOnce {
 					rejectedOnce = true
 					chunkRetryCount++
-					return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse|envelope.FlagBootstrap|envelope.FlagError, []byte("NNBS\x04\xffchunk_invalid")), nil
+					return sealTestResponseFlags(t, keys, epID, hdr, envelope.FlagResponse|envelope.FlagBootstrap|envelope.FlagError, []byte("NNBS\x05\xffchunk_invalid")), nil
 				}
 				if index == 1 {
 					chunkRetryCount++
 				}
-				ack := []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}
+				ack := []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}
 				if index+1 < total {
-					ack = []byte{'N', 'N', 'B', 'S', 4, 0, 0, 0}
+					ack = []byte{'N', 'N', 'B', 'S', 5, 0, 0, 0}
 					binary.BigEndian.PutUint16(ack[6:8], index+1)
 				}
 				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, ack), nil
@@ -628,13 +628,13 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 			if hdr.Flags&envelope.FlagBootstrap != 0 {
 				stageCalls++
 				if binary.BigEndian.Uint16(plain[16:18]) == 0 && stageCalls == 1 {
-					return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
+					return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}), nil
 				}
 				index := binary.BigEndian.Uint16(plain[16:18])
 				total := binary.BigEndian.Uint16(plain[18:20])
-				ack := []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}
+				ack := []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}
 				if index+1 < total {
-					ack = []byte{'N', 'N', 'B', 'S', 4, 0, 0, 0}
+					ack = []byte{'N', 'N', 'B', 'S', 5, 0, 0, 0}
 					binary.BigEndian.PutUint16(ack[6:8], index+1)
 				}
 				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, ack), nil
@@ -682,7 +682,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 				return nil, err
 			}
 			if hdr.Flags&envelope.FlagBootstrap != 0 {
-				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
+				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}), nil
 			}
 			return sealTestResponseFlags(t, keys, epID, hdr, FlagChallenge, bootstrapChallengePlain(RuntimeNodeJS, boot1)), nil
 		}
@@ -713,7 +713,7 @@ func TestStageOrInlineMultiNodeSiblingRecoveryAndBounds(t *testing.T) {
 				return nil, err
 			}
 			if hdr.Flags&envelope.FlagBootstrap != 0 {
-				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}), nil
+				return sealTestResponseFlags(t, keys, epID, hdr, FlagStageAck, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}), nil
 			}
 			rounds++
 			boot := [8]byte{byte(rounds + 10)}

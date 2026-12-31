@@ -83,20 +83,20 @@ class NoOneServletPluginStreamRegressionTest {
             Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                     PSK, SITE_BASE_ID, clientSalt, hsList.get(0));
             Request upload = NoOneServletStreamRegressionTest.request(null);
-            setUpload(upload, Nnep2TestVectors.duplexUpBinary(token, 0L,
+            setUpload(upload, Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, 0L,
                     sess.packC2E(2, 0, 1, downloadOpen(source))));
             ByteArrayOutputStream ackBody = new ByteArrayOutputStream();
             assertEquals(200, invokeUpload(handle, adapter, upload, ackBody));
             assertEquals(0, ackBody.size());
             List<byte[]> frames = waitForSseFrames(downstream, 3);
-            assertEquals(1, frames.get(0)[2] & 15);
+            assertEquals(1, Nnep2TestVectors.unpackResponseFrame(frames.get(0), PSK, SITE_BASE_ID).mode);
             Nnep2TestVectors.StatefulFrame f1 = sess.unpackE2C(frames.get(1));
             assertEquals(3, f1.mode);
             assertArrayEquals(content, f1.payload);
             Nnep2TestVectors.StatefulFrame f2 = sess.unpackE2C(frames.get(2));
             assertEquals(5, f2.mode);
 
-            setUpload(upload, Nnep2TestVectors.duplexUpBinary(token, 1L, new byte[]{0, 0, 0, 1, 0}));
+            setUpload(upload, Nnep2TestVectors.duplexUpBinary(PSK, SITE_BASE_ID, token, 1L, new byte[]{0, 0, 0, 1, 0}));
             assertEquals(403, invokeUpload(handle, adapter, upload, new ByteArrayOutputStream()));
             opening.join(2000);
             assertFalse(opening.isAlive());
@@ -138,7 +138,7 @@ class NoOneServletPluginStreamRegressionTest {
         Thread opening = invokeAsync(handle, adapter, request, response, openingError);
         try {
             List<Record> hsRecords = waitForRecords(downstream, true, 1);
-            assertEquals(1, hsRecords.get(0).payload[2] & 15);
+            assertEquals(1, Nnep2TestVectors.unpackResponseFrame(hsRecords.get(0).payload, PSK, SITE_BASE_ID).mode);
             Nnep2TestVectors.SessionState sess = Nnep2TestVectors.SessionState.fromHandshakeResponse(
                     PSK, SITE_BASE_ID, clientSalt, hsRecords.get(0).payload);
             pipeOut.write(grpcRecord(sess.packC2E(2, 0, 1, downloadOpen(source))));

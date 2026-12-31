@@ -1782,12 +1782,12 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if len(wire) >= 24 && wire[0] == keys.Magic[0] && wire[1] == keys.Magic[1] && wire[2] == 0x3F && wire[3] == 0x40 {
+		if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, wire); upErr == nil {
 			control := testDuplexControl{
 				op:        "duplex_up",
-				channel:   hex.EncodeToString(wire[:16]),
-				batchSeq:  binary.BigEndian.Uint64(wire[16:24]),
-				rawFrames: append([]byte(nil), wire[24:]...),
+				channel:   hex.EncodeToString(chID[:]),
+				batchSeq:  batchSeq,
+				rawFrames: append([]byte(nil), wire[envelope.DuplexUplinkHeaderSize:]...),
 			}
 			handleTestHTTPDuplex(w, r, &channels, keys, ep, control, nil)
 			return
@@ -1836,7 +1836,7 @@ func TestLimitedMuxCarrierRoutesOversizedRequestThroughUnaryChunkedFrame(t *test
 			chunkMu.Unlock()
 			chunkedFrames.Add(1)
 			if index+1 < total {
-				ack := []byte{'N', 'N', 'B', 'S', 4, 0, 0, 0}
+				ack := []byte{'N', 'N', 'B', 'S', 5, 0, 0, 0}
 				binary.BigEndian.PutUint16(ack[6:8], index+1)
 				writeReply(w, sealSessionTestReply(t, keys, ep, hdr, bootstrap.FlagStageAck, ack))
 				return
@@ -2173,22 +2173,25 @@ func TestSessionHandshakeFallsBackAcrossTieredCipherSuites(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
-			reqHdr, decodeErr := envelope.DecodeHeader(raw)
+			reqHdr, _, decodeErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
+				ExpectResponse:     false,
+				NowUnix:            uint32(time.Now().Unix()),
+				SkipTimestampCheck: true,
+			})
 			if decodeErr != nil {
-				w.WriteHeader(http.StatusBadRequest)
+				mu.Lock()
+				attempts = append(attempts, 0)
+				mu.Unlock()
+				w.WriteHeader(http.StatusForbidden)
 				return
 			}
 			mu.Lock()
 			attempts = append(attempts, reqHdr.CipherSuite)
 			mu.Unlock()
-			supported := slices.Contains(serverSuites, reqHdr.CipherSuite)
-			if !supported {
-				w.WriteHeader(http.StatusForbidden)
-				return
-			}
 			hdr, plain, unpackErr := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
 				ExpectResponse: false,
 				NowUnix:        uint32(time.Now().Unix()),
+				Suites:         serverSuites,
 			})
 			if unpackErr != nil {
 				w.WriteHeader(http.StatusForbidden)

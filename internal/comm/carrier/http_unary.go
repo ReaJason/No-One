@@ -153,9 +153,15 @@ func (c *UnaryHTTPCarrier) isLoadBalancerSiblingMiss(err error) bool {
 	return false
 }
 
-func isBootstrapChallenge(wire, respWire []byte) (envelope.Header, bool) {
-	reqHdr, reqErr := envelope.DecodeHeader(wire)
-	respHdr, respErr := envelope.DecodeHeader(respWire)
+func isBootstrapChallenge(keys envelope.DerivedKeys, wire, respWire []byte) (envelope.Header, bool) {
+	reqHdr, _, reqErr := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	})
+	respHdr, _, respErr := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		SkipTimestampCheck: true,
+	})
 	if reqErr != nil || respErr != nil || reqHdr.Flags&envelope.FlagBootstrap != 0 || respHdr.Flags != bootstrap.FlagChallenge || respHdr.TraceID != reqHdr.TraceID {
 		return envelope.Header{}, false
 	}
@@ -167,7 +173,7 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 	if err != nil {
 		return nil, err
 	}
-	respHdr, ok := isBootstrapChallenge(wire, respWire)
+	respHdr, ok := isBootstrapChallenge(cfg.Keys, wire, respWire)
 	if !ok {
 		return maybePullResponseFrame(ctx, cfg.Keys, wire, respWire, exchange)
 	}
@@ -194,10 +200,10 @@ func exchangeWithBootstrap(ctx context.Context, cfg EndpointConfig, profile traf
 }
 
 func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, reqWire, respWire []byte, exchange bootstrap.ExchangeFunc) ([]byte, error) {
-	if !hasFrameFlag(respWire, bootstrap.FlagStageAck) {
+	if !hasFrameFlag(keys, respWire, bootstrap.FlagStageAck) {
 		return respWire, nil
 	}
-	reqHdr, ok := decodeFrameHeader(reqWire)
+	reqHdr, ok := decodeFrameHeader(keys, reqWire, false)
 	if !ok {
 		return respWire, nil
 	}
@@ -211,13 +217,16 @@ func maybePullResponseFrame(ctx context.Context, keys envelope.DerivedKeys, reqW
 	return full, nil
 }
 
-func decodeFrameHeader(wire []byte) (envelope.Header, bool) {
-	hdr, err := envelope.DecodeHeader(wire)
+func decodeFrameHeader(keys envelope.DerivedKeys, wire []byte, expectResponse bool) (envelope.Header, bool) {
+	hdr, _, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     expectResponse,
+		SkipTimestampCheck: true,
+	})
 	return hdr, err == nil
 }
 
-func hasFrameFlag(wire []byte, flag byte) bool {
-	hdr, ok := decodeFrameHeader(wire)
+func hasFrameFlag(keys envelope.DerivedKeys, wire []byte, flag byte) bool {
+	hdr, ok := decodeFrameHeader(keys, wire, true)
 	return ok && hdr.Flags == flag
 }
 
@@ -428,8 +437,14 @@ func (c *UnaryHTTPCarrier) decodeUnaryResponse(codec traffic.HTTPFrameCodec, res
 		}
 		return nil, &TransportError{Code: code, HTTPStatus: resp.StatusCode, Message: err.Error(), Err: err}
 	}
-	if len(wireResp) < envelope.MinFrameSize || !bytes.Equal(wireResp[:envelope.MagicSize], c.cfg.Keys.Magic[:]) {
-		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/4.0 frame"}
+	if len(wireResp) < envelope.MinFrameSize {
+		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/5.0 frame"}
+	}
+	if _, _, err := envelope.UnpackFrame(c.cfg.Keys, wireResp, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		SkipTimestampCheck: true,
+	}); err != nil {
+		return nil, &TransportError{Code: ErrCodeProtocolError, HTTPStatus: resp.StatusCode, Message: "endpoint did not return an authenticated NNEP/5.0 frame", Err: err}
 	}
 	return wireResp, nil
 }

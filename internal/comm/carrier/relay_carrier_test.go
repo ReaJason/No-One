@@ -565,9 +565,10 @@ func TestHTTPDuplexCarrierIndependentRelayLBRetryPreservesRelayHooks(t *testing.
 		}
 		verifiedRequests.Add(1)
 
-		// Detect binary uplink frame and force a 404 sibling miss on the very first uplink
+		// Detect opaque binary uplink frame and force a 404 sibling miss on the very first uplink
 		// so HTTPDuplex enters its LB retry loop.
-		isUplink := len(raw) >= 24 && raw[0] == keys.Magic[0] && raw[1] == keys.Magic[1] && raw[2] == 0x3F && raw[3] == 0x40
+		_, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, raw)
+		isUplink := upErr == nil
 		if isUplink && !forcedFirstUplink404.Swap(true) {
 			w.WriteHeader(http.StatusNotFound)
 			return

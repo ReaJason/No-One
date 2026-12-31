@@ -176,10 +176,10 @@ func templateArtifacts(container, component string) []string {
 
 func templateDefinition(container, component, label, description string, versions []TargetVersion) TemplateDefinition {
 	packers := packersForContainer(container)
-	deployGuide := "Upload the generated single-file injector, request it once to install the component in memory, remove the file from disk, and verify the NNEP/4.0 handshake."
+	deployGuide := "Upload the generated single-file injector, request it once to install the component in memory, remove the file from disk, and verify the NNEP/5.0 handshake."
 	rollbackGuide := "Remove the component from the site Container Components page or recycle the IIS application pool; delete the injector file if it remains on disk."
 	if container == ContainerASPNETCore {
-		deployGuide = "Add the generated self-contained .cs file to the ASP.NET Core host project, apply the registration snippet from the guide, build, and verify the NNEP/4.0 handshake."
+		deployGuide = "Add the generated self-contained .cs file to the ASP.NET Core host project, apply the registration snippet from the guide, build, and verify the NNEP/5.0 handshake."
 		rollbackGuide = "Remove the registration call and generated .cs file, then rebuild and restart the host, or disable the active component from the site Container Components page."
 	}
 	return TemplateDefinition{
@@ -245,7 +245,7 @@ func Catalog() CatalogResponse {
 		Packers:               allPackers(),
 		Parameters:            commonParameters(),
 		Artifacts:             []string{"single self-contained connector artifact"},
-		DeployGuideTemplate:   "1. Choose an IIS memory injector (.aspx/.ashx) or single-file C# source (.cs).\n2. Deploy or trigger the single artifact following the generated Deploy Guide.\n3. Verify the NNEP/4.0 handshake on the configured path or route.",
+		DeployGuideTemplate:   "1. Choose an IIS memory injector (.aspx/.ashx) or single-file C# source (.cs).\n2. Deploy or trigger the single artifact following the generated Deploy Guide.\n3. Verify the NNEP/5.0 handshake on the configured path or route.",
 		RollbackGuideTemplate: "1. Disable or remove the runtime component from the site Container Components page, or remove the host registration.\n2. Delete any temporary injector file or generated source file.\n3. Confirm normal application traffic remains healthy.",
 	}
 }

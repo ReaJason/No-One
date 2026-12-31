@@ -7,8 +7,8 @@ using System.Web;
 
 public sealed class NoOneAspNetHandler : IHttpHandler
 {
-    private const int MinFrameBytes = 64;
-    private const int MaxWireFrame = 1048640;
+    private const int MinFrameBytes = 76;
+    private const int MaxWireFrame = 1048652;
     private static readonly object ConnectorLock = new object();
     private static readonly object ContainerLock = new object();
     private static readonly List<ContainerRegistration> ContainerRegistrations = new List<ContainerRegistration>();
@@ -114,9 +114,9 @@ public sealed class NoOneAspNetHandler : IHttpHandler
             adapter = Activator.CreateInstance(adapterType, new object[] { context });
         }
         byte[] inbound = ReadAll(context.Request.InputStream);
-        if (inbound == null || inbound.Length < 24) { context.Response.StatusCode = 400; return; }
+        if (inbound == null || inbound.Length < 52) { context.Response.StatusCode = 400; return; }
         byte[][] holder = new byte[1][];
-        if ((inbound[3] & 0x40) != 0 && bridge != null)
+        if (bridge != null)
         {
             object[] format = { "raw_body", "raw", "", "", new string[0], 200 };
             if (bridge.Equals(new object[] { "handle_duplex", inbound, adapter, format, holder }))

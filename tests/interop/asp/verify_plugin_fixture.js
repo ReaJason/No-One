@@ -138,15 +138,22 @@ for (const [label, code] of [['recon', reconSource], ['recon_js58', recon58Sourc
 }
 function call(req, name) {
   counter++;
-  const plain = host.nnepEncodeMap(req), trace = []; for (let i = 0; i < 12; i++) trace.push(counter + i);
-  const nonce = [0, 0, 0, 0]; host.nnepWriteBE32(nonce, 0, now); for (let i = 0; i < 8; i++) nonce.push(counter + i + 1);
+  const plain = host.nnepEncodeMap(req), trace = []; for (let i = 0; i < 12; i++) trace.push((counter + i) & 255);
+  const nonce = [0, 0, 0, 0]; host.nnepWriteBE32(nonce, 0, now); for (let i = 0; i < 8; i++) nonce.push((counter + i + 1) & 255);
+  const outer = []; for (let i = 0; i < 12; i++) outer.push((counter * 17 + i + 3) & 255);
   const n = plain.length;
-  const h = conn.magic.concat([0x40, 0, 4, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], conn.endpointID, nonce, trace);
-  const ct = host.nnepChaCha20Xor(conn.c2eEncKey, 1, nonce, plain), body = h.concat(ct), wire = body.concat(host.nnepHmacSha256(conn.c2eMacKey, body).slice(0, 16));
-  const resp = conn.handleInboundFrame(wire, now); assert(resp, 'rejected ' + name);
-  const outBody = resp.slice(0, -16), expect = host.nnepHmacSha256(conn.e2cMacKey, outBody).slice(0, 16);
+  const h = conn.magic.concat([0x50, 0, 4, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], conn.endpointID, nonce, trace);
+  const inner = h.concat(plain);
+  const aad = host.nnepBuildAAD(0x50, 0, 4, inner.length, outer);
+  const ct = host.nnepChaCha20Xor(conn.c2eEncKey, 1, outer, inner);
+  const wire = outer.concat(ct, host.nnepHmacSha256(conn.c2eMacKey, aad.concat(ct)).slice(0, 16));
+  const resp = conn.handleInboundFrame(wire, now); assert(resp && resp.length >= 76, 'rejected ' + name);
+  const rOuter = resp.slice(0, 12), rCt = resp.slice(12, -16);
+  const rAad = host.nnepBuildAAD(0x50, 1, 4, rCt.length, rOuter);
+  const expect = host.nnepHmacSha256(conn.e2cMacKey, rAad.concat(rCt)).slice(0, 16);
   assert(host.nnepConstEq(expect, resp.slice(-16)), 'E2C tag ' + name);
-  const out = host.nnepDecodeMap(host.nnepChaCha20Xor(conn.e2cEncKey, 1, resp.slice(24, 36), resp.slice(48, -16)));
+  const rInner = host.nnepChaCha20Xor(conn.e2cEncKey, 1, rOuter, rCt);
+  const out = host.nnepDecodeMap(rInner.slice(48));
   assert(out && host.nnepGetStr(out, 'status') === 'ok', name + ': ' + host.nnepGetStr(out, 'error') + ' ' + host.nnepGetStr(out, 'error_detail'));
   responses[name] = Buffer.from(resp).toString('hex'); return out;
 }

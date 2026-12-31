@@ -167,9 +167,10 @@ class NoOneAdapterIsolationTest {
                 PSK, SITE_BASE_ID, raw, className, transferId, 0, 1,
                 compressed, compressed.length, true);
         byte[] acknowledgement = NoOneBootstrapFixture.invoke(adapter, request);
-        assertEquals(0x21, acknowledgement[3] & 255);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
-                NoOneBootstrapFixture.decryptResponse(acknowledgement, PSK, SITE_BASE_ID));
+        Nnep2TestVectors.UnpackedResponse ack =
+                Nnep2TestVectors.unpackResponseFrame(acknowledgement, PSK, SITE_BASE_ID);
+        assertEquals(0x21, ack.flags);
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0}, ack.payload);
     }
 
     private static void shutdownAdapter(Object adapter) throws Exception {
@@ -224,7 +225,8 @@ class NoOneAdapterIsolationTest {
             Object connectorA = connectorOf(adapter);
             assertNotNull(connectorA, server + "/" + shellType + " connector A missing");
             assertEquals(connectorAName, connectorA.getClass().getName());
-            assertArrayEquals(bootBefore, challengeBoot(adapter), "initial stage must not rotate BOOT_ID");
+            assertArrayEquals(bootBefore, (byte[]) readField(generatedType, "BOOT_ID"),
+                    "initial stage must not rotate BOOT_ID");
 
             byte[] compressedA = NoOneBootstrapFixture.gzip(connectorABytes);
             byte[] ackSameDigest = NoOneBootstrapFixture.stageFrame(
@@ -232,10 +234,10 @@ class NoOneAdapterIsolationTest {
                     new byte[]{1, 2, 3, 4, 5, 6, 7, 8}, 0, 1,
                     compressedA, compressedA.length, true);
             byte[] sameDigestResponse = NoOneBootstrapFixture.invoke(adapter, ackSameDigest);
-            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
+            assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0},
                     NoOneBootstrapFixture.decryptResponse(sameDigestResponse, PSK, SITE_BASE_ID));
             assertSame(connectorA, connectorOf(adapter), "same digest must not replace connector");
-            assertArrayEquals(bootBefore, challengeBoot(adapter));
+            assertArrayEquals(bootBefore, (byte[]) readField(generatedType, "BOOT_ID"));
             assertEquals(0, shutdownsOf(connectorA));
 
             assertTrue(adapter.equals(new Object[]{"install_bridge", "ProbeBridge", fixtures.bridge, connectorA}));
@@ -252,7 +254,7 @@ class NoOneAdapterIsolationTest {
             assertEquals(1, shutdownsOf(connectorA), "previous connector must be shut down on hot replacement");
             assertEquals(1, shutdownsOf(firstBridge), "previous bridge must be shut down on hot replacement");
             assertNull(readField(generatedType, "streamBridge"));
-            byte[] bootAfterReplacement = challengeBoot(adapter);
+            byte[] bootAfterReplacement = (byte[]) readField(generatedType, "BOOT_ID");
             assertFalse(Arrays.equals(bootBefore, bootAfterReplacement), "BOOT_ID must rotate on hot replacement");
 
             Object secondInstance = generatedType.getConstructor().newInstance();

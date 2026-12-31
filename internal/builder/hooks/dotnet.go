@@ -427,7 +427,7 @@ func csharpWriteResponseBody(tp traffic.TrafficProfile, respPrefix, respSuffix s
 		b.WriteString("context.Response.Clear();\n")
 	}
 	if tp.Response.Carrier.Type == traffic.CarrierHeader || tp.Response.Carrier.Type == traffic.CarrierCookie {
-		fmt.Fprintf(&b, "if (enc != null && enc.Length > %d && (outWire[3] & 0x20) == 0) { outWire = StashResp(outWire); enc = EncodeCarrier(outWire); }\n", traffic.MaxNonBodyCarrierBytes)
+		fmt.Fprintf(&b, "if (enc != null && enc.Length > %d) { byte[] stashed = StashResp(outWire); if (stashed != null) { outWire = stashed; enc = EncodeCarrier(outWire); } }\n", traffic.MaxNonBodyCarrierBytes)
 		fmt.Fprintf(&b, "if (enc == null || enc.Length > %d) { context.Response.StatusCode = 500; return; }\n", traffic.MaxNonBodyCarrierBytes)
 	} else if tp.Response.Encoding != traffic.EncodingRaw {
 		b.WriteString("if (enc == null) { context.Response.StatusCode = 500; return; }\n")
@@ -584,9 +584,10 @@ string rawCT=context.Request.ContentType??"";
 {
 %s%s
 %s
-if (wire!=null&&wire.Length>=24&&wire.Length<=WireMax)
+if (wire!=null&&wire.Length>=52&&wire.Length<=WireMax)
 {
-if((wire[3]&0x40)!=0){byte[][]ack=new byte[1][];if(HandleDuplex(context,wire,ack)){if(context.Items!=null)context.Items[HandledKey]=true;if(ack[0]==null)return true;outWire=ack[0];}}
+byte[][]ack=new byte[1][];
+if(HandleDuplex(context,wire,ack)){if(context.Items!=null)context.Items[HandledKey]=true;if(ack[0]==null)return true;outWire=ack[0];}
 else if(wire.Length>=FrameMin)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
 }
 }
@@ -739,7 +740,7 @@ public static class NoOneManagementExtensions
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
-const int FrameMin=64;
+const int FrameMin=76;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
 static readonly object HandledKey=new object();
@@ -762,11 +763,11 @@ bool isStream=StreamHost.IsStream(context);
 if (isStream&&await StreamHost.HandleStream(context,next))return;
 %s%s
 %s
-if (wire!=null&&wire.Length>=24&&wire.Length<=WireMax)
+if (wire!=null&&wire.Length>=52&&wire.Length<=WireMax)
 {
 byte[]outWire=null;
 byte[][]ack=new byte[1][];
-if((wire[3]&0x40)!=0){if(await StreamHost.HandleDuplex(context,wire,ack)){if(ack[0]==null)return;outWire=ack[0];}}
+if(await StreamHost.HandleDuplex(context,wire,ack)){if(ack[0]==null)return;outWire=ack[0];}
 else if(wire.Length>=FrameMin)try {outWire=ProcessFrame(wire);}catch {outWire=null;}
 if (outWire!=null)
 {
@@ -911,7 +912,7 @@ public sealed class NoOneAspNetHandler:IHttpHandler
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
-const int FrameMin=64;
+const int FrameMin=76;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
 private static readonly object HandledKey=new object();
@@ -993,7 +994,7 @@ if(oldConn!=null){FillRandom(BootID);try{oldConn.Equals(new object[]{"shutdown"}
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
-const int FrameMin=64;
+const int FrameMin=76;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
 protected void Page_Load(object sender,EventArgs e)
@@ -1111,7 +1112,7 @@ public class NoOneAsmxService : WebService
 const string Secret=%s;
 const string SiteID=%s;
 const string Tag=%s;
-const int FrameMin=64;
+const int FrameMin=76;
 const int WireMax=%d;
 const string CfgReqMethod=%s;
 static readonly object HandledKey=new object();

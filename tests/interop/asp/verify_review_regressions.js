@@ -37,14 +37,17 @@ function requestWire(request, flags, rawPlain) {
   const plain = rawPlain ? request : host.nnepEncodeMap(request);
   const nonce = [0, 0, 0, 0];
   host.nnepWriteBE32(nonce, 0, now);
-  for (let i = 0; i < 8; i++) nonce.push(requestCounter + i);
+  for (let i = 0; i < 8; i++) nonce.push((requestCounter + i) & 255);
+  const outer = [];
+  for (let i = 0; i < 12; i++) outer.push((requestCounter * 19 + i + 7) & 255);
   const trace = [];
-  for (let i = 0; i < 12; i++) trace.push(requestCounter + i);
+  for (let i = 0; i < 12; i++) trace.push((requestCounter + i) & 255);
   const n = plain.length;
-  const header = conn.magic.concat([0x40, flags, 4, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], conn.endpointID, nonce, trace);
-  const ciphertext = host.nnepChaCha20Xor(conn.c2eEncKey, 1, nonce, plain);
-  const body = header.concat(ciphertext);
-  return body.concat(host.nnepHmacSha256(conn.c2eMacKey, body).slice(0, 16));
+  const header = conn.magic.concat([0x50, flags, 4, (n >>> 16) & 255, (n >>> 8) & 255, n & 255], conn.endpointID, nonce, trace);
+  const inner = header.concat(plain);
+  const aad = host.nnepBuildAAD(0x50, 0, 4, inner.length, outer);
+  const ciphertext = host.nnepChaCha20Xor(conn.c2eEncKey, 1, outer, inner);
+  return outer.concat(ciphertext, host.nnepHmacSha256(conn.c2eMacKey, aad.concat(ciphertext)).slice(0, 16));
 }
 
 function withInstalledCollector(rawSource) {
@@ -99,10 +102,11 @@ function executeAdapter(rawSource, wire, application) {
     iisHost.Application = key => key === 'NOONE_PSK_HEX' ? vectors.keys.psk_hex : (key === 'NOONE_SITE_BASE_ID_HEX' ? vectors.keys.site_base_id_hex : '');
   }
   vm.runInContext(application ? rawSource.match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/)[1] : withInstalledCollector(rawSource), iisHost, { filename: 'NoOneConnector.asp' });
-  assert(iisHost.responseBytes && iisHost.responseBytes.length >= 64, 'HTTP adapter did not emit an NNEP frame');
+  assert(iisHost.responseBytes && iisHost.responseBytes.length >= 76, 'HTTP adapter did not emit an NNEP frame');
   const response = iisHost.responseBytes;
-  const plain = host.nnepChaCha20Xor(conn.e2cEncKey, 1, response.slice(24, 36), response.slice(48, -16));
-  if (application) return { header: response.slice(0, 48), plain };
+  const inner = host.nnepChaCha20Xor(conn.e2cEncKey, 1, response.slice(0, 12), response.slice(12, -16));
+  const plain = inner.slice(48);
+  if (application) return { header: inner.slice(0, 48), plain };
   const responseMap = host.nnepDecodeMap(plain);
   assert(responseMap !== null, 'HTTP adapter response is not an NTLV map');
   return responseMap;
@@ -120,12 +124,12 @@ function verifyGeneratedAdapter(rawSource) {
   const challengeRequest = requestWire(installedRequest, 0);
   const challenge = executeAdapter(rawSource, challengeRequest, application);
   assert(challenge.header[3] === 0x31, 'generated stub did not return a bootstrap challenge');
-  assert(host.nnepBytesToHex(challenge.plain.slice(0, 5)) === '4e4e425304' && challenge.plain.length === 24, 'invalid generated bootstrap challenge: length=' + challenge.plain.length + ' prefix=' + host.nnepBytesToHex(challenge.plain.slice(0, 5)) + ' type=' + Object.prototype.toString.call(challenge.plain) + ' flags=' + challenge.header[3] + ' plain=' + host.nnepBytesToHex(challenge.plain));
+  assert(host.nnepBytesToHex(challenge.plain.slice(0, 5)) === '4e4e425305' && challenge.plain.length === 24, 'invalid generated bootstrap challenge: length=' + challenge.plain.length + ' prefix=' + host.nnepBytesToHex(challenge.plain.slice(0, 5)) + ' type=' + Object.prototype.toString.call(challenge.plain) + ' flags=' + challenge.header[3] + ' plain=' + host.nnepBytesToHex(challenge.plain));
   assert(challenge.plain[5] === 5 && (challenge.plain[6] & 1) === 1, 'generated stub did not expose Application persistence: runtime=' + challenge.plain[5] + ' caps=' + challenge.plain[6]);
   const core = generatedCoreSource();
   const digest = host.nnepSha256(Array.from(core));
   const header = Array.from(Buffer.alloc(56));
-  header.splice(0, 5, 78, 78, 66, 83, 4);
+  header.splice(0, 5, 78, 78, 66, 83, 5);
   header[5] = 1;
   header[6] = 0;
   for (let index = 0; index < 8; index++) header[8 + index] = 65 + index;
@@ -133,7 +137,7 @@ function verifyGeneratedAdapter(rawSource) {
   host.nnepWriteBE32(header, 20, core.length);
   for (let index = 0; index < 32; index++) header[24 + index] = digest[index];
   const stage = executeAdapter(rawSource, requestWire(header.concat(Array.from(core)), 0x20, true), application);
-  assert(host.nnepBytesToHex(stage.plain) === '4e4e425304010000', 'generated core stage failed: ' + host.nnepBytesToRawStr(stage.plain, 0, stage.plain.length));
+  assert(host.nnepBytesToHex(stage.plain) === '4e4e425305010000', 'generated core stage failed: ' + host.nnepBytesToRawStr(stage.plain, 0, stage.plain.length));
 
   const requests = [
     { wire: requestWire(stagelessRequest, 4), verify: response => {

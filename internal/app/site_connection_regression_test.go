@@ -164,11 +164,13 @@ func TestTieredJavaConnectorConnectionAndDraftProbeFallBackToGCMSuite(t *testing
 	fs.HTTPServer.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, readErr := io.ReadAll(r.Body)
 		r.Body = io.NopCloser(bytes.NewReader(raw))
-		if readErr == nil && (len(raw) < 2 || raw[2] != 0x3F) {
-			if hdr, decodeErr := envelope.DecodeHeader(raw); decodeErr == nil && hdr.CipherSuite != envelope.SuiteAES128GCM {
-				rejected.Add(1)
-				w.WriteHeader(http.StatusForbidden)
-				return
+		if readErr == nil {
+			if _, _, _, upErr := envelope.UnpackDuplexUplinkHeader(fs.Keys, raw); upErr != nil {
+				if hdr, _, unpackErr := envelope.UnpackFrame(fs.Keys, raw, envelope.UnpackOptions{SkipTimestampCheck: true}); unpackErr == nil && hdr.CipherSuite != envelope.SuiteAES128GCM {
+					rejected.Add(1)
+					w.WriteHeader(http.StatusForbidden)
+					return
+				}
 			}
 		}
 		origHandler.ServeHTTP(w, r)

@@ -125,7 +125,7 @@ class NoOneExtendedAdapterTest {
         }) {
             assertFalse(methods.contains(forbidden), label + " should prune HTTP method " + forbidden);
         }
-        assertTrue(bytes.length <= 18432, label + " pure WebSocket adapter too large: " + bytes.length);
+        assertTrue(bytes.length <= 19 * 1024, label + " pure WebSocket adapter too large: " + bytes.length);
     }
 
     @Test
@@ -332,9 +332,10 @@ class NoOneExtendedAdapterTest {
     @Test
     void webFluxGeneratedClassesDropUnselectedCarrierAndEncodingMethods() throws Exception {
         byte[] connectorBytes = readFixtureConnector();
-        byte[] requestBytes = new byte[NoOneWebFluxAdapterBase.NN_MIN_FRAME_SIZE];
-        Arrays.fill(requestBytes, (byte) 0x5a);
-        requestBytes[3] = 0;
+        byte[] psk = hexBytes(TEST_PSK);
+        byte[] siteBaseId = new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+        byte[] requestBytes = Nnep2TestVectors.unaryRequest(psk, siteBaseId,
+                (int) (System.currentTimeMillis() / 1000L), 0, Nnep2TestVectors.echoOpenPayload());
         AdapterSpec spec = new AdapterSpec("WebFluxHandlerFunctionTrimmed", "SpringWebFlux",
                 ShellType.SPRING_WEBFLUX_HANDLER_FUNCTION, 8, false, "POST");
         NoOneConnectorToolConfig tool = new NoOneConnectorToolConfig();
@@ -344,8 +345,8 @@ class NoOneExtendedAdapterTest {
         tool.setSiteBaseIdHex("0102030405060708090a0b0c");
         MemShellResult result = generate(spec, "test.extended.WebFluxHandlerFunctionTrimmed",
                 connectorBytes, tool);
-        assertTrue(result.getShellBytes().length < 20 * 1024,
-                "specialized WebFlux adapter with the Mux Host ABI should stay below 20 KiB, got "
+        assertTrue(result.getShellBytes().length < 22 * 1024,
+                "specialized WebFlux adapter with the Mux Host ABI should stay below 22 KiB, got "
                         + result.getShellBytes().length);
         Class<?> type = new TestClassLoader().define(result.getShellBytes());
         Object adapter = type.getConstructor().newInstance();
@@ -367,8 +368,8 @@ class NoOneExtendedAdapterTest {
         assertMissingMethod(type, "writeWebFluxConfiguredTemplate");
         assertMissingMethod(type, "writeWebFluxConfiguredCookie");
 
-        Object connector = NoOneBootstrapFixture.stage(adapter, hexBytes(TEST_PSK),
-                new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, connectorBytes,
+        Object connector = NoOneBootstrapFixture.stage(adapter, psk,
+                siteBaseId, connectorBytes,
                 AdapterTestConnector.class.getName());
         Class<?> loadedConnector = connector.getClass();
         org.springframework.http.server.reactive.HttpHandler handler =
@@ -388,7 +389,7 @@ class NoOneExtendedAdapterTest {
                         return body.asByteArray();
                     }).block();
             assertArrayEquals(requestBytes, response);
-            assertArrayEquals(new byte[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12},
+            assertArrayEquals(siteBaseId,
                     (byte[]) loadedConnector.getDeclaredField("receivedSiteBaseId").get(null));
             assertEquals(9 | 0x0100, loadedConnector.getDeclaredField("receivedRuntimeFlags").getInt(null));
             assertSame(adapter, loadedConnector.getDeclaredField("receivedHostHook").get(null));
@@ -490,7 +491,7 @@ class NoOneExtendedAdapterTest {
                     NoOneBootstrapFixture.chunkedFrame(psk, siteBaseId, transferId,
                             index, 4, innerWire, Arrays.copyOfRange(innerWire, start, end)));
             if (index < 3) {
-                assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, (byte) (index + 1)},
+                assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 0, 0, (byte) (index + 1)},
                         NoOneBootstrapFixture.decryptResponse(response, psk, siteBaseId));
             } else {
                 echoed = response;
@@ -499,6 +500,7 @@ class NoOneExtendedAdapterTest {
         byte[] descriptor = NoOneBootstrapFixture.decryptResponse(echoed, psk, siteBaseId);
         assertTrue(descriptor.length > 22);
         assertEquals("NNBS", new String(descriptor, 0, 4, java.nio.charset.StandardCharsets.US_ASCII));
+        assertEquals(5, descriptor[4] & 255);
         assertEquals(4, descriptor[5] & 255);
         byte[] responseId = Arrays.copyOfRange(descriptor, 6, 14);
         assertEquals(innerWire.length, java.nio.ByteBuffer.wrap(descriptor).getInt(14));

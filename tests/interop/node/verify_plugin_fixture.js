@@ -37,7 +37,7 @@ function request(req, mode) {
   return response;
 }
 
-const handshake = request({ ver: 4 }, 1);
+const handshake = request({ ver: 5 }, 1);
 assert.strictEqual(handshake.status, 'ok');
 assert.strictEqual(handshake.runtime.language, 'nodejs');
 assert.strictEqual(handshake.capabilities.memory_resident, true);
@@ -432,6 +432,13 @@ function streamFrame(mode, streamID, payload, flags, overrideSeq) {
   hdr.writeUInt32BE(streamID >>> 0, 1);
   hdr.writeUInt32BE(plain.length >>> 0, 5);
   const seq = overrideSeq !== undefined ? overrideSeq : sendSeq++;
+  const blk = Buffer.alloc(16);
+  seqNonce(sk.c2eHdrIV, seq).copy(blk, 0, 0, 12);
+  blk.writeUInt32BE(1, 12);
+  const c = crypto.createCipheriv('aes-128-ecb', sk.c2eHdr.subarray(0, 16), null);
+  c.setAutoPadding(false);
+  const mask = Buffer.concat([c.update(blk), c.final()]);
+  for (let i = 0; i < 9; i++) hdr[i] ^= mask[i];
   const { ct, tag } = sealAEAD(sk.suite, sk.c2eEnc, sk.c2eMac, seqNonce(sk.c2eIV, seq), hdr, plain, true);
   return Buffer.concat([hdr, ct, tag]);
 }
@@ -1255,5 +1262,5 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     fs.rmSync(outsideRoot, { recursive: true, force: true });
     fs.rmSync(siblingRoot, { recursive: true, force: true });
   }
-  console.log(JSON.stringify({ runtime: process.version, protocol: 4, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
+  console.log(JSON.stringify({ runtime: process.version, protocol: 5, handshake: true, declarative_api: true, plugin_lifecycle: true, port_scan: true, recon: true, multidimensional_args: true, mux_sequence_guard: true }));
 })().catch((err) => { console.error(err); process.exit(1); });

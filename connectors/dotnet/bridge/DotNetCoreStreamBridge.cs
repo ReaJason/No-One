@@ -13,15 +13,15 @@ using Microsoft.AspNetCore.Http;
 
 public sealed class NoOneDotNetCoreStreamBridge
 {
-    private const int MinStatelessFrame = 64;
+    private const int MinStatelessFrame = 76;
+    private const int DuplexUplinkHeaderSize = 52;
     private const int MinSessionFrame = 25;
-    private const int MaxWireFrame = 1048640;
+    private const int MaxWireFrame = 1048652;
     private const int ReorderCap = 24;
     private const long HighWaterBytes = 4 * 1024 * 1024;
     private const long LowWaterBytes = 2 * 1024 * 1024;
 
     private object _connector;
-    private byte[] _magic;
     private readonly ConcurrentDictionary<string, Downlink> _downlinks = new ConcurrentDictionary<string, Downlink>(StringComparer.Ordinal);
 
     public override bool Equals(object value)
@@ -32,9 +32,6 @@ public sealed class NoOneDotNetCoreStreamBridge
         {
             case "init" when args.Length == 2:
                 _connector = args[1] ?? throw new ArgumentNullException("connector");
-                var magicOut = new byte[1][];
-                if (!_connector.Equals(new object[] { "_magic", magicOut }) || magicOut[0] == null || magicOut[0].Length != 2) return false;
-                _magic = magicOut[0];
                 return true;
             case "is_stream" when args.Length == 2 && args[1] is HttpContext:
                 return IsStream((HttpContext)args[1]);
@@ -91,7 +88,7 @@ public sealed class NoOneDotNetCoreStreamBridge
             byte[] wire = Convert.FromBase64String(base64);
             if (wire.Length < MinStatelessFrame || wire.Length > MaxWireFrame) return false;
             var unpacked = new object[6];
-            return _connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked }) && (int)unpacked[1] == 1;
+            return _connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked }) && (int)unpacked[1] == 1 && (((int)unpacked[2]) & 0x61) == 0;
         }
         catch { return false; }
     }
@@ -162,17 +159,20 @@ public sealed class NoOneDotNetCoreStreamBridge
 
     private bool HandleDuplex(byte[] wire, HttpContext context, object[] format, byte[][] ack, Task[] taskOut)
     {
-        if (_connector == null || _magic == null || ack.Length == 0 || taskOut.Length == 0) return false;
-        // Binary HTTPDuplex Uplink: Magic[0..2] || 0x3F || 0x40 || Random(12B) + 8B BatchSeq + concatenated 25B frames
-        if (wire.Length >= 24 && wire[0] == _magic[0] && wire[1] == _magic[1] && wire[2] == 0x3F && wire[3] == 0x40)
+        if (_connector == null || ack.Length == 0 || taskOut.Length == 0) return false;
+        if (wire.Length >= DuplexUplinkHeaderSize)
         {
-            ack[0] = null;
-            taskOut[0] = HandleBinaryUplinkAsync(wire, context);
-            return true;
+            var upOut = new object[2];
+            if (_connector.Equals(new object[] { "_unpack_duplex_up", wire, upOut }))
+            {
+                ack[0] = null;
+                taskOut[0] = HandleBinaryUplinkAsync((string)upOut[0], (ulong)upOut[1], wire, context);
+                return true;
+            }
         }
         if (wire.Length < MinStatelessFrame) return false;
         var unpacked = new object[6];
-        if (!_connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked })) return false;
+        if (!_connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked, "duplex" })) return false;
         int mode = (int)unpacked[1];
         int flags = (int)unpacked[2];
         int reqSuite = (int)unpacked[3];
@@ -193,6 +193,7 @@ public sealed class NoOneDotNetCoreStreamBridge
             bool reqRawBinary = MapBool(request, "raw_binary", false);
             DuplexFormat fmt = DuplexFormat.FromArray(format);
             bool rawBinary = reqRawBinary && fmt.Carrier == "raw_body" && fmt.Encoding == "raw";
+            request["raw_binary"] = rawBinary;
             ack[0] = null;
             taskOut[0] = HandleDuplexDownlinkAsync(context, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace, request);
             return true;
@@ -208,10 +209,8 @@ public sealed class NoOneDotNetCoreStreamBridge
         return true;
     }
 
-    private Task HandleBinaryUplinkAsync(byte[] wire, HttpContext context)
+    private Task HandleBinaryUplinkAsync(string channel, ulong batchSeq, byte[] wire, HttpContext context)
     {
-        string channel = Convert.ToHexString(wire, 0, 16).ToLowerInvariant();
-        ulong batchSeq = BinaryPrimitives.ReadUInt64BigEndian(wire.AsSpan(16, 8));
         if (!_downlinks.TryGetValue(channel, out Downlink downlink) || string.IsNullOrEmpty(downlink.MuxChannel))
         {
             if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -226,24 +225,14 @@ public sealed class NoOneDotNetCoreStreamBridge
             if (!context.Response.HasStarted) context.Response.StatusCode = okStatus;
             return Task.CompletedTask;
         }
-        int off = 24;
-        while (off < wire.Length)
+        int bodyLen = wire.Length - DuplexUplinkHeaderSize;
+        if (bodyLen > 0 && bodyLen < MinSessionFrame)
         {
-            if (off + 9 > wire.Length)
-            {
-                if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return Task.CompletedTask;
-            }
-            uint payloadLen = BinaryPrimitives.ReadUInt32BigEndian(wire.AsSpan(off + 5, 4));
-            if (payloadLen > 1048576 || off + MinSessionFrame + (long)payloadLen > wire.Length)
-            {
-                if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return Task.CompletedTask;
-            }
-            off += MinSessionFrame + (int)payloadLen;
+            if (!context.Response.HasStarted) context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return Task.CompletedTask;
         }
-        byte[] batchBytes = new byte[wire.Length - 24];
-        Buffer.BlockCopy(wire, 24, batchBytes, 0, batchBytes.Length);
+        byte[] batchBytes = new byte[bodyLen];
+        if (bodyLen > 0) Buffer.BlockCopy(wire, DuplexUplinkHeaderSize, batchBytes, 0, bodyLen);
 
         lock (downlink.UplinkLock)
         {

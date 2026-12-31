@@ -8,7 +8,7 @@ const http2 = require('http2');
 const net = require('net');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, deriveDuplexInitLenMask, buildImplicitAAD, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
 
 const psk = Buffer.alloc(32, 0x51);
 const base = Buffer.alloc(12, 0x61);
@@ -43,7 +43,35 @@ assert.strictEqual(stageResp.stream_staged, true);
 const bridge = connector.streamEngine;
 
 function auth() {
-  return packFrame(keys, endpointID, 1, 0, 1, nextNonce(), crypto.randomBytes(12), encodeNTLV({ ver: 4 })).toString('base64url');
+  return packFrame(keys, endpointID, 1, 0, 1, nextNonce(), crypto.randomBytes(12), encodeNTLV({ ver: 5 })).toString('base64url');
+}
+
+function headerMask(suite, hdrKey, hdrIV, seq) {
+  const nonce = seqNonce(hdrIV, seq);
+  if (suite === 1 || suite === 2) {
+    const blk = Buffer.alloc(16);
+    nonce.copy(blk, 0, 0, 12);
+    blk.writeUInt32BE(1, 12);
+    const c = crypto.createCipheriv('aes-128-ecb', hdrKey.subarray(0, 16), null);
+    c.setAutoPadding(false);
+    return Buffer.concat([c.update(blk), c.final()]).subarray(0, 9);
+  }
+  const iv = Buffer.alloc(16);
+  iv.writeUInt32LE(1, 0);
+  nonce.copy(iv, 4, 0, 12);
+  const c = crypto.createCipheriv('chacha20', hdrKey.subarray(0, 32), iv);
+  return Buffer.concat([c.update(Buffer.alloc(9)), c.final()]);
+}
+
+function packDuplexUplink(channelToken, batchSeq, frames) {
+  const body = Buffer.concat(frames);
+  const upNonce = crypto.randomBytes(12);
+  const plain = Buffer.alloc(24);
+  channelToken.copy(plain, 0, 0, 16);
+  plain.writeBigUInt64BE(batchSeq, 16);
+  const aad = buildImplicitAAD(0x51, 0, 1, body.length, upNonce);
+  const { ct, tag } = sealAEAD(1, keys.c2eEnc, keys.c2eMac, upNonce, aad, plain, false);
+  return Buffer.concat([upNonce, ct, tag, body]);
 }
 
 function encodeGenericOpen(target, args) {
@@ -62,13 +90,26 @@ function makeStatefulCodec(clientSalt, serverSalt, suite) {
       hdr[0] = ((mode & 15) << 4) | ((flags || 0) & 15);
       hdr.writeUInt32BE(streamID >>> 0, 1);
       hdr.writeUInt32BE(plain.length >>> 0, 5);
-      const { ct, tag } = sealAEAD(sk.suite, sk.c2eEnc, sk.c2eMac, seqNonce(sk.c2eIV, sendSeq++), hdr, plain, true);
+      const seq = sendSeq++;
+      const mask = headerMask(sk.suite, sk.c2eHdr, sk.c2eHdrIV, seq);
+      for (let i = 0; i < 9; i++) hdr[i] ^= mask[i];
+      const { ct, tag } = sealAEAD(sk.suite, sk.c2eEnc, sk.c2eMac, seqNonce(sk.c2eIV, seq), hdr, plain, true);
       return Buffer.concat([hdr, ct, tag]);
     },
+    peekLen(masked9) {
+      const mask = headerMask(sk.suite, sk.e2cHdr, sk.e2cHdrIV, recvSeq);
+      const plainHdr = Buffer.alloc(9);
+      for (let i = 0; i < 9; i++) plainHdr[i] = masked9[i] ^ mask[i];
+      return plainHdr.readUInt32BE(5);
+    },
     unpack(wire) {
-      const mode = wire[0] >>> 4, flags = wire[0] & 15, streamID = wire.readUInt32BE(1), plen = wire.readUInt32BE(5);
+      const seq = recvSeq++;
+      const mask = headerMask(sk.suite, sk.e2cHdr, sk.e2cHdrIV, seq);
+      const plainHdr = Buffer.alloc(9);
+      for (let i = 0; i < 9; i++) plainHdr[i] = wire[i] ^ mask[i];
+      const mode = plainHdr[0] >>> 4, flags = plainHdr[0] & 15, streamID = plainHdr.readUInt32BE(1), plen = plainHdr.readUInt32BE(5);
       assert.strictEqual(wire.length, 25 + plen);
-      let plain = openAEAD(sk.suite, sk.e2cEnc, sk.e2cMac, seqNonce(sk.e2cIV, recvSeq++), wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
+      let plain = openAEAD(sk.suite, sk.e2cEnc, sk.e2cMac, seqNonce(sk.e2cIV, seq), wire.subarray(0, 9), wire.subarray(9, 9 + plen), wire.subarray(9 + plen), true);
       assert(plain !== null, 'valid stateful frame');
       if ((flags & 8) !== 0 && plain.length > 0) plain = zlib.gunzipSync(plain);
       return { mode, flags, streamID, plain };
@@ -126,7 +167,7 @@ async function runSessionEcho(sendRaw, setRawHandler, expected) {
         return;
       }
       for (let off = 0; off < wire.length; ) {
-        const plen = wire.readUInt32BE(off + 5);
+        const plen = codec.peekLen(wire.subarray(off, off + 9));
         const frame = codec.unpack(wire.subarray(off, off + 25 + plen));
         off += 25 + plen;
         if (frame.streamID !== 1) continue;
@@ -204,7 +245,7 @@ async function verifyHTTPDuplex(rawBinary) {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
 
-  const channelToken = Buffer.concat([keys.magic, Buffer.from([0x3f, 0x40]), crypto.randomBytes(12)]);
+  const channelToken = crypto.randomBytes(16);
   const channelHex = channelToken.toString('hex');
   const clientSalt = crypto.randomBytes(16);
   const openWire = packFrame(keys, endpointID, 0, 0x40, 1, nextNonce(), crypto.randomBytes(12), encodeNTLV({
@@ -212,6 +253,7 @@ async function verifyHTTPDuplex(rawBinary) {
   }));
 
   let codec = null;
+  let initLen = -1;
   let openResolve, echoResolve, echoReject;
   const openReady = new Promise((r) => { openResolve = r; });
   const echoDone = new Promise((res, rej) => { echoResolve = res; echoReject = rej; });
@@ -243,15 +285,21 @@ async function verifyHTTPDuplex(rawBinary) {
       if (rawBinary) {
         for (;;) {
           if (!codec) {
-            if (rxBuf.length < 64) return;
-            const n = (rxBuf[5] << 16) | (rxBuf[6] << 8) | rxBuf[7];
-            if (rxBuf.length < 64 + n) return;
-            const frame = rxBuf.subarray(0, 64 + n);
-            rxBuf = rxBuf.subarray(64 + n);
+            if (initLen < 0) {
+              if (rxBuf.length < 4) return;
+              const mask = deriveDuplexInitLenMask(keys.prk, clientSalt);
+              const plainLen = Buffer.alloc(4);
+              for (let i = 0; i < 4; i++) plainLen[i] = rxBuf[i] ^ mask[i];
+              initLen = plainLen.readUInt32BE(0);
+              rxBuf = rxBuf.subarray(4);
+            }
+            if (rxBuf.length < initLen) return;
+            const frame = rxBuf.subarray(0, initLen);
+            rxBuf = rxBuf.subarray(initLen);
             onDownFrame(frame);
           } else {
-            if (rxBuf.length < 25) return;
-            const n = rxBuf.readUInt32BE(5);
+            if (rxBuf.length < 9) return;
+            const n = codec.peekLen(rxBuf.subarray(0, 9));
             if (rxBuf.length < 25 + n) return;
             const frame = rxBuf.subarray(0, 25 + n);
             rxBuf = rxBuf.subarray(25 + n);
@@ -275,9 +323,7 @@ async function verifyHTTPDuplex(rawBinary) {
   await openReady;
 
   const postBatch = (batchSeq, frames) => new Promise((resolve, reject) => {
-    const seqBuf = Buffer.alloc(8);
-    seqBuf.writeBigUInt64BE(batchSeq, 0);
-    const wire = Buffer.concat([channelToken, seqBuf, ...frames]);
+    const wire = packDuplexUplink(channelToken, batchSeq, frames);
     const req = http.request({ port, host: '127.0.0.1', path: '/api/sync', method: 'POST', headers: { 'Content-Type': rawBinary ? 'application/octet-stream' : 'application/json' } }, (res) => {
       res.resume();
       res.on('end', () => { assert.strictEqual(res.statusCode, rawBinary ? 204 : 200); resolve(); });

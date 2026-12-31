@@ -119,8 +119,8 @@ const TEXT_PATTERN_ZH_RULES: ReadonlyArray<[RegExp, string]> = [
     '将「宿主注册代码」合入 `Program.cs` 并编译。',
   ],
   [
-    /^Start the host and verify the NNEP\/4\.0 handshake on (`[^`]+`)\.$/,
-    '启动宿主并在 $1 验证 NNEP/4.0 握手。',
+    /^Start the host and verify the NNEP\/5\.0 handshake on (`[^`]+`)\.$/,
+    '启动宿主并在 $1 验证 NNEP/5.0 握手。',
   ],
   [
     /^Copy the single self-contained file (`[^`]+`) into (`[^`]+`) for dynamic IIS compilation, or compile it into a host assembly in (`[^`]+`)\.$/,
@@ -130,7 +130,7 @@ const TEXT_PATTERN_ZH_RULES: ReadonlyArray<[RegExp, string]> = [
     /^Merge the `Registration` snippet into `web\.config` or `Global\.asax\.cs`\.$/,
     '将「宿主注册代码」合入 `web.config` 或 `Global.asax.cs`。',
   ],
-  [/^Verify the NNEP\/4\.0 handshake on (`[^`]+`)\.$/, '在 $1 验证 NNEP/4.0 握手。'],
+  [/^Verify the NNEP\/5\.0 handshake on (`[^`]+`)\.$/, '在 $1 验证 NNEP/5.0 握手。'],
   [
     /^Disable or remove (`[^`]+`) at runtime via `dotnet\.container`, or remove the host registration snippet\.$/,
     '在「容器组件」中停用/移除 $1，或移除注册代码。',

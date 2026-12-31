@@ -49,16 +49,18 @@ class NoOneBootstrapProtocolTest {
         byte[] first = NoOneBootstrapFixture.stageFrame(PSK, SITE_BASE_ID, renamed, className,
                 transferId, 0, 2, Arrays.copyOf(compressed, split), compressed.length, true);
         byte[] firstResponse = NoOneBootstrapFixture.invoke(adapter, first);
-        assertEquals(0x21, firstResponse[3] & 255);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 0, 0, 1},
-                NoOneBootstrapFixture.decryptResponse(firstResponse, PSK, SITE_BASE_ID));
+        Nnep2TestVectors.UnpackedResponse firstFrame =
+                Nnep2TestVectors.unpackResponseFrame(firstResponse, PSK, SITE_BASE_ID);
+        assertEquals(0x21, firstFrame.flags);
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 0, 0, 1}, firstFrame.payload);
         assertNull(NoOneBootstrapFixture.connector(adapter));
         byte[] last = NoOneBootstrapFixture.stageFrame(PSK, SITE_BASE_ID, renamed, className,
                 transferId, 1, 2, Arrays.copyOfRange(compressed, split, compressed.length), compressed.length, true);
         byte[] lastResponse = NoOneBootstrapFixture.invoke(adapter, last);
-        assertEquals(0x21, lastResponse[3] & 255);
-        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 4, 1, 0, 0},
-                NoOneBootstrapFixture.decryptResponse(lastResponse, PSK, SITE_BASE_ID));
+        Nnep2TestVectors.UnpackedResponse lastFrame =
+                Nnep2TestVectors.unpackResponseFrame(lastResponse, PSK, SITE_BASE_ID);
+        assertEquals(0x21, lastFrame.flags);
+        assertArrayEquals(new byte[]{'N', 'N', 'B', 'S', 5, 1, 0, 0}, lastFrame.payload);
         Object connector = NoOneBootstrapFixture.connector(adapter);
         assertNotNull(connector);
         assertEquals(className, connector.getClass().getName());
@@ -115,7 +117,11 @@ class NoOneBootstrapProtocolTest {
                 compressed, inner, true);
         byte[] response = NoOneBootstrapFixture.invoke(adapter, request);
         assertEquals("1", Nnep2TestVectors.unpackResponse(response, PSK, SITE_BASE_ID).get("pong"));
-        assertArrayEquals(Arrays.copyOfRange(inner, 36, 48), Arrays.copyOfRange(response, 36, 48));
+        Nnep2TestVectors.UnpackedResponse responseFrame =
+                Nnep2TestVectors.unpackResponseFrame(response, PSK, SITE_BASE_ID);
+        for (int index = 0; index < 12; index++) {
+            assertEquals((byte) (0x50 + index), responseFrame.header[36 + index]);
+        }
         assertNull(NoOneBootstrapFixture.connector(adapter));
     }
 

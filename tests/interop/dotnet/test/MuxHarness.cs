@@ -15,6 +15,8 @@ public sealed class MuxSink
     public readonly List<byte[]> Frames = new List<byte[]>();
     public readonly object Sync = new object();
     public bool SessionMode;
+    public TestWire.SessionCodec Codec;
+    private ulong _peekSeq;
     public bool EOF;
     public override bool Equals(object value)
     {
@@ -35,7 +37,7 @@ public sealed class MuxSink
                     int off = 0;
                     while (off + 9 <= batch.Length)
                     {
-                        int plen = (int)TestWire.R32(batch, off + 5);
+                        int plen = Codec.PeekServerPayloadLen(batch[off..(off + 9)], _peekSeq++);
                         int flen = 25 + plen;
                         if (off + flen > batch.Length) break;
                         Frames.Add(batch[off..(off + flen)]);
@@ -89,8 +91,9 @@ public static class MuxHarness
         Require((string)resp["status"] == "ok", "session_open status");
         byte negotiated = (byte)Convert.ToInt32(resp["suite"]);
         Require(negotiated == suite, "negotiated suite mismatch: got " + negotiated + " want " + suite);
-        lock (sink.Sync) { sink.SessionMode = true; sink.Frames.Clear(); }
-        return new TestWire.SessionCodec(connector, negotiated, clientSalt, (byte[])resp["server_salt"]);
+        var codec = new TestWire.SessionCodec(connector, negotiated, clientSalt, (byte[])resp["server_salt"]);
+        lock (sink.Sync) { sink.Codec = codec; sink.SessionMode = true; sink.Frames.Clear(); }
+        return codec;
     }
 
     private static bool Feed(object connector, string channel, byte[] wire)
@@ -105,7 +108,7 @@ public static class MuxHarness
         {
             // 1. MUX_HELLO (29B)
             byte[] hello = new byte[29];
-            TestWire.W16(hello, 0, 4);
+            TestWire.W16(hello, 0, 5);
             hello[2] = 0;
             TestWire.W16(hello, 3, 0x003F);
             TestWire.W16(hello, 5, 128);
@@ -118,7 +121,7 @@ public static class MuxHarness
             TestWire.W32(hello, 25, 65536);
             Require(Feed(connector, channel, codec.Seal(1, 0, hello)), "MUX_HELLO feed");
             byte[] helloResp = codec.Open(sink.WaitFrame(0), out int m, out int f, out uint sid);
-            Require(m == 1 && (f & 1) != 0 && sid == 0 && helloResp.Length == 29 && TestWire.R16(helloResp, 0) == 4, "MUX_HELLO response");
+            Require(m == 1 && (f & 1) != 0 && sid == 0 && helloResp.Length == 29 && TestWire.R16(helloResp, 0) == 5, "MUX_HELLO response");
             Require((TestWire.R16(helloResp, 3) & 0x0020) != 0, "MUX_HELLO must advertise PTY flag 0x0020");
 
             // 2. StreamID=0 UnaryRPC with 4B ReqID

@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	MuxVersion = 4
+	MuxVersion = 5
 
 	MuxHelloSize = 29
 

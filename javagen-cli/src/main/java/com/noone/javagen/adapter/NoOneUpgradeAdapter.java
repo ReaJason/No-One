@@ -178,32 +178,25 @@ public class NoOneUpgradeAdapter extends NoOneAdapterBase implements UpgradeProt
             if (pending.length >= 4) {
                 int declaredLen = ((pending[0] & 0xFF) << 24) | ((pending[1] & 0xFF) << 16)
                         | ((pending[2] & 0xFF) << 8) | (pending[3] & 0xFF);
-                if (declaredLen >= NN_MIN_FRAME_SIZE && declaredLen <= NN_MAX_FRAME_SIZE
-                        && pending.length >= 4 + declaredLen) {
-                    byte[] frame = new byte[declaredLen];
-                    System.arraycopy(pending, 4, frame, 0, declaredLen);
-                    readBuffer.reset();
-                    if (pending.length > 4 + declaredLen) {
-                        readBuffer.write(pending, 4 + declaredLen, pending.length - 4 - declaredLen);
-                    }
-                    byte[] resp = dispatchUpgradeFrame(frame);
-                    if (resp != null) {
-                        writeFramed(wrapper, resp);
-                    }
-                } else if (pending.length >= NN_MIN_FRAME_SIZE) {
-                    int rawLen = (((pending[5] & 0xFF) << 16) | ((pending[6] & 0xFF) << 8) | (pending[7] & 0xFF)) + 64;
-                    if (rawLen >= NN_MIN_FRAME_SIZE && rawLen <= NN_MAX_FRAME_SIZE && pending.length >= rawLen) {
-                        byte[] frame = new byte[rawLen];
-                        System.arraycopy(pending, 0, frame, 0, rawLen);
+                if (declaredLen >= NN_MIN_FRAME_SIZE && declaredLen <= NN_MAX_FRAME_SIZE) {
+                    if (pending.length >= 4 + declaredLen) {
+                        byte[] frame = new byte[declaredLen];
+                        System.arraycopy(pending, 4, frame, 0, declaredLen);
                         readBuffer.reset();
-                        if (pending.length > rawLen) {
-                            readBuffer.write(pending, rawLen, pending.length - rawLen);
+                        if (pending.length > 4 + declaredLen) {
+                            readBuffer.write(pending, 4 + declaredLen, pending.length - 4 - declaredLen);
                         }
                         byte[] resp = dispatchUpgradeFrame(frame);
                         if (resp != null) {
-                            wrapper.write(true, ByteBuffer.wrap(resp));
-                            wrapper.flush(true);
+                            writeFramed(wrapper, resp);
                         }
+                    }
+                } else if (pending.length >= NN_MIN_FRAME_SIZE) {
+                    byte[] resp = dispatchUpgradeFrame(pending);
+                    if (resp != null) {
+                        readBuffer.reset();
+                        wrapper.write(true, ByteBuffer.wrap(resp));
+                        wrapper.flush(true);
                     }
                 }
             }
@@ -245,18 +238,9 @@ public class NoOneUpgradeAdapter extends NoOneAdapterBase implements UpgradeProt
     }
 
     private byte[] dispatchUpgradeFrame(byte[] frame) {
-        try {
-            Object conn = getConnector();
-            if (conn == null || (frame[3] & 0x20) != 0) {
-                return handleBootstrapFrame(frame, this, cfgPskHex(), cfgSiteBaseIdHex(), cfgRuntimeFlags());
-            }
-            byte[][] holder = new byte[1][];
-            conn.equals(new Object[]{"frame", frame, holder,
-                    Integer.valueOf((int) (System.currentTimeMillis() / 1000L))});
-            return holder[0];
-        } catch (Exception ignored) {
-            return null;
-        }
+        byte[][] holder = new byte[1][];
+        if (!invokeUnary(frame, holder)) return null;
+        return holder[0];
     }
 
     private static void writeFramed(SocketWrapperBase wrapper, byte[] resp) throws Exception {

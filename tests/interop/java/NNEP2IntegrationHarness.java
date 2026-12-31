@@ -148,7 +148,7 @@ public final class NNEP2IntegrationHarness {
 
     private static byte[] encodeMuxHello(int flags) {
         byte[] b = new byte[29];
-        b[0] = 0; b[1] = 4;
+        b[0] = 0; b[1] = 5;
         b[2] = 0;
         b[3] = (byte) (flags >>> 8); b[4] = (byte) flags;
         b[5] = 0; b[6] = (byte) 128;
@@ -392,7 +392,7 @@ public final class NNEP2IntegrationHarness {
         for (int i = 0; i < flags.length; i++) {
             NoOneConnector connector = new NoOneConnector(psk, baseId, flags[i]);
             Map request = new LinkedHashMap();
-            request.put("ver", new Integer(4));
+            request.put("ver", new Integer(5));
             Map response = callUnary(connector, psk, baseId, now, NoOneConnector.MODE_HANDSHAKE, request);
             Map capabilities = (Map) response.get("capabilities");
             if (!tracks[i].equals(capabilities.get("host_track"))) throw new RuntimeException("host_track mismatch for flags " + flags[i] + ": " + capabilities);
@@ -611,32 +611,50 @@ public final class NNEP2IntegrationHarness {
         return bos.toByteArray();
     }
 
+    private static byte[] buildAAD(int domain, int dir, int suite, int bodyLen, byte[] outer) {
+        byte[] aad = new byte[19];
+        aad[0] = (byte) domain; aad[1] = (byte) dir; aad[2] = (byte) suite;
+        aad[3] = (byte) (bodyLen >>> 24); aad[4] = (byte) (bodyLen >>> 16); aad[5] = (byte) (bodyLen >>> 8); aad[6] = (byte) bodyLen;
+        System.arraycopy(outer, 0, aad, 7, 12);
+        return aad;
+    }
+
     private static byte[] decryptStateless(byte[] wire, byte[] psk, byte[] baseId, boolean inbound) throws Exception {
         byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] enc = slice(NoOneConnector.hmacSha256(prk, (inbound ? "nnep4/e2c/enc\u0001" : "nnep4/c2e/enc\u0001").getBytes("ISO-8859-1")), 0, 16);
-        byte[] nonce = slice(wire, 24, 12);
-        byte[] encrypted = slice(wire, 48, wire.length - 64);
-        return gunzipIfNeeded(aesCtr(enc, nonce, encrypted), (wire[3] & 8) != 0);
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, (inbound ? "nnep5/e2c/enc\u0001" : "nnep5/c2e/enc\u0001").getBytes("ISO-8859-1")), 0, 16);
+        byte[] outer = slice(wire, 0, 12);
+        byte[] encrypted = slice(wire, 12, wire.length - 28);
+        byte[] inner = aesCtr(enc, outer, encrypted);
+        return gunzipIfNeeded(slice(inner, 48, inner.length - 48), (inner[3] & 8) != 0);
     }
 
     private static byte[] packStateless(byte[] psk, byte[] baseId, int now, int mode, int flags, byte[] plain) throws Exception {
         byte[] prk = NoOneConnector.hmacSha256(baseId, psk);
-        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep4/magic\u0001".getBytes("ISO-8859-1"));
-        byte[] enc = slice(NoOneConnector.hmacSha256(prk, "nnep4/c2e/enc\u0001".getBytes("ISO-8859-1")), 0, 16);
-        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep4/c2e/mac\u0001".getBytes("ISO-8859-1"));
+        byte[] magic = NoOneConnector.hmacSha256(prk, "nnep5/magic\u0001".getBytes("ISO-8859-1"));
+        byte[] enc = slice(NoOneConnector.hmacSha256(prk, "nnep5/c2e/enc\u0001".getBytes("ISO-8859-1")), 0, 16);
+        byte[] mac = NoOneConnector.hmacSha256(prk, "nnep5/c2e/mac\u0001".getBytes("ISO-8859-1"));
         long seq = nextSeq();
-        byte[] out = new byte[64 + plain.length];
-        out[0] = magic[0]; out[1] = magic[1]; out[2] = (byte) (0x40 | mode); out[3] = (byte) flags; out[4] = SUITE_CTR_HMAC;
-        out[5] = (byte) (plain.length >>> 16); out[6] = (byte) (plain.length >>> 8); out[7] = (byte) plain.length;
-        System.arraycopy(baseId, 0, out, 8, 12);
-        out[24] = (byte) (now >>> 24); out[25] = (byte) (now >>> 16); out[26] = (byte) (now >>> 8); out[27] = (byte) now;
-        out[28] = (byte) (seq >>> 56); out[29] = (byte) (seq >>> 48); out[30] = (byte) (seq >>> 40); out[31] = (byte) (seq >>> 32);
-        out[32] = (byte) (seq >>> 24); out[33] = (byte) (seq >>> 16); out[34] = (byte) (seq >>> 8); out[35] = (byte) seq;
-        out[36] = 1;
-        byte[] encrypted = aesCtr(enc, slice(out, 24, 12), plain);
-        System.arraycopy(encrypted, 0, out, 48, encrypted.length);
-        byte[] tag = NoOneConnector.hmacSha256(mac, slice(out, 0, out.length - 16));
-        System.arraycopy(tag, 0, out, out.length - 16, 16);
+        byte[] inner = new byte[48 + plain.length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = (byte) (0x50 | mode); inner[3] = (byte) flags; inner[4] = SUITE_CTR_HMAC;
+        inner[5] = (byte) (plain.length >>> 16); inner[6] = (byte) (plain.length >>> 8); inner[7] = (byte) plain.length;
+        System.arraycopy(baseId, 0, inner, 8, 12);
+        inner[24] = (byte) (now >>> 24); inner[25] = (byte) (now >>> 16); inner[26] = (byte) (now >>> 8); inner[27] = (byte) now;
+        inner[28] = (byte) (seq >>> 56); inner[29] = (byte) (seq >>> 48); inner[30] = (byte) (seq >>> 40); inner[31] = (byte) (seq >>> 32);
+        inner[32] = (byte) (seq >>> 24); inner[33] = (byte) (seq >>> 16); inner[34] = (byte) (seq >>> 8); inner[35] = (byte) seq;
+        inner[36] = 1;
+        System.arraycopy(plain, 0, inner, 48, plain.length);
+        byte[] outer = new byte[12];
+        for (int i = 0; i < 12; i++) outer[i] = (byte) (seq * 17 + i + 3);
+        byte[] encrypted = aesCtr(enc, outer, inner);
+        byte[] aad = buildAAD(0x50, 0, SUITE_CTR_HMAC, encrypted.length, outer);
+        byte[] macInput = new byte[aad.length + encrypted.length];
+        System.arraycopy(aad, 0, macInput, 0, aad.length);
+        System.arraycopy(encrypted, 0, macInput, aad.length, encrypted.length);
+        byte[] tag = NoOneConnector.hmacSha256(mac, macInput);
+        byte[] out = new byte[12 + encrypted.length + 16];
+        System.arraycopy(outer, 0, out, 0, 12);
+        System.arraycopy(encrypted, 0, out, 12, encrypted.length);
+        System.arraycopy(tag, 0, out, 12 + encrypted.length, 16);
         return out;
     }
 
@@ -664,8 +682,8 @@ public final class NNEP2IntegrationHarness {
     }
 
     private static final class SessionCodec {
-        final byte[] c2eEnc, c2eMac, c2eIv;
-        final byte[] e2cEnc, e2cMac, e2cIv;
+        final byte[] c2eEnc, c2eMac, c2eIv, c2eHdr, c2eHdrIv;
+        final byte[] e2cEnc, e2cMac, e2cIv, e2cHdr, e2cHdrIv;
         long c2eSeq;
         long e2cSeq;
 
@@ -674,12 +692,25 @@ public final class NNEP2IntegrationHarness {
             byte[] seed = new byte[32];
             System.arraycopy(clientSalt, 0, seed, 0, 16);
             System.arraycopy(serverSalt, 0, seed, 16, 16);
-            c2eEnc = slice(expandWithSeed(prk, "nnep4/sess/c2e/enc", seed), 0, 16);
-            c2eMac = expandWithSeed(prk, "nnep4/sess/c2e/mac", seed);
-            c2eIv = slice(expandWithSeed(prk, "nnep4/sess/c2e/iv", seed), 0, 12);
-            e2cEnc = slice(expandWithSeed(prk, "nnep4/sess/e2c/enc", seed), 0, 16);
-            e2cMac = expandWithSeed(prk, "nnep4/sess/e2c/mac", seed);
-            e2cIv = slice(expandWithSeed(prk, "nnep4/sess/e2c/iv", seed), 0, 12);
+            c2eEnc = slice(expandWithSeed(prk, "nnep5/sess/c2e/enc", seed), 0, 16);
+            c2eMac = expandWithSeed(prk, "nnep5/sess/c2e/mac", seed);
+            c2eIv = slice(expandWithSeed(prk, "nnep5/sess/c2e/iv", seed), 0, 12);
+            c2eHdr = slice(expandWithSeed(prk, "nnep5/sess/c2e/hdr", seed), 0, 16);
+            c2eHdrIv = slice(expandWithSeed(prk, "nnep5/sess/c2e/hiv", seed), 0, 12);
+            e2cEnc = slice(expandWithSeed(prk, "nnep5/sess/e2c/enc", seed), 0, 16);
+            e2cMac = expandWithSeed(prk, "nnep5/sess/e2c/mac", seed);
+            e2cIv = slice(expandWithSeed(prk, "nnep5/sess/e2c/iv", seed), 0, 12);
+            e2cHdr = slice(expandWithSeed(prk, "nnep5/sess/e2c/hdr", seed), 0, 16);
+            e2cHdrIv = slice(expandWithSeed(prk, "nnep5/sess/e2c/hiv", seed), 0, 12);
+        }
+
+        private static byte[] headerMask(byte[] hdrKey16, byte[] hdrIv12, long seq) throws Exception {
+            byte[] blk = new byte[16];
+            System.arraycopy(xorNonce(hdrIv12, seq), 0, blk, 0, 12);
+            blk[15] = 1;
+            Cipher ecb = Cipher.getInstance("AES/ECB/NoPadding");
+            ecb.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(hdrKey16, "AES"));
+            return ecb.doFinal(blk);
         }
 
         synchronized byte[] pack(int mode, int flags, int streamId, byte[] plain) throws Exception {
@@ -690,6 +721,8 @@ public final class NNEP2IntegrationHarness {
             out[3] = (byte) (streamId >>> 8); out[4] = (byte) streamId;
             out[5] = (byte) (plain.length >>> 24); out[6] = (byte) (plain.length >>> 16);
             out[7] = (byte) (plain.length >>> 8); out[8] = (byte) plain.length;
+            byte[] mask = headerMask(c2eHdr, c2eHdrIv, seq);
+            for (int i = 0; i < 9; i++) out[i] ^= mask[i];
             byte[] nonce = xorNonce(c2eIv, seq);
             byte[] ct = aesCtr(c2eEnc, nonce, plain);
             System.arraycopy(ct, 0, out, 9, ct.length);
@@ -701,8 +734,11 @@ public final class NNEP2IntegrationHarness {
             return out;
         }
 
-        synchronized byte[] unpack(byte[] frame) throws Exception {
+        synchronized byte[] unpack(byte[] frame, int[] modeOut) throws Exception {
             long seq = e2cSeq++;
+            byte[] mask = headerMask(e2cHdr, e2cHdrIv, seq);
+            int firstByte = (frame[0] ^ mask[0]) & 255;
+            if (modeOut != null) modeOut[0] = (firstByte >>> 4) & 15;
             byte[] nonce = xorNonce(e2cIv, seq);
             int ctLen = frame.length - 25;
             byte[] macInput = new byte[12 + 9 + ctLen];
@@ -712,7 +748,7 @@ public final class NNEP2IntegrationHarness {
             for (int i = 0; i < 16; i++) {
                 if (tag[i] != frame[9 + ctLen + i]) throw new RuntimeException("e2c session tag mismatch at seq " + seq);
             }
-            return gunzipIfNeeded(aesCtr(e2cEnc, nonce, slice(frame, 9, ctLen)), (frame[0] & 8) != 0);
+            return gunzipIfNeeded(aesCtr(e2cEnc, nonce, slice(frame, 9, ctLen)), (firstByte & 8) != 0);
         }
     }
 
@@ -758,8 +794,9 @@ public final class NNEP2IntegrationHarness {
                     return true;
                 }
                 frames++;
-                int mode = (wire[0] >>> 4) & 15;
-                byte[] plain = codec.unpack(wire);
+                int[] modeOut = new int[1];
+                byte[] plain = codec.unpack(wire, modeOut);
+                int mode = modeOut[0];
                 lastMode = mode;
                 lastPlain = plain;
                 if (mode == NoOneConnector.MODE_DATA) {

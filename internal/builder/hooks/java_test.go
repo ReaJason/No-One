@@ -64,9 +64,9 @@ func TestJavaJSPLightweightFirstPacketContract(t *testing.T) {
 				"nnStreamBridge = bridge;",
 				"new Object[]{\"is_stream\", request}",
 				"new Object[]{\"handle\", request, response}",
-				"\"nnep4/\"",
+				"\"nnep5/\"",
 				"\"AES/CTR/NoPadding\"",
-				"\"NNBS\\u0004\"",
+				"\"NNBS\\u0005\"",
 			} {
 				if !strings.Contains(generated.Content, required) {
 					t.Errorf("generated %s is missing staged bridge / NNEP3 contract %q", tc.name, required)

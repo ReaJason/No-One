@@ -160,7 +160,7 @@ func (s *Session) enqueueStreamData(st *Stream) {
 	signalChan(s.schedNotify)
 }
 
-// sendPump is the single goroutine that seals 25B NNEP/4.0 frames in strict monotonic seq order
+// sendPump is the single goroutine that seals 25B NNEP/5.0 frames in strict monotonic seq order
 // using a two-level fair scheduler (control intents > round-robin data chunks with 2ms/512KiB cap).
 func (s *Session) sendPump() {
 	defer s.wg.Done()
@@ -377,9 +377,10 @@ func (s *Session) writeEncodedFrame(mode, flags uint8, streamID uint32, payload 
 		go s.cfg.OnReconnectNeeded()
 	}
 
+	plainMeta := ((mode & 0x0f) << 4) | (flags & 0x0f)
 	if activeSlab != nil {
 		if qst, ok := s.transport.(QueuedSlabTransport); ok {
-			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire, waitAck)
+			doneCh, enqErr := qst.EnqueueSlabFrame(s.ctx, activeSlab, wire, plainMeta, waitAck)
 			if enqErr != nil {
 				return enqErr
 			}

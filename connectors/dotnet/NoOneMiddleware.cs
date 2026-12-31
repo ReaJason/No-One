@@ -14,8 +14,8 @@ namespace NoOne.Management
 {
     public sealed class NoOneMiddleware : IDisposable
     {
-        private const int MinFrameBytes = 64;
-        private const int MaxFrameBytes = 1048640;
+        private const int MinFrameBytes = 76;
+        private const int MaxFrameBytes = 1048652;
         private const int RuntimeFlagsDotNetCore = 1 | 2 | 4 | 0x0200;
         private static readonly object HandledItemKey = new object();
         private static Lazy<object> Connector = new Lazy<object>(LoadConnector);
@@ -326,25 +326,22 @@ namespace NoOne.Management
                 }
                 context.Request.EnableBuffering(bufferThreshold: MaxFrameBytes);
                 byte[] requestBody = await ReadBoundedBody(context.Request.Body, context.RequestAborted);
-                if (requestBody == null || requestBody.Length < 24)
+                if (requestBody == null || requestBody.Length < 52)
                 {
                     context.Request.Body.Position = 0;
                     await next(context);
                     return;
                 }
                 var holder = new byte[1][];
-                if ((requestBody[3] & 0x40) != 0 && bridge != null)
+                if (bridge != null)
                 {
                     var taskOut = new Task[1];
-                    if (!bridge.Equals(new object[] { "handle_duplex", requestBody, context, DuplexFormat(), holder, taskOut }) || taskOut[0] == null)
+                    if (bridge.Equals(new object[] { "handle_duplex", requestBody, context, DuplexFormat(), holder, taskOut }) && taskOut[0] != null)
                     {
-                        context.Request.Body.Position = 0;
-                        await next(context);
+                        await taskOut[0];
+                        if (holder[0] != null) await WriteResponseAsync(context, holder[0]);
                         return;
                     }
-                    await taskOut[0];
-                    if (holder[0] != null) await WriteResponseAsync(context, holder[0]);
-                    return;
                 }
                 if (requestBody.Length < MinFrameBytes || !Connector.Value.Equals(new object[] { "frame", requestBody, holder, Now() }) || holder[0] == null)
                 {

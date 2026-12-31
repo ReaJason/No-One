@@ -37,21 +37,36 @@ public final class PluginHarness extends ClassLoader {
         return cipher.doFinal(data);
     }
 
+    private static byte[] buildAAD(int domain, int dir, int suite, int bodyLen, byte[] outer) {
+        byte[] aad = new byte[19];
+        aad[0] = (byte) domain; aad[1] = (byte) dir; aad[2] = (byte) suite;
+        aad[3] = (byte) (bodyLen >>> 24); aad[4] = (byte) (bodyLen >>> 16); aad[5] = (byte) (bodyLen >>> 8); aad[6] = (byte) bodyLen;
+        System.arraycopy(outer, 0, aad, 7, 12);
+        return aad;
+    }
+
     private static byte[] pack(byte[] enc, byte[] mac, byte[] endpoint, byte[] magic, byte[] plain) throws Exception {
-        byte[] wire = new byte[64 + plain.length];
-        wire[0] = magic[0]; wire[1] = magic[1]; wire[2] = 0x40; wire[3] = 0; wire[4] = 0x02;
-        wire[5] = (byte) (plain.length >>> 16); wire[6] = (byte) (plain.length >>> 8); wire[7] = (byte) plain.length;
-        System.arraycopy(endpoint, 0, wire, 8, 16);
+        byte[] inner = new byte[48 + plain.length];
+        inner[0] = magic[0]; inner[1] = magic[1]; inner[2] = 0x50; inner[3] = 0; inner[4] = 0x02;
+        inner[5] = (byte) (plain.length >>> 16); inner[6] = (byte) (plain.length >>> 8); inner[7] = (byte) plain.length;
+        System.arraycopy(endpoint, 0, inner, 8, 16);
         long now = System.currentTimeMillis() / 1000L;
-        wire[24] = (byte) (now >>> 24); wire[25] = (byte) (now >>> 16); wire[26] = (byte) (now >>> 8); wire[27] = (byte) now;
-        for (int i = 28; i < 36; i++) wire[i] = (byte) (i * 7 + ++requestSequence);
-        wire[36] = 1;
-        byte[] nonce = new byte[12]; System.arraycopy(wire, 24, nonce, 0, 12);
-        byte[] encrypted = aesCtr(enc, nonce, plain);
-        System.arraycopy(encrypted, 0, wire, 48, encrypted.length);
-        byte[] signed = new byte[wire.length - 16]; System.arraycopy(wire, 0, signed, 0, signed.length);
-        byte[] tag = NoOneConnector.hmacSha256(mac, signed);
-        System.arraycopy(tag, 0, wire, wire.length - 16, 16);
+        inner[24] = (byte) (now >>> 24); inner[25] = (byte) (now >>> 16); inner[26] = (byte) (now >>> 8); inner[27] = (byte) now;
+        for (int i = 28; i < 36; i++) inner[i] = (byte) (i * 7 + ++requestSequence);
+        inner[36] = 1;
+        System.arraycopy(plain, 0, inner, 48, plain.length);
+        byte[] outer = new byte[12];
+        for (int i = 0; i < 12; i++) outer[i] = (byte) (i * 13 + ++requestSequence);
+        byte[] encrypted = aesCtr(enc, outer, inner);
+        byte[] aad = buildAAD(0x50, 0, 2, encrypted.length, outer);
+        byte[] macIn = new byte[aad.length + encrypted.length];
+        System.arraycopy(aad, 0, macIn, 0, aad.length);
+        System.arraycopy(encrypted, 0, macIn, aad.length, encrypted.length);
+        byte[] tag = NoOneConnector.hmacSha256(mac, macIn);
+        byte[] wire = new byte[12 + encrypted.length + 16];
+        System.arraycopy(outer, 0, wire, 0, 12);
+        System.arraycopy(encrypted, 0, wire, 12, encrypted.length);
+        System.arraycopy(tag, 0, wire, 12 + encrypted.length, 16);
         return wire;
     }
 
@@ -62,10 +77,16 @@ public final class PluginHarness extends ClassLoader {
     }
 
     private static byte[] decrypt(byte[] enc, byte[] wire) throws Exception {
-        byte[] nonce = new byte[12]; System.arraycopy(wire, 24, nonce, 0, 12);
-        byte[] encrypted = new byte[wire.length - 64]; System.arraycopy(wire, 48, encrypted, 0, encrypted.length);
-        byte[] plain = aesCtr(enc, nonce, encrypted);
-        if ((wire[3] & 8) != 0 && plain.length > 0) {
+        return decrypt(enc, wire, null);
+    }
+
+    private static byte[] decrypt(byte[] enc, byte[] wire, byte[][] hdrOut) throws Exception {
+        byte[] outer = slice(wire, 0, 12);
+        byte[] encrypted = slice(wire, 12, wire.length - 28);
+        byte[] inner = aesCtr(enc, outer, encrypted);
+        if (hdrOut != null) hdrOut[0] = slice(inner, 0, 48);
+        byte[] plain = slice(inner, 48, inner.length - 48);
+        if ((inner[3] & 8) != 0 && plain.length > 0) {
             java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(plain));
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
@@ -165,10 +186,12 @@ public final class PluginHarness extends ClassLoader {
         byte[] invalidWire = pack(c2eEncKey, c2eMacKey, (byte[]) endpoint.get(connector), (byte[]) magic.get(connector),
                 (byte[]) encode.invoke(null, new Object[]{invalidCall}));
         if (!connector.equals((Object) new Object[]{"frame", invalidWire, holder, new Integer(0)})) throw new RuntimeException("error response rejected");
-        if ((holder[0][3] & NoOneConnector.FLAG_RESPONSE) == 0 || (holder[0][3] & NoOneConnector.FLAG_ERROR) == 0) {
+        byte[][] errHdr = new byte[1][];
+        byte[] errPlain = decrypt(e2cEncKey, holder[0], errHdr);
+        if ((errHdr[0][3] & NoOneConnector.FLAG_RESPONSE) == 0 || (errHdr[0][3] & NoOneConnector.FLAG_ERROR) == 0) {
             throw new RuntimeException("error response flags missing");
         }
-        Map error = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{decrypt(e2cEncKey, holder[0])});
+        Map error = (Map) cls.getMethod("decodeMap", new Class[]{byte[].class}).invoke(null, new Object[]{errPlain});
         if (!"error".equals(error.get("status")) || !"unknown_op".equals(error.get("error_code"))) throw new RuntimeException("unexpected error response: " + error);
         System.out.println("Verified encrypted error response direction and error flags");
         String[] methods = new String[]{"sys.env_probe"};

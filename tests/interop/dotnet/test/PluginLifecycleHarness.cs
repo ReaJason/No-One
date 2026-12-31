@@ -54,7 +54,7 @@ public static class PluginLifecycleHarness
         encode = connectorType.GetMethod("EncodeMap");
 
         // Verify handshake capabilities include host_ctx, blob_stage, plugin_pin, and non-empty host_id.
-        var hs = RoundTripMode(new Dictionary<string, object> { { "op", "handshake" }, { "ver", 4 } }, 1);
+        var hs = RoundTripMode(new Dictionary<string, object> { { "op", "handshake" }, { "ver", 5 } }, 1);
         if ((string)hs["status"] != "ok") { Console.Error.WriteLine(label + " handshake failed"); return 30; }
         var caps = (Dictionary<string, object>)hs["capabilities"];
         if (!Convert.ToBoolean(caps["host_ctx"]) || !Convert.ToBoolean(caps["blob_stage"]) || !Convert.ToBoolean(caps["plugin_pin"]))
@@ -304,7 +304,7 @@ public static class PluginLifecycleHarness
         if ((string)ttlBegin2["status"] != "ok") return 51;
         string ttlId2 = (string)ttlBegin2["blob_id"];
         System.Threading.Thread.Sleep(60);
-        RoundTripMode(new Dictionary<string, object> { { "op", "handshake" }, { "ver", 4 } }, 1);
+        RoundTripMode(new Dictionary<string, object> { { "op", "handshake" }, { "ver", 5 } }, 1);
         var afterHsSweep = RoundTrip(new Dictionary<string, object> { { "op", "blob_abort" }, { "blob_id", ttlId2 } });
         if (Convert.ToBoolean(afterHsSweep["aborted"]))
         {

@@ -193,7 +193,7 @@ return null;
 		}
 	}
 	if needRespPull {
-		fmt.Fprintf(&helpers, "if(encoded.length>%d&&(wire[3]&32)===0){wire=nnStashResp(wire);encoded=nnEnc(wire);}\n", traffic.MaxNonBodyCarrierBytes)
+		fmt.Fprintf(&helpers, "if(encoded.length>%d){const st=nnStashResp(wire);if(st){wire=st;encoded=nnEnc(wire);}}\n", traffic.MaxNonBodyCarrierBytes)
 	}
 	if len(tp.Response.Headers) > 0 {
 		fmt.Fprintf(&helpers, "const headers={...%s};\n", respHeaders.String())
@@ -351,14 +351,15 @@ const result=%s;
 if(!result){miss();return;}
 if(result.rejected){%smiss();return;}
 const wire=%s;
-if(wire&&wire.length>=24&&wire.length<=maxWire){
-if((wire[3]&64)&&(wire.length>=64||wire[2]===63)){
-if(bridge&&bridge.handleDuplexFrame)try{
+if(wire&&wire.length>=52&&wire.length<=maxWire){
+if(bridge&&bridge.handleDuplexFrame){
+try{
 const duplex=bridge.handleDuplexFrame(wire,req,res,%s);
 if(duplex===true)return;
 if(Buffer.isBuffer(duplex)){nnReply(res,duplex);return;}
 }catch(_){}
-}else if(wire.length>=64){
+}
+if(wire.length>=76){
 let output=null;
 try{output=await nnFrame(wire);}catch(_){}
 if(output){nnReply(res,output);return;}
@@ -366,10 +367,14 @@ if(output){nnReply(res,output);return;}
 %smiss();
 }
 async function nnFrame(wire){
-if(connector&&!(wire[3]&32))return connector.handleInboundFrameAsync(wire,now());
+if(connector){
+const out=await connector.handleInboundFrameAsync(wire,now());
+if(out)return out;
+}
 const request=nnDecrypt(wire);if(!request)return null;
 if(request.flags&32)return nnStage(request);
-const plain=Buffer.alloc(24);plain.write('NNBS\x04',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
+if(connector||(request.flags&64))return null;
+const plain=Buffer.alloc(24);plain.write('NNBS\x05',0,'latin1');plain[5]=3;plain[6]=5;plain.writeUInt32BE(262144,12);bootID.copy(plain,16);
 return nnSeal(request,49,plain);
 }
 function nnWrap(next,previous,server){

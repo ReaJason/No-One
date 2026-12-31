@@ -43,13 +43,13 @@ func decodeTestDuplexControl(r *http.Request, keys envelope.DerivedKeys) ([]byte
 		return wire, testDuplexControl{}, false
 	}
 
-	// Binary pipelined HTTPDuplex uplink: [16B ChannelToken (Magic||0x3F||0x40||Rand12)][8B BatchSeq BE][25B frames...]
-	if len(wire) >= 24 && wire[0] == keys.Magic[0] && wire[1] == keys.Magic[1] && wire[2] == 0x3F && wire[3] == 0x40 {
+	// Opaque binary pipelined HTTPDuplex uplink: [52B opaque uplink header][25B+ opaque session frames...]
+	if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, wire); upErr == nil {
 		return wire, testDuplexControl{
 			op:        "duplex_up",
-			channel:   hex.EncodeToString(wire[:16]),
-			batchSeq:  binary.BigEndian.Uint64(wire[16:24]),
-			rawFrames: wire[24:],
+			channel:   hex.EncodeToString(chID[:]),
+			batchSeq:  batchSeq,
+			rawFrames: wire[envelope.DuplexUplinkHeaderSize:],
 		}, true
 	}
 
@@ -157,8 +157,9 @@ func handleTestHTTPDuplex(
 			w:          w,
 			flusher:    flusher,
 			rawBinary:  control.rawBinary,
+			codec:      codec,
 			done:       make(chan struct{}),
-			reorderBuf: make(map[uint64][][]byte),
+			reorderBuf: make(map[uint64][]byte),
 		}
 		channels.Store(control.channel, tr)
 		defer func() {
@@ -169,8 +170,15 @@ func handleTestHTTPDuplex(
 		w.Header().Set("Cache-Control", "no-store, no-transform")
 		w.Header().Set("X-Accel-Buffering", "no")
 		if control.rawBinary {
+			mask := envelope.DeriveDuplexInitLenMask(keys.PRK, control.clientSalt)
+			var lenHdr [4]byte
+			binary.BigEndian.PutUint32(lenHdr[:], uint32(len(hsRespWire)))
+			for i := range 4 {
+				lenHdr[i] ^= mask[i]
+			}
 			w.Header().Set("Content-Type", "application/octet-stream")
 			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(lenHdr[:])
 			_, _ = w.Write(hsRespWire)
 		} else {
 			w.Header().Set("Content-Type", "text/event-stream")
@@ -283,35 +291,23 @@ func makeDummyClientCodec(keys envelope.DerivedKeys) *envelope.SessionCodec {
 
 type testDuplexSrv struct {
 	upCh       chan []byte
+	pending    []byte
 	w          io.Writer
 	flusher    http.Flusher
 	rawBinary  bool
+	codec      *envelope.SessionCodec
 	done       chan struct{}
 	closeOnce  sync.Once
 	mu         sync.Mutex
 	closed     bool
 	reorderMu  sync.Mutex
 	nextSeq    uint64
-	reorderBuf map[uint64][][]byte
+	reorderBuf map[uint64][]byte
 }
 
 func (s *testDuplexSrv) pushUplinkBatch(seq uint64, raw []byte) error {
-	var frames [][]byte
-	off := 0
-	for off < len(raw) {
-		if len(raw)-off < envelope.SessionMinFrameSize {
-			return errors.New("truncated 25B session frame in duplex batch")
-		}
-		hdr, err := envelope.DecodeSessionHeader(raw[off:])
-		if err != nil {
-			return err
-		}
-		fLen := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
-		if off+fLen > len(raw) {
-			return errors.New("session frame exceeds duplex batch length")
-		}
-		frames = append(frames, append([]byte(nil), raw[off:off+fLen]...))
-		off += fLen
+	if len(raw) > 0 && len(raw) < envelope.SessionMinFrameSize {
+		return errors.New("truncated 25B session frame in duplex batch")
 	}
 
 	s.reorderMu.Lock()
@@ -322,7 +318,7 @@ func (s *testDuplexSrv) pushUplinkBatch(seq uint64, raw []byte) error {
 	if seq >= s.nextSeq+24 {
 		return errors.New("batch seq exceeds reorder window")
 	}
-	s.reorderBuf[seq] = frames
+	s.reorderBuf[seq] = append([]byte(nil), raw...)
 	for {
 		ready, ok := s.reorderBuf[s.nextSeq]
 		if !ok {
@@ -330,25 +326,40 @@ func (s *testDuplexSrv) pushUplinkBatch(seq uint64, raw []byte) error {
 		}
 		delete(s.reorderBuf, s.nextSeq)
 		s.nextSeq++
-		for _, f := range ready {
-			select {
-			case s.upCh <- f:
-			case <-s.done:
-				return io.ErrClosedPipe
-			}
+		if len(ready) == 0 {
+			continue
+		}
+		select {
+		case s.upCh <- ready:
+		case <-s.done:
+			return io.ErrClosedPipe
 		}
 	}
 	return nil
 }
 
 func (s *testDuplexSrv) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case f := <-s.upCh:
-		return f, nil
-	case <-s.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		if len(s.pending) >= envelope.SessionHeaderSize {
+			hdr, err := s.codec.PeekRecvHeader(s.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			fLen := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+			if len(s.pending) >= fLen {
+				frame := append([]byte(nil), s.pending[:fLen]...)
+				s.pending = s.pending[fLen:]
+				return frame, nil
+			}
+		}
+		select {
+		case batch := <-s.upCh:
+			s.pending = append(s.pending, batch...)
+		case <-s.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 

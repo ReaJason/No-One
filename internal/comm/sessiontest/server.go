@@ -506,11 +506,10 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			return
 		}
 
-		// 3a. Binary HTTPDuplex uplink: [16B ChannelToken (Magic||0x3F||0x40||Rand12)][8B BatchSeq BE][25B frames...]
-		if len(raw) >= 24 && raw[0] == keys.Magic[0] && raw[1] == keys.Magic[1] && raw[2] == 0x3F && raw[3] == 0x40 {
+		// 3a. Opaque binary HTTPDuplex uplink: [52B opaque uplink header][25B+ opaque session frames...]
+		if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, raw); upErr == nil {
 			fs.duplexUpCnt.Add(1)
-			channelHex := hex.EncodeToString(raw[:16])
-			batchSeq := binary.BigEndian.Uint64(raw[16:24])
+			channelHex := hex.EncodeToString(chID[:])
 			val, ok := channels.Load(channelHex)
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -527,7 +526,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			if err := ch.pushUplinkBatch(batchSeq, raw[24:]); err != nil {
+			if err := ch.pushUplinkBatch(batchSeq, raw[envelope.DuplexUplinkHeaderSize:]); err != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
@@ -535,7 +534,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			return
 		}
 
-		// 3b. Stateless 64B NNEP/4.0 frame (UnaryRPC, Handshake, or duplex_open)
+		// 3b. Opaque stateless 76B+ NNEP/5.0 frame (UnaryRPC, Handshake, or duplex_open)
 		header, plain, err := envelope.UnpackFrame(keys, raw, envelope.UnpackOptions{
 			ExpectResponse: false,
 			NowUnix:        uint32(time.Now().Unix()),
@@ -648,7 +647,7 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 				w.WriteHeader(http.StatusInternalServerError)
 				return
 			}
-			ch := newDuplexChannel(w, flusher, rawBinary)
+			ch := newDuplexChannel(w, flusher, rawBinary, codec)
 			channels.Store(channelHex, ch)
 			defer func() {
 				ch.close()
@@ -656,8 +655,15 @@ func NewFullServer(t testing.TB, opts ServerOptions) *FullServer {
 			}()
 
 			if rawBinary {
+				mask := envelope.DeriveDuplexInitLenMask(keys.PRK, clientSalt)
+				var lenHdr [4]byte
+				binary.BigEndian.PutUint32(lenHdr[:], uint32(len(hsRespWire)))
+				for i := range 4 {
+					lenHdr[i] ^= mask[i]
+				}
 				w.Header().Set("Content-Type", "application/octet-stream")
 				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write(lenHdr[:])
 				_, _ = w.Write(hsRespWire)
 				flusher.Flush()
 			} else {
@@ -964,36 +970,38 @@ func (t *serverGRPCTransport) WriteFrame(ctx context.Context, wire []byte) error
 
 func (t *serverGRPCTransport) Close() error { return nil }
 
-// duplexChannel implements the server side of NNEP/3.0 binary pipelined HTTPDuplex
-// with an 8-slot BatchSeq reorder window.
+// duplexChannel implements the server side of NNEP/5.0 opaque binary pipelined HTTPDuplex
+// with a 24-slot BatchSeq reorder window and sequential header unmasking.
 type duplexChannel struct {
 	w          io.Writer
 	flusher    http.Flusher
 	rawBinary  bool
+	codec      *envelope.SessionCodec
 	writeMu    sync.Mutex
 	inCh       chan []byte
+	pending    []byte
 	done       chan struct{}
 	closeOnce  sync.Once
 	reorderMu  sync.Mutex
 	nextSeq    uint64
-	reorderBuf map[uint64][][]byte
+	reorderBuf map[uint64][]byte
 }
 
-func newDuplexChannel(w io.Writer, flusher http.Flusher, rawBinary bool) *duplexChannel {
+func newDuplexChannel(w io.Writer, flusher http.Flusher, rawBinary bool, codec *envelope.SessionCodec) *duplexChannel {
 	return &duplexChannel{
 		w:          w,
 		flusher:    flusher,
 		rawBinary:  rawBinary,
+		codec:      codec,
 		inCh:       make(chan []byte, 512),
 		done:       make(chan struct{}),
-		reorderBuf: make(map[uint64][][]byte),
+		reorderBuf: make(map[uint64][]byte),
 	}
 }
 
 func (c *duplexChannel) pushUplinkBatch(batchSeq uint64, rawFrames []byte) error {
-	frames, err := splitConcatenatedSessionFrames(rawFrames)
-	if err != nil {
-		return err
+	if len(rawFrames) > 0 && len(rawFrames) < envelope.SessionMinFrameSize {
+		return errors.New("truncated 25B session frame in duplex uplink")
 	}
 	c.reorderMu.Lock()
 	defer c.reorderMu.Unlock()
@@ -1004,7 +1012,10 @@ func (c *duplexChannel) pushUplinkBatch(batchSeq uint64, rawFrames []byte) error
 	if batchSeq >= c.nextSeq+24 {
 		return errors.New("duplex reorder window overflow")
 	}
-	c.reorderBuf[batchSeq] = frames
+	if _, dup := c.reorderBuf[batchSeq]; dup {
+		return nil
+	}
+	c.reorderBuf[batchSeq] = append([]byte(nil), rawFrames...)
 
 	for {
 		ready, ok := c.reorderBuf[c.nextSeq]
@@ -1013,46 +1024,43 @@ func (c *duplexChannel) pushUplinkBatch(batchSeq uint64, rawFrames []byte) error
 		}
 		delete(c.reorderBuf, c.nextSeq)
 		c.nextSeq++
-		for _, f := range ready {
-			select {
-			case c.inCh <- f:
-			case <-c.done:
-				return nil
-			}
+		if len(ready) == 0 {
+			continue
+		}
+		select {
+		case c.inCh <- ready:
+		case <-c.done:
+			return nil
 		}
 	}
 	return nil
 }
 
-func splitConcatenatedSessionFrames(raw []byte) ([][]byte, error) {
-	var out [][]byte
-	off := 0
-	for off < len(raw) {
-		if len(raw)-off < envelope.SessionMinFrameSize {
-			return nil, errors.New("truncated 25B session frame in duplex uplink")
-		}
-		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
-		if err != nil {
-			return nil, err
-		}
-		frameLen := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
-		if off+frameLen > len(raw) {
-			return nil, errors.New("session frame exceeds duplex uplink batch")
-		}
-		out = append(out, append([]byte(nil), raw[off:off+frameLen]...))
-		off += frameLen
-	}
-	return out, nil
-}
-
 func (c *duplexChannel) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case f := <-c.inCh:
-		return f, nil
-	case <-c.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		if len(c.pending) >= envelope.SessionHeaderSize {
+			hdr, err := c.codec.PeekRecvHeader(c.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			frameLen := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+			if hdr.PayloadLen > envelope.MaxFramePayloadBytes {
+				return nil, envelope.ErrPayloadTooLarge
+			}
+			if len(c.pending) >= frameLen {
+				frame := append([]byte(nil), c.pending[:frameLen]...)
+				c.pending = c.pending[frameLen:]
+				return frame, nil
+			}
+		}
+		select {
+		case batch := <-c.inCh:
+			c.pending = append(c.pending, batch...)
+		case <-c.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 

@@ -8,13 +8,14 @@ const childProcess = require('child_process');
 const os = require('os');
 const fs = require('fs');
 
-const STATELESS_MIN = 64;
+const STATELESS_MIN = 76;
+const DUPLEX_UP_HDR = 52;
 const SESS_HDR = 9;
 const TAG_SIZE = 16;
 const SESS_MIN = 25;
 const MAX_FRAME_PAYLOAD = 1048576;
 const MAX_WIRE_FRAME = STATELESS_MIN + MAX_FRAME_PAYLOAD;
-const PROTOCOL_VER = 4;
+const PROTOCOL_VER = 5;
 const COALESCE_MAX_BYTES = 262144;
 
 const SUITE_AES_GCM = 1;
@@ -33,6 +34,7 @@ const MODE_POLICY = 8;
 
 const STATELESS_FLAG_RESP = 0x01;
 const STATELESS_FLAG_ERR = 0x10;
+const STATELESS_FLAG_BOOTSTRAP = 0x20;
 const STATELESS_FLAG_DUPLEX = 0x40;
 
 const SESS_FLAG_RESP = 0x01;
@@ -92,6 +94,8 @@ const SLAB_SIZE = 1024 * 1024;
 
 const streamUnpack = owner.streamUnpack.bind(owner);
 const streamPack = owner.streamPack.bind(owner);
+const unpackDuplexUplink = owner.unpackDuplexUplink.bind(owner);
+const deriveDuplexInitLenMask = owner.deriveDuplexInitLenMask.bind(owner);
 const deriveSessionKeys = owner.deriveSessionKeys.bind(owner);
 const sealAEAD = owner.sealAEAD.bind(owner);
 const openAEAD = owner.openAEAD.bind(owner);
@@ -221,6 +225,25 @@ function computeSeqNonce(iv, seq, out) {
   out[10] ^= (lo >>> 8) & 0xff;
   out[11] ^= lo & 0xff;
   return out;
+}
+
+const ZERO_HDR = Buffer.alloc(SESS_HDR);
+
+function computeHeaderMask(suite, hdrKey, hdrIV, seq, nonceBuf) {
+  computeSeqNonce(hdrIV, seq, nonceBuf);
+  if (suite === SUITE_AES_GCM || suite === SUITE_AES_CTR_HMAC) {
+    const blk = Buffer.allocUnsafe(16);
+    nonceBuf.copy(blk, 0, 0, 12);
+    blk.writeUInt32BE(1, 12);
+    const c = crypto.createCipheriv('aes-128-ecb', hdrKey.subarray(0, 16), null);
+    c.setAutoPadding(false);
+    return c.update(blk).subarray(0, SESS_HDR);
+  }
+  const iv = Buffer.allocUnsafe(16);
+  iv.writeUInt32LE(1, 0);
+  nonceBuf.copy(iv, 4, 0, 12);
+  const c = crypto.createCipheriv('chacha20', hdrKey, iv);
+  return c.update(ZERO_HDR);
 }
 
 class ChunkQueue {
@@ -746,7 +769,7 @@ function mapErrnoToTunnelCode(err) {
 }
 
 async function handleUnaryFrame(wire, nowUnixSec, unpacked) {
-  const hdr = unpacked || streamUnpack(wire, nowUnixSec);
+  const hdr = unpacked || streamUnpack(wire, nowUnixSec, { rejectFlags: STATELESS_FLAG_BOOTSTRAP | STATELESS_FLAG_DUPLEX });
   if (!hdr) return null;
   if (hdr.mode === MODE_KEEPALIVE) {
     return hdr.plain.length === 0 ? streamPack(MODE_KEEPALIVE, 0, hdr.suite, streamNonce(), hdr.traceID, Buffer.alloc(0)) : null;
@@ -791,6 +814,9 @@ class MuxSession {
     this.recvSeq = 0n;
     this._sendNonceBuf = Buffer.allocUnsafe(12);
     this._recvNonceBuf = Buffer.allocUnsafe(12);
+    this._sendHdrNonceBuf = Buffer.allocUnsafe(12);
+    this._recvHdrNonceBuf = Buffer.allocUnsafe(12);
+    this._recvPlainHdrBuf = Buffer.allocUnsafe(SESS_HDR);
 
     this.maxTotalStreams = DEF_MAX_TOTAL;
     this.reservedAdminStreams = DEF_RESERVED_ADMIN;
@@ -834,7 +860,10 @@ class MuxSession {
     hdr[0] = ((mode & 15) << 4) | (flags & 15);
     hdr.writeUInt32BE(streamID >>> 0, 1);
     hdr.writeUInt32BE(plain.length >>> 0, 5);
-    const nonce = computeSeqNonce(this.sessKeys.e2cIV, this.sendSeq++, this._sendNonceBuf);
+    const seq = this.sendSeq++;
+    const mask = computeHeaderMask(this.sessKeys.suite, this.sessKeys.e2cHdr, this.sessKeys.e2cHdrIV, seq, this._sendHdrNonceBuf);
+    for (let i = 0; i < SESS_HDR; i++) hdr[i] ^= mask[i];
+    const nonce = computeSeqNonce(this.sessKeys.e2cIV, seq, this._sendNonceBuf);
     const { ct, tag } = sealAEAD(this.sessKeys.suite, this.sessKeys.e2cEnc, this.sessKeys.e2cMac, nonce, hdr, plain, true);
     const frame = allocPooled(SESS_HDR + ct.length + TAG_SIZE);
     hdr.copy(frame, 0);
@@ -843,22 +872,33 @@ class MuxSession {
     return frame;
   }
 
-  _unpackStateful(wire) {
-    if (!Buffer.isBuffer(wire) || wire.length < SESS_MIN) return null;
-    const typeFlags = wire[0];
+  _unpackStatefulAt(wire, off) {
+    if (!Buffer.isBuffer(wire) || wire.length - off < SESS_MIN) return null;
+    const seq = this.recvSeq;
+    const mask = computeHeaderMask(this.sessKeys.suite, this.sessKeys.c2eHdr, this.sessKeys.c2eHdrIV, seq, this._recvHdrNonceBuf);
+    const plainHdr = this._recvPlainHdrBuf;
+    for (let i = 0; i < SESS_HDR; i++) plainHdr[i] = wire[off + i] ^ mask[i];
+    const typeFlags = plainHdr[0];
     const mode = typeFlags >>> 4;
     const flags = typeFlags & 15;
     if ((flags & SESS_FLAG_RESP) !== 0 || mode > MODE_POLICY) return null;
-    const streamID = wire.readUInt32BE(1);
-    const plen = wire.readUInt32BE(5);
-    if (plen > MAX_FRAME_PAYLOAD || wire.length !== SESS_MIN + plen) return null;
-    const nonce = computeSeqNonce(this.sessKeys.c2eIV, this.recvSeq++, this._recvNonceBuf);
-    const aad = wire.subarray(0, SESS_HDR);
-    const ct = wire.subarray(SESS_HDR, SESS_HDR + plen);
-    const tag = wire.subarray(SESS_HDR + plen);
+    const streamID = plainHdr.readUInt32BE(1);
+    const plen = plainHdr.readUInt32BE(5);
+    const frameLen = SESS_MIN + plen;
+    if (plen > MAX_FRAME_PAYLOAD || off + frameLen > wire.length) return null;
+    const nonce = computeSeqNonce(this.sessKeys.c2eIV, seq, this._recvNonceBuf);
+    const aad = wire.subarray(off, off + SESS_HDR);
+    const ct = wire.subarray(off + SESS_HDR, off + SESS_HDR + plen);
+    const tag = wire.subarray(off + SESS_HDR + plen, off + frameLen);
     const plain = openAEAD(this.sessKeys.suite, this.sessKeys.c2eEnc, this.sessKeys.c2eMac, nonce, aad, ct, tag, true);
     if (plain === null) return null;
-    return { mode, flags, streamID, plain };
+    this.recvSeq = seq + 1n;
+    return { mode, flags, streamID, plain, frameLen };
+  }
+
+  _unpackStateful(wire) {
+    const f = this._unpackStatefulAt(wire, 0);
+    return f && f.frameLen === wire.length ? f : null;
   }
 
   sendControl(mode, flags, streamID, plain) {
@@ -1011,7 +1051,7 @@ class MuxSession {
   feed(wire, now, unpacked) {
     if (this.closed) return false;
     if (!this.stateful) {
-      return this._handleSessionOpen(unpacked || streamUnpack(wire, now));
+      return this._handleSessionOpen(unpacked || streamUnpack(wire, now, { rejectFlags: STATELESS_FLAG_BOOTSTRAP | STATELESS_FLAG_DUPLEX }));
     }
     if (!Buffer.isBuffer(wire) || wire.length < SESS_MIN) {
       this.close();
@@ -1019,18 +1059,13 @@ class MuxSession {
     }
     let off = 0;
     while (off < wire.length) {
-      if (off + SESS_MIN > wire.length) {
+      const frame = this._unpackStatefulAt(wire, off);
+      if (!frame) {
         this.close();
         return false;
       }
-      const plen = wire.readUInt32BE(off + 5);
-      const total = SESS_MIN + plen;
-      if (plen > MAX_FRAME_PAYLOAD || off + total > wire.length) {
-        this.close();
-        return false;
-      }
-      if (!this._feedSingleFrame(wire.subarray(off, off + total))) return false;
-      off += total;
+      if (!this._dispatchStatefulFrame(frame)) return false;
+      off += frame.frameLen;
     }
     return true;
   }
@@ -1041,6 +1076,10 @@ class MuxSession {
       this.close();
       return false;
     }
+    return this._dispatchStatefulFrame(frame);
+  }
+
+  _dispatchStatefulFrame(frame) {
     this.touchIdle();
     if (frame.streamID === 0) {
       return this._handleControlStream(frame);
@@ -2633,8 +2672,8 @@ function authenticateUpgrade(req) {
   const auth = req.headers['x-nnep-upgrade'];
   if (!auth || !/^[A-Za-z0-9_-]+$/.test(String(auth))) return null;
   const wire = Buffer.from(String(auth), 'base64url');
-  if (wire.length > MAX_WIRE_FRAME) return null;
-  const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000));
+  if (wire.length < STATELESS_MIN || wire.length > MAX_WIRE_FRAME) return null;
+  const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000), { rejectFlags: STATELESS_FLAG_BOOTSTRAP | STATELESS_FLAG_DUPLEX });
   if (!hdr || hdr.mode !== MODE_HANDSHAKE) return null;
   const handshake = streamDecode(hdr.plain);
   return handshake && number(handshake.ver, 0) === PROTOCOL_VER ? hdr : null;
@@ -2661,7 +2700,7 @@ function handleUpgradedWebSocket(transport) {
       return;
     }
     firstFrame = false;
-    const hdr = streamUnpack(frame, now);
+    const hdr = streamUnpack(frame, now, { rejectFlags: STATELESS_FLAG_BOOTSTRAP | STATELESS_FLAG_DUPLEX });
     if (!hdr) {
       transport.close();
       return;
@@ -2698,28 +2737,13 @@ function upgrade(req, socket, head) {
   return true;
 }
 
-function splitStatefulFrames(buf) {
-  const frames = [];
-  let off = 0;
-  while (off < buf.length) {
-    if (off + SESS_MIN > buf.length) return null;
-    const plen = buf.readUInt32BE(off + 5);
-    const total = SESS_MIN + plen;
-    if (plen > MAX_FRAME_PAYLOAD || off + total > buf.length) return null;
-    frames.push(buf.subarray(off, off + total));
-    off += total;
-  }
-  return frames;
-}
-
-function handleBinaryDuplexUplink(wire, res, format) {
+function handleBinaryDuplexUplink(up, res, format) {
   const reject = () => {
     if (!res.headersSent && !res.destroyed) res.writeHead(403, { 'Content-Length': '0' });
     if (!res.writableEnded && !res.destroyed) res.end();
     return true;
   };
-  const channel = wire.subarray(0, 16).toString('hex');
-  const batchSeq = wire.readBigUInt64BE(16);
+  const { channel, batchSeq, body } = up;
   const session = sessions.get(channel);
   if (!session || !session.stateful) return reject();
   const okResp = () => {
@@ -2742,8 +2766,7 @@ function handleBinaryDuplexUplink(wire, res, format) {
     session.close();
     return okResp();
   }
-  const body = wire.subarray(24);
-  if (!splitStatefulFrames(body)) {
+  if (body.length > 0 && body.length < SESS_MIN) {
     session.close();
     return reject();
   }
@@ -2776,12 +2799,11 @@ function handleBinaryDuplexUplink(wire, res, format) {
 }
 
 function handleDuplexFrame(wire, req, res, format) {
-  if (!Buffer.isBuffer(wire) || wire.length < 24) return false;
-  if (wire[0] === owner.keys.magic[0] && wire[1] === owner.keys.magic[1] && wire[2] === 0x3f && wire[3] === 0x40) {
-    return handleBinaryDuplexUplink(wire, res, format);
-  }
+  if (!Buffer.isBuffer(wire) || wire.length < DUPLEX_UP_HDR) return false;
+  const up = unpackDuplexUplink(wire);
+  if (up) return handleBinaryDuplexUplink(up, res, format);
   if (wire.length < STATELESS_MIN) return false;
-  const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000));
+  const hdr = streamUnpack(wire, Math.floor(Date.now() / 1000), { requireFlags: STATELESS_FLAG_DUPLEX });
   if (!hdr || hdr.mode !== MODE_UNARY || hdr.flags !== STATELESS_FLAG_DUPLEX) return false;
   const reject = () => {
     if (!res.headersSent && !res.destroyed) res.writeHead(403, { 'Content-Length': '0' });
@@ -2793,8 +2815,6 @@ function handleDuplexFrame(wire, req, res, format) {
   if (!request || text(request.op) !== 'duplex_open') return reject();
   const channel = text(request.channel);
   if (!/^[a-f0-9]{32}$/.test(channel)) return reject();
-  const token = Buffer.from(channel, 'hex');
-  if (token[0] !== owner.keys.magic[0] || token[1] !== owner.keys.magic[1] || token[2] !== 0x3f || token[3] !== 0x40) return reject();
   if (!Buffer.isBuffer(request.client_salt) || request.client_salt.length !== 16) return reject();
   const suite = chooseSuite(request.suites);
   if (!suite) return reject();
@@ -2850,7 +2870,15 @@ function handleDuplexFrame(wire, req, res, format) {
     hdr.traceID,
     streamEncode(respObj)
   );
-  transport.write(openResp);
+  let initWire = openResp;
+  if (rawBinary) {
+    const lenMask = deriveDuplexInitLenMask(request.client_salt);
+    const lenPrefix = Buffer.allocUnsafe(4);
+    lenPrefix.writeUInt32BE(openResp.length >>> 0, 0);
+    for (let i = 0; i < 4; i++) lenPrefix[i] ^= lenMask[i];
+    initWire = Buffer.concat([lenPrefix, openResp]);
+  }
+  transport.write(initWire);
   if (typeof res.flush === 'function') res.flush();
   return true;
 }

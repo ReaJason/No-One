@@ -114,7 +114,7 @@ type UnaryCarrier interface {
 	CloseIdleConnections()
 }
 
-// DialedStream bundles a connected FrameTransport with its negotiated NNEP/4.0 SessionCodec.
+// DialedStream bundles a connected FrameTransport with its negotiated NNEP/5.0 SessionCodec.
 type DialedStream struct {
 	Transport      mux.FrameTransport
 	Codec          *envelope.SessionCodec
@@ -465,14 +465,14 @@ func completeSessionOpenResponse(keys envelope.DerivedKeys, respWire []byte, cli
 		SkipTimestampCheck: true,
 	})
 	if err != nil {
-		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "invalid NNEP/4.0 session_open response frame", Err: err}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "invalid NNEP/5.0 session_open response frame", Err: err}
 	}
 	if hdr.Mode != envelope.ModeHandshake || (hdr.Flags&envelope.FlagResponse) == 0 {
-		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "unexpected NNEP/4.0 session_open response mode"}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "unexpected NNEP/5.0 session_open response mode"}
 	}
 	var zeroTrace [envelope.TraceIDSize]byte
 	if expectedTrace != zeroTrace && hdr.TraceID != zeroTrace && hdr.TraceID != expectedTrace {
-		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "NNEP/4.0 session_open trace_id mismatch"}
+		return sessionOpenResult{}, &TransportError{Code: ErrCodeProtocolError, Message: "NNEP/5.0 session_open trace_id mismatch"}
 	}
 	resp, err := handshake.DecodeSessionOpenResponse(plain)
 	if err != nil {

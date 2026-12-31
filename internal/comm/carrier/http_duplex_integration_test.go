@@ -51,58 +51,49 @@ type serverDuplexChannel struct {
 	detached  bool
 	profile   traffic.TrafficProfile
 	rawBinary bool
+	codec     *envelope.SessionCodec
 	inCh      chan []byte
+	pending   []byte
 	done      chan struct{}
 	closeOnce sync.Once
 	writeMu   sync.Mutex
 
 	reorderMu  sync.Mutex
 	nextSeq    uint64
-	reorderBuf map[uint64][][]byte
+	reorderBuf map[uint64][]byte
+	onBatch    func(int)
 }
 
-func newServerDuplexChannel(w io.Writer, flusher http.Flusher, profile traffic.TrafficProfile, rawBinary bool) *serverDuplexChannel {
+func newServerDuplexChannel(w io.Writer, flusher http.Flusher, profile traffic.TrafficProfile, rawBinary bool, codec *envelope.SessionCodec, onBatch func(int)) *serverDuplexChannel {
 	return &serverDuplexChannel{
 		w:          w,
 		flusher:    flusher,
 		profile:    profile,
 		rawBinary:  rawBinary,
+		codec:      codec,
 		inCh:       make(chan []byte, 512),
 		done:       make(chan struct{}),
-		reorderBuf: make(map[uint64][][]byte),
+		reorderBuf: make(map[uint64][]byte),
+		onBatch:    onBatch,
 	}
 }
 
-func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) (int, error) {
-	var frames [][]byte
-	off := 0
-	for off < len(raw) {
-		if len(raw)-off < envelope.SessionMinFrameSize {
-			return 0, errors.New("truncated 25B session frame")
-		}
-		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
-		if err != nil {
-			return 0, err
-		}
-		fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
-		if off+fl > len(raw) {
-			return 0, errors.New("frame exceeds uplink batch")
-		}
-		frames = append(frames, append([]byte(nil), raw[off:off+fl]...))
-		off += fl
+func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) error {
+	if len(raw) > 0 && len(raw) < envelope.SessionMinFrameSize {
+		return errors.New("truncated 25B session frame")
 	}
 	c.reorderMu.Lock()
 	defer c.reorderMu.Unlock()
 	if batchSeq < c.nextSeq {
-		return len(frames), nil
+		return nil
 	}
 	if batchSeq >= c.nextSeq+24 {
-		return 0, errors.New("reorder overflow")
+		return errors.New("reorder overflow")
 	}
 	if _, dup := c.reorderBuf[batchSeq]; dup {
-		return len(frames), nil
+		return nil
 	}
-	c.reorderBuf[batchSeq] = frames
+	c.reorderBuf[batchSeq] = append([]byte(nil), raw...)
 	for {
 		ready, ok := c.reorderBuf[c.nextSeq]
 		if !ok {
@@ -110,25 +101,58 @@ func (c *serverDuplexChannel) pushBatch(batchSeq uint64, raw []byte) (int, error
 		}
 		delete(c.reorderBuf, c.nextSeq)
 		c.nextSeq++
-		for _, f := range ready {
-			select {
-			case c.inCh <- f:
-			case <-c.done:
-				return len(frames), nil
-			}
+		if len(ready) == 0 {
+			continue
+		}
+		select {
+		case c.inCh <- ready:
+		case <-c.done:
+			return nil
 		}
 	}
-	return len(frames), nil
+	return nil
 }
 
 func (c *serverDuplexChannel) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case frame := <-c.inCh:
-		return frame, nil
-	case <-c.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		if len(c.pending) >= envelope.SessionHeaderSize {
+			hdr, err := c.codec.PeekRecvHeader(c.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+			if len(c.pending) >= fl {
+				frame := append([]byte(nil), c.pending[:fl]...)
+				c.pending = c.pending[fl:]
+				return frame, nil
+			}
+		}
+		select {
+		case batch := <-c.inCh:
+			if c.onBatch != nil && len(batch) > 0 {
+				// Count frames in batch once we observe a batch arrival with >1 frames:
+				// conservatively notify >=2 if batch exceeds 1 small frame or count exact on read.
+				// Track exact batch frame count by peeking when pending is empty below.
+				c.pending = append(c.pending, batch...)
+				if len(c.pending) == len(batch) {
+					// Record batch size in bytes / estimated frames via frameCount helper on drain.
+					if hdr, err := c.codec.PeekRecvHeader(c.pending[:envelope.SessionHeaderSize]); err == nil {
+						firstLen := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+						if len(batch) > firstLen {
+							c.onBatch(2)
+						} else {
+							c.onBatch(1)
+						}
+					}
+				}
+			} else {
+				c.pending = append(c.pending, batch...)
+			}
+		case <-c.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -257,8 +281,8 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 			return
 		}
 
-		// Binary uplink route: Magic[0..2] || 0x3F || 0x40 || Rand(12B) || BatchSeq(8B) || 25B frames
-		if len(wire) >= 24 && wire[0] == keys.Magic[0] && wire[1] == keys.Magic[1] && wire[2] == 0x3F && wire[3] == 0x40 {
+		// Opaque binary uplink route: [52B opaque uplink header][25B+ opaque session frames...]
+		if chID, batchSeq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, wire); upErr == nil {
 			if backend.onBinaryUplink != nil {
 				backend.onBinaryUplink()
 			}
@@ -269,8 +293,7 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 				w.WriteHeader(backend.upStatus)
 				return
 			}
-			channelHex := hex.EncodeToString(wire[:16])
-			batchSeq := binary.BigEndian.Uint64(wire[16:24])
+			channelHex := hex.EncodeToString(chID[:])
 			if backend.onUplinkBatchSeq != nil {
 				backend.onUplinkBatchSeq(batchSeq)
 			}
@@ -294,13 +317,10 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 				w.WriteHeader(profile.Response.StatusCode)
 				return
 			}
-			count, pErr := ch.pushBatch(batchSeq, wire[24:])
+			pErr := ch.pushBatch(batchSeq, wire[envelope.DuplexUplinkHeaderSize:])
 			if pErr != nil {
 				w.WriteHeader(http.StatusBadRequest)
 				return
-			}
-			if backend.onUplinkBatch != nil {
-				backend.onUplinkBatch(count)
 			}
 			w.WriteHeader(profile.Response.StatusCode)
 			return
@@ -348,7 +368,7 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 		}, respPlain)
 
 		flusher, _ := w.(http.Flusher)
-		ch := newServerDuplexChannel(w, flusher, profile, rawBinary)
+		ch := newServerDuplexChannel(w, flusher, profile, rawBinary, codec, backend.onUplinkBatch)
 		backend.channels.Store(channelHex, ch)
 		defer func() {
 			_ = ch.Close()
@@ -371,6 +391,15 @@ func newProfileDuplexTestBackend(t *testing.T, keys envelope.DerivedKeys, endpoi
 			}
 		}
 		w.WriteHeader(profile.Response.StatusCode)
+		if rawBinary {
+			mask := envelope.DeriveDuplexInitLenMask(keys.PRK, cSalt)
+			var lenHdr [4]byte
+			binary.BigEndian.PutUint32(lenHdr[:], uint32(len(hsRespWire)))
+			for i := range 4 {
+				lenHdr[i] ^= mask[i]
+			}
+			_, _ = w.Write(lenHdr[:])
+		}
 		_ = ch.WriteFrame(r.Context(), hsRespWire)
 
 		sess, err := mux.NewSession(ch, mux.Config{Role: mux.RoleServer, Codec: codec})
@@ -967,8 +996,7 @@ func TestHTTPDuplexBurstContinuesOnMixedProxyFailureWithSiblingMiss(t *testing.T
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if len(body) >= duplexUplinkHeaderSize && body[0] == keys.Magic[0] && body[1] == keys.Magic[1] && body[2] == 0x3F && body[3] == 0x40 {
-			seq := binary.BigEndian.Uint64(body[duplexChannelTokenSize:duplexUplinkHeaderSize])
+		if _, seq, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, body); upErr == nil {
 			if seq == 0 {
 				hit := seq0Hits.Add(1)
 				switch {

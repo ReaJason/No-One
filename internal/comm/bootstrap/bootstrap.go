@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	BootstrapMagic = "NNBS\x04"
+	BootstrapMagic = "NNBS\x05"
 
 	RuntimeJava   uint8 = 1
 	RuntimeDotNet uint8 = 2
@@ -330,8 +330,11 @@ func isClusterChunkRetryable(plain []byte) bool {
 	return false
 }
 
-func hasFrameFlag(wire []byte, flag byte) bool {
-	hdr, err := envelope.DecodeHeader(wire)
+func hasFrameFlag(keys envelope.DerivedKeys, wire []byte, flag byte) bool {
+	hdr, _, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		SkipTimestampCheck: true,
+	})
 	return err == nil && hdr.Flags == flag
 }
 
@@ -370,7 +373,7 @@ func StageOrInline(ctx context.Context, req StageRequest) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !hasFrameFlag(response, FlagChallenge) {
+		if !hasFrameFlag(current.Keys, response, FlagChallenge) {
 			return response, nil
 		}
 		_, chPlain, unpackErr := envelope.UnpackFrame(current.Keys, response, envelope.UnpackOptions{
@@ -401,7 +404,11 @@ func NeedsChunkedFrame(profile traffic.TrafficProfile, keys envelope.DerivedKeys
 	if len(wire) < envelope.MinFrameSize || len(wire) > MaxFrameTransferBytes {
 		return false
 	}
-	if !bytes.Equal(wire[:envelope.MagicSize], keys.Magic[:]) || (wire[3]&envelope.FlagBootstrap) != 0 {
+	hdr, _, unpackErr := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	})
+	if unpackErr != nil || (hdr.Flags&envelope.FlagBootstrap) != 0 {
 		return false
 	}
 	codec := traffic.HTTPFrameCodec{Profile: profile}
@@ -464,7 +471,10 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 	if len(req.Wire) < envelope.MinFrameSize || len(req.Wire) > MaxFrameTransferBytes {
 		return nil, fmt.Errorf("bootstrap: frame length %d outside chunked transfer limits", len(req.Wire))
 	}
-	innerHdr, err := envelope.DecodeHeader(req.Wire)
+	innerHdr, _, err := envelope.UnpackFrame(req.Keys, req.Wire, envelope.UnpackOptions{
+		ExpectResponse:     false,
+		SkipTimestampCheck: true,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -510,19 +520,15 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 				if sendErr != nil {
 					return nil, fmt.Errorf("bootstrap frame chunk %d/%d: %w", index+1, totalChunks, sendErr)
 				}
-				respHdr, decodeErr := envelope.DecodeHeader(respWire)
+				respHdr, respPlain, decodeErr := envelope.UnpackFrame(req.Keys, respWire, envelope.UnpackOptions{
+					ExpectResponse:     true,
+					SkipTimestampCheck: true,
+				})
 				if decodeErr != nil {
 					return nil, decodeErr
 				}
 				if respHdr.Flags == FlagChallenge {
-					_, chPlain, unpackErr := envelope.UnpackFrame(req.Keys, respWire, envelope.UnpackOptions{
-						ExpectResponse: true,
-						NowUnix:        uint32(req.Now().Unix()),
-					})
-					if unpackErr != nil {
-						return nil, unpackErr
-					}
-					ch, ok := ParseChallenge(chPlain)
+					ch, ok := ParseChallenge(respPlain)
 					if !ok {
 						return nil, ErrInvalidChallenge
 					}
@@ -610,7 +616,7 @@ func ExchangeChunkedFrame(ctx context.Context, req ChunkedFrameRequest) ([]byte,
 // MaybePullChunkedResponse inspects respWire and, if it is an OpPullResponse (0x04)
 // initial slice, pulls all remaining slices from the stub and returns the reassembled frame.
 func MaybePullChunkedResponse(ctx context.Context, keys envelope.DerivedKeys, reqHdr envelope.Header, respWire []byte, exchange ExchangeFunc, nowFunc func() time.Time) ([]byte, error) {
-	if !hasFrameFlag(respWire, FlagStageAck) {
+	if !hasFrameFlag(keys, respWire, FlagStageAck) {
 		return respWire, nil
 	}
 	unpackedHdr, plain, err := envelope.UnpackFrame(keys, respWire, envelope.UnpackOptions{
@@ -803,7 +809,7 @@ func unpackBootstrap(keys envelope.DerivedKeys, wire []byte, traceID [envelope.T
 }
 
 func validateStageAck(plain []byte, index, total int) (bool, error) {
-	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 4, 1, 0, 0}) {
+	if len(plain) == 8 && hmac.Equal(plain, []byte{'N', 'N', 'B', 'S', 5, 1, 0, 0}) {
 		return true, nil
 	}
 	if index == total-1 {

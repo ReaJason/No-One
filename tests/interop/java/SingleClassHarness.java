@@ -73,8 +73,8 @@ public final class SingleClassHarness extends ClassLoader {
         boolean tamper = !connector.equals((Object)new Object[]{"frame", tampered, holder, nowObj});
         boolean expired = !connector.equals((Object)new Object[]{"frame", echo, holder, new Integer(now + 121)});
         boolean protocolOK = handshakeOK && echoOK;
-        if ((handshakeResp[3] & NoOneConnector.FLAG_RESPONSE) == 0 || (echoResp[3] & NoOneConnector.FLAG_RESPONSE) == 0) {
-            throw new RuntimeException("response direction flag missing");
+        if (handshakeResp == null || handshakeResp.length < 76 || echoResp == null || echoResp.length < 76) {
+            throw new RuntimeException("opaque response frame truncated");
         }
         if (!protocolOK) {
             try {
@@ -82,7 +82,7 @@ public final class SingleClassHarness extends ClassLoader {
             } catch (java.lang.reflect.InvocationTargetException error) {
                 error.getTargetException().printStackTrace();
             }
-            throw new RuntimeException("NNEP/4.0 unary/handshake exchange failed handshake=" + handshakeOK + " echo=" + echoOK);
+            throw new RuntimeException("NNEP/5.0 unary/handshake exchange failed handshake=" + handshakeOK + " echo=" + echoOK);
         }
 
         long started = System.currentTimeMillis();
@@ -94,7 +94,7 @@ public final class SingleClassHarness extends ClassLoader {
         long avgMicros = (System.currentTimeMillis() - started) * 1000L / 20L;
         StringBuffer out = new StringBuffer();
         out.append("{\n  \"runtime_name\": \"Java ").append(System.getProperty("java.version", "1.5"))
-                .append(" (NNEP/4.0, major 49.0)\",\n")
+                .append(" (NNEP/5.0, major 49.0)\",\n")
                 .append("  \"pass_through_rejected\": ").append(passThrough).append(",\n")
                 .append("  \"tamper_rejected\": ").append(tamper).append(",\n")
                 .append("  \"replay_rejected\": ").append(replay && expired).append(",\n")
@@ -104,6 +104,6 @@ public final class SingleClassHarness extends ClassLoader {
         FileOutputStream file = new FileOutputStream(args[2]);
         file.write(out.toString().getBytes("UTF8"));
         file.close();
-        System.out.println("Verified NNEP/4.0 single class: " + classBytes.length + " bytes");
+        System.out.println("Verified NNEP/5.0 single class: " + classBytes.length + " bytes");
     }
 }

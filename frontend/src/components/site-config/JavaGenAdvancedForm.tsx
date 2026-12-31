@@ -1490,7 +1490,7 @@ export const JavaGenAdvancedForm: React.FC<Props> = ({
                       : 'shrink-0 rounded-sm bg-muted px-1 py-0 font-mono text-3xs font-medium text-muted-foreground'
                   }
                 >
-                  NNEP/4.0
+                  NNEP/5.0
                 </span>
               }
               description={t('modal.javagen_shell_tool_noone_desc')}

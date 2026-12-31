@@ -7,9 +7,10 @@ using System.Threading;
 
 public sealed class NoOneAshxStreamBridge
 {
-    private const int MinStatelessFrame = 64;
+    private const int MinStatelessFrame = 76;
+    private const int DuplexUplinkHeaderSize = 52;
     private const int MinSessionFrame = 25;
-    private const int MaxWireFrame = 1048640;
+    private const int MaxWireFrame = 1048652;
     private const int ReorderCap = 24;
 
     public sealed class HostAdapter
@@ -281,7 +282,6 @@ public sealed class NoOneAshxStreamBridge
     }
 
     private object _connector;
-    private byte[] _magic;
     private readonly Dictionary<string, DuplexEndpoint> _endpoints = new Dictionary<string, DuplexEndpoint>(StringComparer.Ordinal);
 
     public override bool Equals(object value)
@@ -293,11 +293,7 @@ public sealed class NoOneAshxStreamBridge
         if (action == "init" && args.Length == 2)
         {
             _connector = args[1];
-            if (_connector == null) return false;
-            byte[][] magicOut = new byte[1][];
-            if (!_connector.Equals(new object[] { "_magic", magicOut }) || magicOut[0] == null || magicOut[0].Length != 2) return false;
-            _magic = magicOut[0];
-            return true;
+            return _connector != null;
         }
         if (action == "shutdown") { Shutdown(); _connector = null; return true; }
         if (action == "handle_duplex" && args.Length == 5) return HandleDuplex(args[1] as byte[], args[2] as HostAdapter, args[3] as object[], args[4] as byte[][]);
@@ -309,15 +305,18 @@ public sealed class NoOneAshxStreamBridge
 
     private bool HandleDuplex(byte[] wire, HostAdapter host, object[] format, byte[][] ack)
     {
-        if (_connector == null || _magic == null || wire == null || host == null || format == null || format.Length < 6 || ack == null || ack.Length == 0) return false;
-        // Fast-path binary uplink: Magic[0..2] || 0x3F || 0x40 || Random(12B) + 8B BatchSeq + concatenated 25B frames
-        if (wire.Length >= 24 && wire[0] == _magic[0] && wire[1] == _magic[1] && wire[2] == 0x3F && wire[3] == 0x40)
+        if (_connector == null || wire == null || host == null || format == null || format.Length < 6 || ack == null || ack.Length == 0) return false;
+        if (wire.Length >= DuplexUplinkHeaderSize)
         {
-            return HandleBinaryUplink(wire, host, ack);
+            object[] upOut = new object[2];
+            if (_connector.Equals(new object[] { "_unpack_duplex_up", wire, upOut }))
+            {
+                return HandleBinaryUplink((string)upOut[0], (ulong)upOut[1], wire, host, ack);
+            }
         }
         if (wire.Length < MinStatelessFrame) return false;
         object[] unpacked = new object[6];
-        if (!_connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked })) return false;
+        if (!_connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked, "duplex" })) return false;
         int mode = (int)unpacked[1];
         int flags = (int)unpacked[2];
         int reqSuite = (int)unpacked[3];
@@ -338,6 +337,7 @@ public sealed class NoOneAshxStreamBridge
             bool reqRawBinary = MapBool(request, "raw_binary", false);
             DuplexFormat fmt = DuplexFormat.FromArray(format);
             bool rawBinary = reqRawBinary && fmt.Carrier == "raw_body" && fmt.Encoding == "raw";
+            request["raw_binary"] = rawBinary;
             HandleDuplexDownlink(host, channel, fmt, rawBinary, suitesObj, clientSalt, reqSuite, trace, request);
             ack[0] = null;
             return true;
@@ -345,11 +345,9 @@ public sealed class NoOneAshxStreamBridge
         catch { return RejectDuplex(host, ack); }
     }
 
-    private bool HandleBinaryUplink(byte[] wire, HostAdapter host, byte[][] ack)
+    private bool HandleBinaryUplink(string channel, ulong batchSeq, byte[] wire, HostAdapter host, byte[][] ack)
     {
         ack[0] = null;
-        string channel = Hex(wire, 0, 16);
-        ulong batchSeq = ReadBE64(wire, 16);
         DuplexEndpoint endpoint;
         lock (_endpoints)
         {
@@ -368,16 +366,10 @@ public sealed class NoOneAshxStreamBridge
             host.Status(okStatus);
             return true;
         }
-        int off = 24;
-        while (off < wire.Length)
-        {
-            if (off + 9 > wire.Length) { host.Status(403); return true; }
-            uint payloadLen = ReadBE32(wire, off + 5);
-            if (payloadLen > 1048576 || off + MinSessionFrame + (long)payloadLen > wire.Length) { host.Status(403); return true; }
-            off += MinSessionFrame + (int)payloadLen;
-        }
-        byte[] batchBytes = new byte[wire.Length - 24];
-        Buffer.BlockCopy(wire, 24, batchBytes, 0, batchBytes.Length);
+        int bodyLen = wire.Length - DuplexUplinkHeaderSize;
+        if (bodyLen > 0 && bodyLen < MinSessionFrame) { host.Status(403); return true; }
+        byte[] batchBytes = new byte[bodyLen];
+        if (bodyLen > 0) Buffer.BlockCopy(wire, DuplexUplinkHeaderSize, batchBytes, 0, bodyLen);
 
         List<byte[]> ready = new List<byte[]>();
         lock (endpoint.UplinkLock)
@@ -593,7 +585,7 @@ public sealed class NoOneAshxStreamBridge
             byte[] wire = Convert.FromBase64String(b64);
             if (wire.Length < MinStatelessFrame || wire.Length > MaxWireFrame) return false;
             object[] unpacked = new object[6];
-            return _connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked }) && (int)unpacked[1] == 1;
+            return _connector.Equals(new object[] { "_unpack_stateless", wire, Now(), unpacked }) && (int)unpacked[1] == 1 && (((int)unpacked[2]) & 0x61) == 0;
         }
         catch { return false; }
     }

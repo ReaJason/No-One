@@ -5,7 +5,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/binary"
@@ -30,10 +29,10 @@ import (
 )
 
 const (
-	nnep3Ver              = 4
+	nnep3Ver              = 5
 	nnep3HeaderSize       = 48
 	nnep3TagSize          = 16
-	nnep3MinFrameSize     = 64
+	nnep3MinFrameSize     = 76
 	nnep3SessHeaderSize   = 9
 	nnep3SessMinFrameSize = 25
 	nnep3SuiteAESGCM      = 0x01
@@ -57,6 +56,7 @@ const (
 )
 
 type nnep3TestKeys struct {
+	Env        envelope.DerivedKeys
 	SiteBaseID [12]byte
 	PRK        [32]byte
 	Magic      [2]byte
@@ -67,13 +67,17 @@ type nnep3TestKeys struct {
 }
 
 type nnep3SessionKeys struct {
-	Suite  byte
-	C2EEnc []byte
-	C2EMac []byte
-	C2EIV  [12]byte
-	E2CEnc []byte
-	E2CMac []byte
-	E2CIV  [12]byte
+	Suite    byte
+	C2EEnc   []byte
+	C2EMac   []byte
+	C2EIV    [12]byte
+	C2EHdr   []byte
+	C2EHdrIV [12]byte
+	E2CEnc   []byte
+	E2CMac   []byte
+	E2CIV    [12]byte
+	E2CHdr   []byte
+	E2CHdrIV [12]byte
 }
 
 func nnep3HMAC(key, msg []byte) [32]byte {
@@ -85,56 +89,52 @@ func nnep3HMAC(key, msg []byte) [32]byte {
 }
 
 func nnep3DefaultSiteBaseID(psk []byte) [12]byte {
-	h := sha256.New()
-	h.Write([]byte("NNEP2-EP"))
-	h.Write(psk)
-	var out [12]byte
-	copy(out[:], h.Sum(nil)[:12])
-	return out
+	id, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		panic(err)
+	}
+	return id
 }
 
 func nnep3DeriveKeys(psk []byte, siteBaseID [12]byte) nnep3TestKeys {
-	prk := nnep3HMAC(siteBaseID[:], psk)
-	magicFull := nnep3HMAC(prk[:], []byte("nnep4/magic\x01"))
-	var k nnep3TestKeys
-	k.SiteBaseID = siteBaseID
-	k.PRK = prk
-	copy(k.Magic[:], magicFull[:2])
-	k.C2EEnc = nnep3HMAC(prk[:], []byte("nnep4/c2e/enc\x01"))
-	k.C2EMac = nnep3HMAC(prk[:], []byte("nnep4/c2e/mac\x01"))
-	k.E2CEnc = nnep3HMAC(prk[:], []byte("nnep4/e2c/enc\x01"))
-	k.E2CMac = nnep3HMAC(prk[:], []byte("nnep4/e2c/mac\x01"))
-	return k
+	env, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		panic(err)
+	}
+	return nnep3TestKeys{
+		Env:        env,
+		SiteBaseID: env.SiteBaseID,
+		PRK:        env.PRK,
+		Magic:      env.Magic,
+		C2EEnc:     env.C2EEncKey,
+		C2EMac:     env.C2EMacKey,
+		E2CEnc:     env.E2CEncKey,
+		E2CMac:     env.E2CMacKey,
+	}
 }
 
 func nnep3DeriveSessionKeys(prk [32]byte, clientSalt, serverSalt []byte, suite byte) nnep3SessionKeys {
-	seed := make([]byte, 32)
-	copy(seed[:16], clientSalt)
-	copy(seed[16:], serverSalt)
-	keyLen := 16
-	if suite == nnep3SuiteChaChaPoly || suite == nnep3SuiteChaChaHMAC {
-		keyLen = 32
+	var cs, ss [16]byte
+	copy(cs[:], clientSalt)
+	copy(ss[:], serverSalt)
+	envSk, err := envelope.DeriveSessionKeys(prk, envelope.CipherSuite(suite), cs, ss)
+	if err != nil {
+		panic(err)
 	}
-	derive := func(label string) [32]byte {
-		msg := append([]byte(label), seed...)
-		return nnep3HMAC(prk[:], msg)
+	keyLen := envelope.SuiteKeyLen(envelope.CipherSuite(suite))
+	return nnep3SessionKeys{
+		Suite:    suite,
+		C2EEnc:   append([]byte(nil), envSk.C2EEncKey[:keyLen]...),
+		C2EMac:   append([]byte(nil), envSk.C2EMacKey[:]...),
+		C2EIV:    envSk.C2EIV,
+		C2EHdr:   append([]byte(nil), envSk.C2EHdrKey[:keyLen]...),
+		C2EHdrIV: envSk.C2EHdrIV,
+		E2CEnc:   append([]byte(nil), envSk.E2CEncKey[:keyLen]...),
+		E2CMac:   append([]byte(nil), envSk.E2CMacKey[:]...),
+		E2CIV:    envSk.E2CIV,
+		E2CHdr:   append([]byte(nil), envSk.E2CHdrKey[:keyLen]...),
+		E2CHdrIV: envSk.E2CHdrIV,
 	}
-	c2eEnc := derive("nnep4/sess/c2e/enc")
-	c2eMac := derive("nnep4/sess/c2e/mac")
-	c2eIV := derive("nnep4/sess/c2e/iv")
-	e2cEnc := derive("nnep4/sess/e2c/enc")
-	e2cMac := derive("nnep4/sess/e2c/mac")
-	e2cIV := derive("nnep4/sess/e2c/iv")
-	sk := nnep3SessionKeys{
-		Suite:  suite,
-		C2EEnc: append([]byte(nil), c2eEnc[:keyLen]...),
-		C2EMac: append([]byte(nil), c2eMac[:]...),
-		E2CEnc: append([]byte(nil), e2cEnc[:keyLen]...),
-		E2CMac: append([]byte(nil), e2cMac[:]...),
-	}
-	copy(sk.C2EIV[:], c2eIV[:12])
-	copy(sk.E2CIV[:], e2cIV[:12])
-	return sk
 }
 
 func nnep3Seal(suite byte, encKey, macKey, nonce, aad, plain []byte, bindNonce bool) ([]byte, []byte, error) {
@@ -270,59 +270,37 @@ func nnep3Open(suite byte, encKey, macKey, nonce, aad, ct, tag []byte, bindNonce
 }
 
 func nnep3PackStateless(k nnep3TestKeys, mode, flags, suite byte, plain []byte) ([]byte, error) {
-	var nonce [12]byte
-	binary.BigEndian.PutUint32(nonce[:4], uint32(time.Now().Unix()))
-	_, _ = rand.Read(nonce[4:])
-	var trace [12]byte
-	_, _ = rand.Read(trace[:])
-	hdr := make([]byte, nnep3HeaderSize)
-	copy(hdr[0:2], k.Magic[:])
-	hdr[2] = (nnep3Ver << 4) | (mode & 0x0f)
-	hdr[3] = flags
-	hdr[4] = suite
-	n := len(plain)
-	hdr[5] = byte(n >> 16)
-	hdr[6] = byte(n >> 8)
-	hdr[7] = byte(n)
-	copy(hdr[8:20], k.SiteBaseID[:])
-	copy(hdr[24:36], nonce[:])
-	copy(hdr[36:48], trace[:])
-	ct, tag, err := nnep3Seal(suite, k.C2EEnc[:], k.C2EMac[:], nonce[:], hdr, plain, false)
+	nonce, err := envelope.MakeStatelessNonce(uint32(time.Now().Unix()))
 	if err != nil {
 		return nil, err
 	}
-	wire := make([]byte, 0, len(hdr)+len(ct)+len(tag))
-	wire = append(wire, hdr...)
-	wire = append(wire, ct...)
-	wire = append(wire, tag...)
-	return wire, nil
+	trace, err := envelope.NewTraceID()
+	if err != nil {
+		return nil, err
+	}
+	return envelope.PackFrame(k.Env, envelope.Header{
+		Version:     envelope.ProtocolVer,
+		Mode:        mode,
+		Flags:       flags,
+		CipherSuite: envelope.CipherSuite(suite),
+		EndpointID:  envelope.MakeEndpointID(k.SiteBaseID, [4]byte{}),
+		Nonce:       nonce,
+		TraceID:     trace,
+	}, plain)
 }
 
 func nnep3UnpackStatelessResp(k nnep3TestKeys, wire []byte) (mode, flags, suite byte, plain []byte, err error) {
-	if len(wire) < nnep3MinFrameSize {
-		return 0, 0, 0, nil, fmt.Errorf("short frame %d", len(wire))
+	hdr, p, err := envelope.UnpackFrame(k.Env, wire, envelope.UnpackOptions{
+		ExpectResponse:     true,
+		SkipTimestampCheck: true,
+	})
+	if err != nil {
+		return 0, 0, 0, nil, err
 	}
-	if !bytes.Equal(wire[0:2], k.Magic[:]) {
-		return 0, 0, 0, nil, fmt.Errorf("bad magic %x", wire[0:2])
+	if (hdr.Flags&0x08) != 0 && (hdr.Flags&nnep3FlagBootstrap) == 0 && len(p) > 0 {
+		p, err = envelope.DecompressGzipLimited(p, 1048576)
 	}
-	if wire[2]>>4 != nnep3Ver {
-		return 0, 0, 0, nil, fmt.Errorf("bad ver %d", wire[2]>>4)
-	}
-	mode = wire[2] & 0x0f
-	flags = wire[3]
-	if flags&nnep3FlagResponse == 0 {
-		return 0, 0, 0, nil, fmt.Errorf("missing response flag")
-	}
-	suite = wire[4]
-	plen := int(wire[5])<<16 | int(wire[6])<<8 | int(wire[7])
-	if len(wire) != nnep3MinFrameSize+plen {
-		return 0, 0, 0, nil, fmt.Errorf("length mismatch %d vs %d", len(wire), nnep3MinFrameSize+plen)
-	}
-	plain, err = nnep3Open(suite, k.E2CEnc[:], k.E2CMac[:], wire[24:36], wire[0:48], wire[48:48+plen], wire[48+plen:], false)
-	if err == nil && (flags&0x08) != 0 && (flags&nnep3FlagBootstrap) == 0 && len(plain) > 0 {
-		plain, err = envelope.DecompressGzipLimited(plain, 1048576)
-	}
-	return mode, flags, suite, plain, err
+	return hdr.Mode, hdr.Flags, byte(hdr.CipherSuite), p, err
 }
 
 func nnep3SeqNonce(iv [12]byte, seq uint64) [12]byte {
@@ -335,11 +313,54 @@ func nnep3SeqNonce(iv [12]byte, seq uint64) [12]byte {
 	return out
 }
 
+func nnep3HeaderMask(suite byte, hdrKey []byte, hdrIV [12]byte, seq uint64) ([9]byte, error) {
+	var mask [9]byte
+	nonce := nnep3SeqNonce(hdrIV, seq)
+	if suite == nnep3SuiteAESGCM || suite == nnep3SuiteAESCTRHMAC {
+		blk, err := aes.NewCipher(hdrKey[:16])
+		if err != nil {
+			return mask, err
+		}
+		var in, out [16]byte
+		copy(in[:12], nonce[:])
+		binary.BigEndian.PutUint32(in[12:], 1)
+		blk.Encrypt(out[:], in[:])
+		copy(mask[:], out[:9])
+		return mask, nil
+	}
+	c, err := chacha20.NewUnauthenticatedCipher(hdrKey[:32], nonce[:])
+	if err != nil {
+		return mask, err
+	}
+	c.SetCounter(1)
+	c.XORKeyStream(mask[:], mask[:])
+	return mask, nil
+}
+
+func nnep3PeekServerHeaderLen(sk nnep3SessionKeys, seq uint64, masked9 []byte) (int, error) {
+	mask, err := nnep3HeaderMask(sk.Suite, sk.E2CHdr, sk.E2CHdrIV, seq)
+	if err != nil {
+		return 0, err
+	}
+	var plain [9]byte
+	for i := range 9 {
+		plain[i] = masked9[i] ^ mask[i]
+	}
+	return int(binary.BigEndian.Uint32(plain[5:9])), nil
+}
+
 func nnep3PackStateful(sk nnep3SessionKeys, seq uint64, mode, flags byte, streamID uint32, plain []byte) ([]byte, error) {
 	hdr := make([]byte, nnep3SessHeaderSize)
 	hdr[0] = (mode << 4) | (flags & 0x0f)
 	binary.BigEndian.PutUint32(hdr[1:5], streamID)
 	binary.BigEndian.PutUint32(hdr[5:9], uint32(len(plain)))
+	mask, err := nnep3HeaderMask(sk.Suite, sk.C2EHdr, sk.C2EHdrIV, seq)
+	if err != nil {
+		return nil, err
+	}
+	for i := range 9 {
+		hdr[i] ^= mask[i]
+	}
 	nonce := nnep3SeqNonce(sk.C2EIV, seq)
 	ct, tag, err := nnep3Seal(sk.Suite, sk.C2EEnc, sk.C2EMac, nonce[:], hdr, plain, true)
 	if err != nil {
@@ -356,10 +377,18 @@ func nnep3UnpackStateful(sk nnep3SessionKeys, seq uint64, wire []byte) (mode, fl
 	if len(wire) < nnep3SessMinFrameSize {
 		return 0, 0, 0, nil, fmt.Errorf("short stateful frame %d", len(wire))
 	}
-	mode = wire[0] >> 4
-	flags = wire[0] & 0x0f
-	streamID = binary.BigEndian.Uint32(wire[1:5])
-	plen := int(binary.BigEndian.Uint32(wire[5:9]))
+	mask, err := nnep3HeaderMask(sk.Suite, sk.E2CHdr, sk.E2CHdrIV, seq)
+	if err != nil {
+		return 0, 0, 0, nil, err
+	}
+	var plainHdr [9]byte
+	for i := range 9 {
+		plainHdr[i] = wire[i] ^ mask[i]
+	}
+	mode = plainHdr[0] >> 4
+	flags = plainHdr[0] & 0x0f
+	streamID = binary.BigEndian.Uint32(plainHdr[1:5])
+	plen := int(binary.BigEndian.Uint32(plainHdr[5:9]))
 	if len(wire) != nnep3SessMinFrameSize+plen {
 		return 0, 0, 0, nil, fmt.Errorf("stateful length mismatch %d vs %d", len(wire), nnep3SessMinFrameSize+plen)
 	}
@@ -461,7 +490,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	digest := sha256.Sum256(coreBytes)
 
 	stage := make([]byte, 56)
-	copy(stage, "NNBS\x04")
+	copy(stage, "NNBS\x05")
 	stage[5] = 1 // OpStageChunk
 	binary.BigEndian.PutUint16(stage[18:20], 1)
 	binary.BigEndian.PutUint32(stage[20:24], uint32(len(coreBytes)))
@@ -474,7 +503,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 	}
 	ackWire := execPHP(stageWire)
 	_, _, _, ackPlain, err := nnep3UnpackStatelessResp(keys, ackWire)
-	if err != nil || string(ackPlain) != "NNBS\x04\x01\x00\x00" {
+	if err != nil || string(ackPlain) != "NNBS\x05\x01\x00\x00" {
 		t.Fatalf("stage ack = %x, err = %v", ackPlain, err)
 	}
 
@@ -634,7 +663,7 @@ func TestPHPBootstrapChunkedBodyAndOuterOutputBufferIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("chunked request challenge unpack failed: %v", err)
 	}
-	if flags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x04\x04")) {
+	if flags != (nnep3FlagResponse|nnep3FlagBootstrap|nnep3FlagError) || !bytes.HasPrefix(chPlain, []byte("NNBS\x05\x04")) {
 		t.Fatalf("unexpected challenge flags=%#x plain=%x", flags, chPlain)
 	}
 
@@ -833,7 +862,7 @@ func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
 	stageFrame := func(payload []byte) []byte {
 		digest := sha256.Sum256(payload)
 		frame := make([]byte, 56)
-		copy(frame, "NNBS\x04")
+		copy(frame, "NNBS\x05")
 		frame[5] = 1
 		binary.BigEndian.PutUint16(frame[18:20], 1)
 		binary.BigEndian.PutUint32(frame[20:24], uint32(len(payload)))
@@ -941,11 +970,11 @@ func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
 		t.Fatalf("unexpected boot snapshots: %v", result.Boots)
 	}
 	ackOne := readFileBytes(t, outputPaths[0])
-	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackOne); err != nil || string(plain) != "NNBS\x04\x01\x00\x00" {
+	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackOne); err != nil || string(plain) != "NNBS\x05\x01\x00\x00" {
 		t.Fatalf("first stage ack failed: plain=%x err=%v", plain, err)
 	}
 	ackTwo := readFileBytes(t, outputPaths[1])
-	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackTwo); err != nil || string(plain) != "NNBS\x04\x01\x00\x00" {
+	if _, _, _, plain, err := nnep3UnpackStatelessResp(keys, ackTwo); err != nil || string(plain) != "NNBS\x05\x01\x00\x00" {
 		t.Fatalf("second stage ack failed: plain=%x err=%v", plain, err)
 	}
 	pingResp := readFileBytes(t, outputPaths[2])

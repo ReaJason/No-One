@@ -5,7 +5,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -219,17 +218,20 @@ type rebindableTestChannel struct {
 	w           io.Writer
 	flusher     http.Flusher
 	detached    bool
+	codec       *envelope.SessionCodec
 	downRing    [][]byte // indexed by seq (0-based)
 	inCh        chan []byte
+	pending     []byte
 	done        chan struct{}
 	closeOnce   sync.Once
 	onFirstSent chan struct{}
 }
 
-func newRebindableTestChannel(w io.Writer, flusher http.Flusher) *rebindableTestChannel {
+func newRebindableTestChannel(w io.Writer, flusher http.Flusher, codec *envelope.SessionCodec) *rebindableTestChannel {
 	return &rebindableTestChannel{
 		w:           w,
 		flusher:     flusher,
+		codec:       codec,
 		inCh:        make(chan []byte, 128),
 		done:        make(chan struct{}),
 		onFirstSent: make(chan struct{}),
@@ -237,38 +239,40 @@ func newRebindableTestChannel(w io.Writer, flusher http.Flusher) *rebindableTest
 }
 
 func (c *rebindableTestChannel) pushUplink(raw []byte) error {
-	off := 0
-	for off < len(raw) {
-		if len(raw)-off < envelope.SessionMinFrameSize {
-			return errors.New("truncated session frame")
-		}
-		hdr, err := envelope.DecodeSessionHeader(raw[off : off+envelope.SessionHeaderSize])
-		if err != nil {
-			return err
-		}
-		fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
-		if off+fl > len(raw) {
-			return errors.New("truncated payload")
-		}
-		frame := append([]byte(nil), raw[off:off+fl]...)
-		select {
-		case c.inCh <- frame:
-		case <-c.done:
-			return io.EOF
-		}
-		off += fl
+	if len(raw) == 0 {
+		return nil
 	}
-	return nil
+	cp := append([]byte(nil), raw...)
+	select {
+	case c.inCh <- cp:
+		return nil
+	case <-c.done:
+		return io.EOF
+	}
 }
 
 func (c *rebindableTestChannel) ReadFrame(ctx context.Context) ([]byte, error) {
-	select {
-	case f := <-c.inCh:
-		return f, nil
-	case <-c.done:
-		return nil, io.EOF
-	case <-ctx.Done():
-		return nil, ctx.Err()
+	for {
+		if len(c.pending) >= envelope.SessionHeaderSize {
+			hdr, err := c.codec.PeekRecvHeader(c.pending[:envelope.SessionHeaderSize])
+			if err != nil {
+				return nil, err
+			}
+			fl := envelope.SessionMinFrameSize + int(hdr.PayloadLen)
+			if len(c.pending) >= fl {
+				frame := append([]byte(nil), c.pending[:fl]...)
+				c.pending = c.pending[fl:]
+				return frame, nil
+			}
+		}
+		select {
+		case batch := <-c.inCh:
+			c.pending = append(c.pending, batch...)
+		case <-c.done:
+			return nil, io.EOF
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
 }
 
@@ -374,8 +378,8 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if len(body) >= duplexUplinkHeaderSize && body[2] == 0x3F && body[3] == 0x40 {
-			tokenHex := hex.EncodeToString(body[:duplexChannelTokenSize])
+		if chID, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, body); upErr == nil {
+			tokenHex := hex.EncodeToString(chID[:])
 			v, ok := channels.Load(tokenHex)
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
@@ -425,7 +429,7 @@ func TestHTTPDuplexSSECommentPaddingAndRebindLosslessResume(t *testing.T) {
 			}, respPlain)
 
 			flusher, _ := w.(http.Flusher)
-			ch := newRebindableTestChannel(w, flusher)
+			ch := newRebindableTestChannel(w, flusher, codec)
 			defer ch.detachWriter(w)
 			channels.Store(chHex, ch)
 
@@ -567,7 +571,7 @@ func TestHTTPDuplexGraceTimeoutNegativeSendsZeroGraceAndUplinkBurstResetsSticky(
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		if len(body) >= duplexUplinkHeaderSize && body[2] == 0x3F && body[3] == 0x40 {
+		if chID, _, _, upErr := envelope.UnpackDuplexUplinkHeader(keys, body); upErr == nil {
 			n := uplinkCount.Add(1)
 			if n == 1 {
 				w.WriteHeader(http.StatusNotFound)
@@ -576,7 +580,7 @@ func TestHTTPDuplexGraceTimeoutNegativeSendsZeroGraceAndUplinkBurstResetsSticky(
 			if strings.Contains(r.Header.Get("Cookie"), "STICKY=node-old") {
 				burstSawSticky.Store(true)
 			}
-			tokenHex := hex.EncodeToString(body[:duplexChannelTokenSize])
+			tokenHex := hex.EncodeToString(chID[:])
 			if v, ok := channels.Load(tokenHex); ok {
 				if ch, ok := v.(*rebindableTestChannel); ok {
 					_ = ch.pushUplink(body[duplexUplinkHeaderSize:])
@@ -620,7 +624,7 @@ func TestHTTPDuplexGraceTimeoutNegativeSendsZeroGraceAndUplinkBurstResetsSticky(
 			}, respPlain)
 
 			flusher, _ := w.(http.Flusher)
-			ch := newRebindableTestChannel(w, flusher)
+			ch := newRebindableTestChannel(w, flusher, nil)
 			channels.Store(chHex, ch)
 			defer func() {
 				_ = ch.Close()
