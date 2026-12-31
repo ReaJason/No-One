@@ -429,7 +429,35 @@ func TestJavaGenWebAPIAndMCPIntegration(t *testing.T) {
 	}
 }
 
+func newTestAuthenticatedUnaryResponse(t *testing.T) (envelope.DerivedKeys, []byte) {
+	t.Helper()
+	psk := make([]byte, 32)
+	siteBaseID, err := envelope.DefaultSiteBaseID(psk)
+	if err != nil {
+		t.Fatalf("DefaultSiteBaseID: %v", err)
+	}
+	keys, err := envelope.DeriveKeys(psk, siteBaseID)
+	if err != nil {
+		t.Fatalf("DeriveKeys: %v", err)
+	}
+	var endpointID [16]byte
+	copy(endpointID[:12], siteBaseID[:])
+	respWire, err := envelope.PackFrame(keys, envelope.Header{
+		Version:     envelope.ProtocolVer,
+		Mode:        envelope.ModeUnaryRPC,
+		Flags:       envelope.FlagResponse,
+		CipherSuite: envelope.SuiteAES128GCM,
+		EndpointID:  endpointID,
+	}, nil)
+	if err != nil {
+		t.Fatalf("PackFrame: %v", err)
+	}
+	return keys, respWire
+}
+
 func TestCustomQueryParamsTransport(t *testing.T) {
+	keys, respWire := newTestAuthenticatedUnaryResponse(t)
+
 	var gotQuery string
 	var gotHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -437,12 +465,13 @@ func TestCustomQueryParamsTransport(t *testing.T) {
 		gotHeader = r.Header.Get("X-NoOne-Gate")
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(make([]byte, envelope.MinFrameSize))
+		_, _ = w.Write(respWire)
 	}))
 	defer srv.Close()
 
 	tr, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
 		Endpoint:          srv.URL + "/api/test",
+		Keys:              keys,
 		CustomHeaders:     map[string]string{"X-NoOne-Gate": "hdr-val"},
 		CustomQueryParams: map[string]string{"nn_gate": "qry-val"},
 	})
@@ -793,6 +822,8 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 		},
 	}
 
+	keys, respWire := newTestAuthenticatedUnaryResponse(t)
+
 	var mu sync.Mutex
 	var lastRawQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -801,7 +832,7 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(make([]byte, envelope.MinFrameSize))
+		_, _ = w.Write(respWire)
 	}))
 	defer srv.Close()
 
@@ -822,6 +853,7 @@ func TestCustomQueryParamsSpecialCharsJavaURLDecoderInterop(t *testing.T) {
 			}
 			tr, err := carrier.NewUnaryHTTPCarrier(carrier.EndpointConfig{
 				Endpoint:          ep,
+				Keys:              keys,
 				CustomQueryParams: tc.params,
 			})
 			if err != nil {
