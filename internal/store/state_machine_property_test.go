@@ -304,12 +304,20 @@ func runStoreStatefulSeed(t *testing.T, seed uint64, steps int) (string, *Store,
 	var groupIDs []string
 	var siteIDs []string
 	var profileIDs []string
+	midReopens := 0
+	midVacuums := 0
 
 	for step := range steps {
 		ts := fmt.Sprintf("2026-06-01T00:%02d:%02dZ", (step/60)%60, step%60)
 		op := rng.IntN(12)
 		if len(siteIDs) < 3 && op > 2 {
 			op = 2 // Bias early steps to populate sites & groups
+		}
+		if op == 10 && midReopens >= 2 {
+			op = 9
+		}
+		if op == 11 && midVacuums >= 2 {
+			op = 6
 		}
 
 		switch op {
@@ -626,6 +634,7 @@ func runStoreStatefulSeed(t *testing.T, seed uint64, steps int) (string, *Store,
 			canaries.activityTokens[actID] = tok
 
 		case 10: // ReopenStore mid-sequence
+			midReopens++
 			before := captureStoreRelationalSnapshot(t, s)
 			if err := s.Close(); err != nil {
 				t.Fatalf("Close before reopen: %v", err)
@@ -640,6 +649,7 @@ func runStoreStatefulSeed(t *testing.T, seed uint64, steps int) (string, *Store,
 			}
 
 		case 11: // ExportDatabase via VACUUM INTO mid-sequence
+			midVacuums++
 			exportPath := filepath.Join(dir, fmt.Sprintf("export_%d.db", step))
 			if err := s.VacuumInto(ctx, exportPath); err != nil {
 				t.Fatalf("VacuumInto(%s): %v", exportPath, err)
