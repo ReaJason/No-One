@@ -167,9 +167,20 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if err != nil {
 		return nil, err
 	}
-	groupID, err := s.resolveSiteGroupID(ctx, in.GroupID)
+	requestedGroupID := in.GroupID
+	mcpPrincipal := MCPPrincipalFromContext(ctx)
+	if actor.Type == "mcp" && mcpPrincipal != nil && strings.TrimSpace(requestedGroupID) == "" && strings.TrimSpace(mcpPrincipal.DefaultGroupID) != "" {
+		requestedGroupID = mcpPrincipal.DefaultGroupID
+	}
+	groupID, err := s.resolveSiteGroupID(ctx, requestedGroupID)
 	if err != nil {
 		return nil, err
+	}
+	if actor.Type == "mcp" && mcpPrincipal != nil && mcpPrincipal.SiteScope == store.MCPSiteScopeGroups {
+		if !s.isGroupAllowedForPrincipal(ctx, mcpPrincipal, groupID) {
+			s.logActivity(ctx, actor, "site.create", "", groupID, "deny", "access_denied")
+			return nil, ErrAccessDenied
+		}
 	}
 	proxyNormalized, proxySiteID, err := resolveSiteProxyInputs(in.ProxyMode, in.ProxyURL, in.ProxySiteID)
 	if err != nil {
@@ -359,6 +370,9 @@ func (s *Service) CreateSiteAs(ctx context.Context, actor Actor, in CreateSiteIn
 	if draftID != "" {
 		s.deleteDraftPSK(draftID)
 	}
+	if actor.Type == "mcp" {
+		s.autoBindMCPCreatedSite(ctx, site.ID)
+	}
 	s.logActivity(ctx, actor, "site.create", site.ID, "", "allow", "ok")
 	s.notifySiteChanged(site.ID)
 	return &site, nil
@@ -396,10 +410,18 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		return nil, err
 	}
 	originalSite := *site
-	if actor.Type == "mcp" && site.ArchivedAt != nil {
-		s.topologyWriteMu.Unlock()
-		s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "site_archived")
-		return nil, ErrSiteArchived
+	mcpPrincipal := MCPPrincipalFromContext(ctx)
+	if actor.Type == "mcp" {
+		if _, accessErr := s.IsSiteAccessibleToMCP(ctx, site.ID); accessErr != nil {
+			s.topologyWriteMu.Unlock()
+			s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "access_denied")
+			return nil, ErrAccessDenied
+		}
+		if site.ArchivedAt != nil {
+			s.topologyWriteMu.Unlock()
+			s.logActivity(ctx, actor, "site.update", site.ID, "", "deny", "site_archived")
+			return nil, ErrSiteArchived
+		}
 	}
 	if in.Name != nil && strings.TrimSpace(*in.Name) != "" {
 		site.Name = strings.TrimSpace(*in.Name)
@@ -409,6 +431,13 @@ func (s *Service) UpdateSiteAs(ctx context.Context, actor Actor, id string, in U
 		if err != nil {
 			s.topologyWriteMu.Unlock()
 			return nil, err
+		}
+		if actor.Type == "mcp" && mcpPrincipal != nil && mcpPrincipal.SiteScope == store.MCPSiteScopeGroups {
+			if !s.isGroupAllowedForPrincipal(ctx, mcpPrincipal, gid) {
+				s.topologyWriteMu.Unlock()
+				s.logActivity(ctx, actor, "site.update", site.ID, gid, "deny", "access_denied")
+				return nil, ErrAccessDenied
+			}
 		}
 		site.GroupID = gid
 	}

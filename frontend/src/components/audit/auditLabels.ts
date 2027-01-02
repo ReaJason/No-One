@@ -59,6 +59,11 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'cmd.pty': 'local.action.cmd.pty',
   'linux.priv_audit': 'local.action.linux.priv_audit',
   'java.code_exec.native_bof': 'local.action.java.code_exec.native_bof',
+  'tunnel_proxy.create': 'local.action.tunnel_proxy.create',
+  'tunnel_proxy.update': 'local.action.tunnel_proxy.update',
+  'tunnel_proxy.delete': 'local.action.tunnel_proxy.delete',
+  'tunnel_proxy.start': 'local.action.tunnel_proxy.start',
+  'tunnel_proxy.stop': 'local.action.tunnel_proxy.stop',
   'reverse_tunnel.create': 'local.action.reverse_tunnel.create',
   'reverse_tunnel.delete': 'local.action.reverse_tunnel.delete',
   'reverse_tunnel.start': 'local.action.reverse_tunnel.start',
@@ -98,6 +103,14 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'mcp_key.rotate': 'local.action.mcp_key.rotate',
   'mcp_key.enable': 'local.action.mcp_key.enable',
   'mcp_key.disable': 'local.action.mcp_key.disable',
+  'mcp_token.create': 'local.action.mcp_token.create',
+  'mcp_token.update': 'local.action.mcp_token.update',
+  'mcp_token.enable': 'local.action.mcp_token.enable',
+  'mcp_token.disable': 'local.action.mcp_token.disable',
+  'mcp_token.rotate': 'local.action.mcp_token.rotate',
+  'mcp_token.revoke': 'local.action.mcp_token.revoke',
+  'mcp_subtoken.create': 'local.action.mcp_subtoken.create',
+  'mcp_subtoken.revoke': 'local.action.mcp_subtoken.revoke',
   'mcp_site_perm.update': 'local.action.mcp_site_perm.update',
   'mcp_site_perm.revoke': 'local.action.mcp_site_perm.revoke',
   'plugin.load': 'local.action.plugin.load',
@@ -109,6 +122,7 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'workspace.export_db': 'local.action.workspace.export_db',
   'activity.export': 'local.action.activity.export',
   'settings.opsec.update': 'local.action.settings.opsec.update',
+  'settings.mcp_network.update': 'local.action.settings.mcp_network.update',
 };
 
 const MCP_ACTION_ALIAS_KEYS: Readonly<Record<string, I18nKey>> = {
@@ -150,7 +164,9 @@ const MCP_ACTION_ALIAS_KEYS: Readonly<Record<string, I18nKey>> = {
   'mcp.unelevate_site': 'local.action.privilege.unelevate',
   'mcp.linux_priv_audit': 'local.action.linux.priv_audit',
   'mcp.java_exec_native_bof': 'local.action.java.code_exec.native_bof',
+  'mcp.tunnel_proxy_manage': 'local.action.tunnel_proxy.manage',
   'mcp.reverse_tunnel_manage': 'local.action.reverse_tunnel.manage',
+  'mcp.mcp_subtoken_manage': 'local.action.mcp_subtoken.manage',
 };
 
 export function formatAuditActorLabel(actorType: string, t: TranslateFn): string {

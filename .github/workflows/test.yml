@@ -804,6 +804,7 @@ jobs:
             tests/java-code-exec.spec.ts \
             tests/java-inspector.spec.ts \
             tests/javagen-ui.spec.ts \
+            tests/mcp-external-agent.spec.ts \
             tests/plugin-archive-system.spec.ts \
             tests/process-tags.spec.ts \
             tests/relay-pipelines.spec.ts \

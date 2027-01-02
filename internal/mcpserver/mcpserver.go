@@ -9,6 +9,8 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -27,10 +29,11 @@ type ctxKeyReqID struct{}
 type ctxKeyHTTPReqCtx struct{}
 
 type Status struct {
-	Running        bool   `json:"running"`
-	Address        string `json:"address"`
-	URL            string `json:"url"`
-	ConfiguredAddr string `json:"configured_addr"`
+	Running         bool                     `json:"running"`
+	Address         string                   `json:"address"`
+	URL             string                   `json:"url"`
+	ConfiguredAddr  string                   `json:"configured_addr"`
+	NetworkSettings store.MCPNetworkSettings `json:"network_settings"`
 }
 
 type Server struct {
@@ -42,12 +45,62 @@ type Server struct {
 	done           chan struct{}
 	addr           string
 	configuredAddr string
+	netCfg         store.MCPNetworkSettings
 	running        bool
 	stopping       bool
 }
 
+func cloneNetworkSettings(cfg store.MCPNetworkSettings) store.MCPNetworkSettings {
+	out := cfg
+	if strings.TrimSpace(out.ListenAddr) == "" {
+		out.ListenAddr = "127.0.0.1:18765"
+	}
+	if out.AllowedHosts == nil {
+		out.AllowedHosts = []string{}
+	} else {
+		out.AllowedHosts = append([]string(nil), out.AllowedHosts...)
+	}
+	if out.AllowedOrigins == nil {
+		out.AllowedOrigins = []string{}
+	} else {
+		out.AllowedOrigins = append([]string(nil), out.AllowedOrigins...)
+	}
+	return out
+}
+
 func New(appSvc *app.Service) *Server {
-	return &Server{app: appSvc, configuredAddr: "127.0.0.1:18765"}
+	netCfg := store.DefaultMCPNetworkSettings()
+	if appSvc != nil {
+		if loaded, err := appSvc.GetMCPNetworkSettings(context.Background()); err == nil {
+			netCfg = cloneNetworkSettings(loaded)
+		}
+	}
+	return &Server{
+		app:    appSvc,
+		netCfg: netCfg,
+	}
+}
+
+func (s *Server) SetNetworkSettings(cfg store.MCPNetworkSettings) {
+	s.mu.Lock()
+	s.netCfg = cloneNetworkSettings(cfg)
+	s.mu.Unlock()
+}
+
+func (s *Server) NetworkSettings() store.MCPNetworkSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneNetworkSettings(s.netCfg)
+}
+
+func (s *Server) effectiveConfiguredAddrLocked() string {
+	if strings.TrimSpace(s.configuredAddr) != "" {
+		return s.configuredAddr
+	}
+	if strings.TrimSpace(s.netCfg.ListenAddr) != "" {
+		return s.netCfg.ListenAddr
+	}
+	return "127.0.0.1:18765"
 }
 
 func (s *Server) SetConfiguredAddr(addr string) {
@@ -62,14 +115,22 @@ func (s *Server) SetConfiguredAddr(addr string) {
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cfgAddr := s.effectiveConfiguredAddrLocked()
+	netCfg := cloneNetworkSettings(s.netCfg)
 	if !s.running || s.stopping {
-		return Status{Running: false, Address: s.addr, ConfiguredAddr: s.configuredAddr}
+		return Status{
+			Running:         false,
+			Address:         s.addr,
+			ConfiguredAddr:  cfgAddr,
+			NetworkSettings: netCfg,
+		}
 	}
 	return Status{
-		Running:        true,
-		Address:        s.addr,
-		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-		ConfiguredAddr: s.configuredAddr,
+		Running:         true,
+		Address:         s.addr,
+		URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr:  cfgAddr,
+		NetworkSettings: netCfg,
 	}
 }
 
@@ -89,22 +150,48 @@ func (s *Server) Start(addr string) (Status, error) {
 	defer s.mu.Unlock()
 	if s.running {
 		return Status{
-			Running:        true,
-			Address:        s.addr,
-			URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-			ConfiguredAddr: s.configuredAddr,
+			Running:         true,
+			Address:         s.addr,
+			URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+			ConfiguredAddr:  s.effectiveConfiguredAddrLocked(),
+			NetworkSettings: cloneNetworkSettings(s.netCfg),
 		}, nil
 	}
+	if s.app != nil {
+		if loaded, found, err := s.app.LookupMCPNetworkSettings(context.Background()); err == nil && found {
+			s.netCfg = cloneNetworkSettings(loaded)
+		}
+	}
+	netCfg := cloneNetworkSettings(s.netCfg)
 	if strings.TrimSpace(addr) == "" {
-		if strings.TrimSpace(s.configuredAddr) != "" {
+		switch {
+		case strings.TrimSpace(s.configuredAddr) != "":
 			addr = s.configuredAddr
-		} else {
+		case strings.TrimSpace(netCfg.ListenAddr) != "":
+			addr = netCfg.ListenAddr
+		default:
 			addr = "127.0.0.1:18765"
 		}
 	}
 	s.configuredAddr = addr
-	if err := netguard.ValidateLoopbackBindAddr(addr); err != nil {
-		return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback address %q: %w", addr, err)
+	if lbErr := netguard.ValidateLoopbackBindAddr(addr); lbErr != nil {
+		host, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, splitErr)
+		}
+		if !netCfg.AllowNonLoopbackBind || strings.ContainsAny(addr, " \t\r\n\x00%@/\\?#") {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q: %w", host, lbErr)
+		}
+		if isUnspecifiedBindHost(host) && !netCfg.AllowContainerHosts && len(netCfg.AllowedHosts) == 0 {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to wildcard non-loopback host %q without allowed_hosts or allow_container_hosts", host)
+		}
+		if s.app == nil {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q without an active MCP token", host)
+		}
+		hasToken, tokErr := s.app.HasActiveMCPToken(context.Background())
+		if tokErr != nil || !hasToken {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q without an active MCP token", host)
+		}
 	}
 
 	ln, err := net.Listen("tcp", addr)
@@ -140,10 +227,11 @@ func (s *Server) Start(addr string) (Status, error) {
 	}()
 
 	return Status{
-		Running:        true,
-		Address:        s.addr,
-		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-		ConfiguredAddr: s.configuredAddr,
+		Running:         true,
+		Address:         s.addr,
+		URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr:  s.configuredAddr,
+		NetworkSettings: netCfg,
 	}, nil
 }
 
@@ -202,6 +290,10 @@ func (s *Server) Handler() http.Handler {
 			Stateless:                    true,
 			JSONResponse:                 jsonResponse,
 			PropagateRequestCancellation: true,
+			// Host and Origin allowlists are enforced and audited in Server.Handler()
+			// prior to SDK dispatch so authorized container bridge hosts (e.g. host.docker.internal
+			// forwarded over 127.0.0.1) are not double-blocked by the SDK's hardcoded localhost filter.
+			DisableLocalhostProtection: true,
 		})
 	}
 	type fullHandlers struct {
@@ -227,21 +319,29 @@ func (s *Server) Handler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
-		opsecEnabled, opsecErr := s.app.OpsecEnabled(r.Context())
-		if opsecErr != nil {
-			opsecEnabled = true
+		opsecEnabled := true
+		if s.app != nil {
+			if enabled, opsecErr := s.app.OpsecEnabled(r.Context()); opsecErr == nil {
+				opsecEnabled = enabled
+			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), opsecEnabledContextKey{}, opsecEnabled))
 
-		if !isAllowedLoopbackHost(r.Host) {
-			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")
+		netCfg, boundHost := s.currentNetworkPolicy(r.Context())
+
+		if !isAllowedMCPHost(r.Host, netCfg, boundHost) {
+			if s.app != nil {
+				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")
+			}
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
 
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-			if !isAllowedLoopbackOrigin(origin) {
-				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.origin", "", "", "origin_denied")
+			if !isAllowedMCPOrigin(origin, netCfg) {
+				if s.app != nil {
+					s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.origin", "", "", "origin_denied")
+				}
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -249,13 +349,21 @@ func (s *Server) Handler() http.Handler {
 
 		authz := strings.TrimSpace(r.Header.Get("Authorization"))
 		if !strings.HasPrefix(authz, "Bearer ") {
-			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			if s.app != nil {
+				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
 			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
 		token := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
-		if _, err := s.app.AuthenticateMCPToken(r.Context(), token); err != nil {
+		if s.app == nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
+			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
+			return
+		}
+		principal, err := s.app.AuthenticateMCPPrincipal(r.Context(), token)
+		if err != nil {
 			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
 			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
@@ -278,7 +386,7 @@ func (s *Server) Handler() http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
 			if err := validateHeaderConsistency(r.Header, bodyBytes); err != nil {
-				s.app.LogMCPDenied(r.Context(), app.PlatformMCPClientID, reqID, "mcp.header_check", "", "", "header_mismatch")
+				s.app.LogMCPDenied(r.Context(), principal.ID, reqID, "mcp.header_check", "", "", "header_mismatch")
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -289,6 +397,7 @@ func (s *Server) Handler() http.Handler {
 		httpReqCtx := r.Context()
 		ctx := context.WithValue(httpReqCtx, ctxKeyReqID{}, reqID)
 		ctx = context.WithValue(ctx, ctxKeyHTTPReqCtx{}, httpReqCtx)
+		ctx = app.WithMCPPrincipal(ctx, principal)
 		if isToolsList {
 			scopedSiteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
 			if scopedSiteID == "" {
@@ -307,12 +416,157 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-func isAllowedLoopbackHost(hostHeader string) bool {
-	return netguard.IsLoopbackHostHeader(hostHeader)
+func (s *Server) currentNetworkPolicy(ctx context.Context) (store.MCPNetworkSettings, string) {
+	if s.app != nil {
+		if loaded, found, err := s.app.LookupMCPNetworkSettings(ctx); err == nil && found {
+			s.mu.Lock()
+			s.netCfg = cloneNetworkSettings(loaded)
+			s.mu.Unlock()
+		}
+	}
+	s.mu.Lock()
+	cfg := cloneNetworkSettings(s.netCfg)
+	addr := s.addr
+	if addr == "" {
+		addr = s.effectiveConfiguredAddrLocked()
+	}
+	s.mu.Unlock()
+
+	boundHost := ""
+	if h, _, err := net.SplitHostPort(strings.TrimSpace(addr)); err == nil {
+		boundHost = strings.Trim(strings.TrimSpace(h), "[]")
+	}
+	return cfg, boundHost
 }
 
-func isAllowedLoopbackOrigin(origin string) bool {
-	return netguard.IsLoopbackOrigin(origin)
+func isUnspecifiedBindHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" || h == "0.0.0.0" || h == "::" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
+}
+
+func isContainerBridgeHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "host.docker.internal" || h == "host.containers.internal"
+}
+
+func parseHostHeaderHostname(hostHeader string) (string, bool) {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" || strings.ContainsAny(h, " \t\r\n\x00%@/\\?#") {
+		return "", false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		cleaned := strings.ToLower(strings.TrimSpace(strings.Trim(parsedHost, "[]")))
+		return cleaned, cleaned != ""
+	}
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		inner := strings.TrimSpace(h[1 : len(h)-1])
+		if ip := net.ParseIP(inner); ip != nil && ip.To4() == nil {
+			return strings.ToLower(inner), true
+		}
+		return "", false
+	}
+	if strings.Contains(h, ":") {
+		return "", false
+	}
+	return strings.ToLower(h), true
+}
+
+func isAllowedMCPHost(hostHeader string, netCfg store.MCPNetworkSettings, boundHost string) bool {
+	if netguard.IsLoopbackHostHeader(hostHeader) {
+		return true
+	}
+	parsedHost, ok := parseHostHeaderHostname(hostHeader)
+	if !ok {
+		return false
+	}
+	if netCfg.AllowContainerHosts && isContainerBridgeHostname(parsedHost) {
+		return true
+	}
+	parsedIP := net.ParseIP(parsedHost)
+	for _, allowed := range netCfg.AllowedHosts {
+		cand := strings.ToLower(strings.Trim(strings.TrimSpace(allowed), "[]"))
+		if cand == "" {
+			continue
+		}
+		if strings.EqualFold(parsedHost, cand) {
+			return true
+		}
+		if parsedIP != nil {
+			if candIP := net.ParseIP(cand); candIP != nil && parsedIP.Equal(candIP) {
+				return true
+			}
+		}
+	}
+	if netCfg.AllowNonLoopbackBind && boundHost != "" {
+		bh := strings.Trim(strings.TrimSpace(boundHost), "[]")
+		if bhIP := net.ParseIP(bh); bhIP != nil && !bhIP.IsUnspecified() {
+			if parsedIP != nil && parsedIP.Equal(bhIP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeOriginForMatch(origin string) (string, string, bool) {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" || strings.ContainsAny(trimmed, "?#*\\") {
+		return "", "", false
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if u.Host == "" || hostname == "" {
+		return "", "", false
+	}
+	port := u.Port()
+	hostPart := hostname
+	if ip := net.ParseIP(hostname); ip != nil && strings.Contains(hostname, ":") {
+		hostPart = "[" + ip.String() + "]"
+	}
+	if port != "" {
+		if ip := net.ParseIP(hostname); ip != nil && strings.Contains(hostname, ":") {
+			hostPart = net.JoinHostPort(ip.String(), port)
+		} else {
+			hostPart = net.JoinHostPort(hostname, port)
+		}
+	}
+	return scheme + "://" + hostPart, hostname, true
+}
+
+func isAllowedMCPOrigin(origin string, netCfg store.MCPNetworkSettings) bool {
+	if netguard.IsLoopbackOrigin(strings.TrimSpace(origin)) {
+		return true
+	}
+	normOrigin, hostname, ok := normalizeOriginForMatch(origin)
+	if !ok {
+		return false
+	}
+	if netCfg.AllowContainerHosts && isContainerBridgeHostname(hostname) {
+		return true
+	}
+	for _, allowed := range netCfg.AllowedOrigins {
+		if normAllowed, _, okAllowed := normalizeOriginForMatch(allowed); okAllowed && normAllowed == normOrigin {
+			return true
+		}
+	}
+	return false
 }
 
 type jsonRPCEnvelope struct {
@@ -411,9 +665,13 @@ func validateHeaderConsistency(h http.Header, body []byte) error {
 
 func actorFromCtx(ctx context.Context) app.Actor {
 	reqID, _ := ctx.Value(ctxKeyReqID{}).(string)
+	clientID := app.PlatformMCPClientID
+	if p := app.MCPPrincipalFromContext(ctx); p != nil && strings.TrimSpace(p.ID) != "" {
+		clientID = p.ID
+	}
 	return app.Actor{
 		Type:      "mcp",
-		ClientID:  app.PlatformMCPClientID,
+		ClientID:  clientID,
 		RequestID: reqID,
 	}
 }
@@ -486,11 +744,37 @@ func siteSupportsLinuxAuditProjection(st store.Site) bool {
 // IsWorkspaceControlPlaneToolCategory reports whether a tool category manages workspace
 // configuration rather than a single site's projected runtime capabilities.
 func IsWorkspaceControlPlaneToolCategory(category string) bool {
-	return category == "site_onboarding" || category == "traffic_profile" || category == "tunnel"
+	return category == "site_onboarding" || category == "traffic_profile" || category == "tunnel" || category == "mcp_admin"
+}
+
+func (s *Server) filterSpecsByPrincipalScope(ctx context.Context, specs []ToolSpec) []ToolSpec {
+	if s.app == nil {
+		return specs
+	}
+	p := s.app.EffectiveMCPPrincipal(ctx)
+	filtered := make([]ToolSpec, 0, len(specs))
+	for _, spec := range specs {
+		switch {
+		case app.IsMCPControlScope(spec.RequiredScope):
+			if !p.HasControlScope(spec.RequiredScope) {
+				continue
+			}
+		case app.IsMCPPluginScope(spec.RequiredScope):
+			if p.GrantMode == store.MCPGrantModeTokenDirect {
+				if !slices.Contains(p.PluginScopes, spec.RequiredScope) {
+					continue
+				}
+			} else if len(p.PluginScopes) > 0 && !slices.Contains(p.PluginScopes, spec.RequiredScope) {
+				continue
+			}
+		}
+		filtered = append(filtered, spec)
+	}
+	return filtered
 }
 
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
-	allSpecs := s.toolsForOpsec(s.opsecEnabled(ctx))
+	allSpecs := s.filterSpecsByPrincipalScope(ctx, s.toolsForOpsec(s.opsecEnabled(ctx)))
 	allowFiles := false
 	allowHTTPDownload := false
 	allowTransport := false
@@ -501,8 +785,17 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allowDesktopScreenshot := false
 
 	if siteID != "" {
-		site, err := s.app.GetSite(ctx, siteID)
-		if err == nil && site != nil && site.ArchivedAt == nil {
+		site, err := s.app.IsSiteAccessibleToMCP(ctx, siteID)
+		if err != nil || site == nil {
+			controlOnly := make([]ToolSpec, 0, len(allSpecs))
+			for _, spec := range allSpecs {
+				if IsWorkspaceControlPlaneToolCategory(spec.Category) {
+					controlOnly = append(controlOnly, spec)
+				}
+			}
+			return controlOnly
+		}
+		if site.ArchivedAt == nil {
 			allowFiles = site.Runtime != "asp"
 			allowHTTPDownload = httpdownload.RuntimeSupported(site.Runtime)
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
@@ -517,7 +810,16 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if err != nil || len(sites) == 0 {
 			return allSpecs
 		}
+		accessibleSites := make([]store.Site, 0, len(sites))
 		for _, st := range sites {
+			if _, accessErr := s.app.IsSiteAccessibleToMCP(ctx, st.ID); accessErr == nil {
+				accessibleSites = append(accessibleSites, st)
+			}
+		}
+		if len(accessibleSites) == 0 {
+			return allSpecs
+		}
+		for _, st := range accessibleSites {
 			if st.Runtime != "asp" {
 				allowFiles = true
 			}
@@ -574,6 +876,58 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		filtered = append(filtered, spec)
 	}
 	return filtered
+}
+
+func (s *Server) authorizeControlTool(ctx context.Context, actor app.Actor, toolName, siteID, requiredScope string, allowArchived bool) (*store.Site, *mcp.CallToolResult) {
+	site, err := s.app.AuthorizeMCPControl(ctx, siteID, requiredScope, allowArchived)
+	if err == nil {
+		return site, nil
+	}
+	code := "access_denied"
+	msg := err.Error()
+	switch {
+	case errors.Is(err, app.ErrPluginNotAuthorized):
+		code = "authorization_required"
+		msg = fmt.Sprintf(
+			"authorization_required: current MCP token is not authorized for control scope %q.",
+			requiredScope,
+		)
+	case errors.Is(err, app.ErrSiteArchived):
+		code = "site_archived"
+		msg = fmt.Sprintf("site_archived: site %q is archived; operation is disabled.", siteID)
+	case errors.Is(err, app.ErrSiteRevoked):
+		code = "site_revoked"
+		msg = fmt.Sprintf("site_revoked: site %q is revoked; operation is disabled.", siteID)
+	case errors.Is(err, app.ErrAccessDenied):
+		code = "access_denied"
+		msg = app.ErrAccessDenied.Error()
+	}
+	p := s.app.EffectiveMCPPrincipal(ctx)
+	authScope := &store.ActivityAuthScope{
+		RequiredScope: requiredScope,
+		Scopes:        append([]string(nil), p.ControlScopes...),
+		AllowedRoots:  append([]string(nil), p.AllowedRoots...),
+	}
+	if p.ExpiresAt != nil {
+		authScope.ExpiresAt = *p.ExpiresAt
+	}
+	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, strings.TrimSpace(siteID), "", code, &store.ActivityDetails{
+		Summary: "MCP control tool authorization denied",
+		Params: map[string]any{
+			"tool":           toolName,
+			"required_scope": requiredScope,
+		},
+		AuthScope: authScope,
+		Result: map[string]any{
+			"error_code":    code,
+			"error_message": msg,
+		},
+		HighRisk: app.IsHighRiskMCPControlScope(requiredScope),
+	})
+	return nil, &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
+	}
 }
 
 func (s *Server) authorizePluginTool(ctx context.Context, actor app.Actor, toolName, siteID, path, requiredScope string) ([]string, *mcp.CallToolResult) {
@@ -661,34 +1015,6 @@ func (s *Server) enrichMCPSite(ctx context.Context, st store.Site) map[string]an
 		permInfo["expires_at"] = *expiresAt
 		permInfo["expired"] = expired
 	}
-	return s.formatMCPSite(st, permInfo)
-}
-
-func (s *Server) enrichMCPSiteWithPerm(st store.Site, p store.MCPSitePermission, exists bool) map[string]any {
-	scopes := []string{}
-	roots := []string{}
-	permInfo := map[string]any{}
-	if exists {
-		expired := false
-		if p.ExpiresAt != nil && strings.TrimSpace(*p.ExpiresAt) != "" {
-			t, err := time.Parse(time.RFC3339, *p.ExpiresAt)
-			if err != nil || time.Now().UTC().After(t) {
-				expired = true
-			}
-			permInfo["expires_at"] = *p.ExpiresAt
-			permInfo["expired"] = expired
-		}
-		if !expired {
-			if p.Scopes != nil {
-				scopes = p.Scopes
-			}
-			if p.AllowedRoots != nil {
-				roots = p.AllowedRoots
-			}
-		}
-	}
-	permInfo["scopes"] = scopes
-	permInfo["allowed_roots"] = roots
 	return s.formatMCPSite(st, permInfo)
 }
 

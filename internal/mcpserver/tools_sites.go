@@ -107,6 +107,18 @@ type previewTrafficProfileArgs struct {
 	Sample           string                  `json:"sample,omitempty" jsonschema:"Optional sample payload bytes used to render the wire preview"`
 }
 
+type mcpSubtokenManageArgs struct {
+	Action               string   `json:"action" jsonschema:"Management action: list, create, or revoke"`
+	TokenID              string   `json:"token_id,omitempty" jsonschema:"Sub-token ID to revoke (required when action is revoke)"`
+	Name                 string   `json:"name,omitempty" jsonschema:"Human-readable sub-token name (required when action is create)"`
+	AllowedSiteIDs       []string `json:"allowed_site_ids,omitempty" jsonschema:"Non-empty subset of site IDs accessible to the parent token (required when action is create)"`
+	ControlScopes        []string `json:"control_scopes,omitempty" jsonschema:"Optional attenuated subset of parent control_scopes (cannot include mcp:token_issue)"`
+	PluginScopes         []string `json:"plugin_scopes,omitempty" jsonschema:"Optional attenuated subset of plugin scopes authorized for worker execution"`
+	AllowedRoots         []string `json:"allowed_roots,omitempty" jsonschema:"Optional filesystem root prefixes; required and must be within parent allowed_roots when parent has non-empty allowed_roots"`
+	TTLSeconds           int      `json:"ttl_seconds,omitempty" jsonschema:"Sub-token time-to-live in seconds (60-86400, default 1800; capped to parent expires_at)"`
+	AutoBindCreatedSites bool     `json:"auto_bind_created_sites,omitempty" jsonschema:"Automatically bind newly created or imported sites to this sub-token when site:manage is granted"`
+}
+
 type elevateSiteArgs struct {
 	SiteID        string   `json:"site_id" jsonschema:"Target site ID (requires per-site priv:manage authorization)"`
 	AllowFileDrop bool     `json:"allow_file_drop,omitempty" jsonschema:"Allow privilege chains that create temporary files on the target"`
@@ -164,22 +176,22 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"list_sites",
 			"List active websites managed by NoOne along with each site's current per-site plugin authorizations.",
 			"site_onboarding",
-			"",
+			app.ScopeSiteRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "list_sites", "", app.ScopeSiteRead, true); denied != nil {
+					return denied, nil, nil
+				}
 				sites, err := s.app.ListSites(ctx, false)
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
-				perms, _ := s.app.ListMCPSitePermissions(ctx)
-				permBySite := make(map[string]store.MCPSitePermission, len(perms))
-				for _, p := range perms {
-					permBySite[p.SiteID] = p
-				}
 				out := make([]map[string]any, 0, len(sites))
 				for _, st := range sites {
-					p, ok := permBySite[st.ID]
-					out = append(out, s.enrichMCPSiteWithPerm(st, p, ok))
+					if _, accessErr := s.app.IsSiteAccessibleToMCP(ctx, st.ID); accessErr == nil {
+						out = append(out, s.enrichMCPSite(ctx, st))
+					}
 				}
 				return nil, map[string]any{"sites": out}, nil
 			},
@@ -188,12 +200,17 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"get_site",
 			"Get metadata and current plugin authorizations for a single website.",
 			"site_onboarding",
-			"",
+			app.ScopeSiteRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
-				site, err := s.app.GetSite(ctx, args.SiteID)
-				if err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
+				actor := actorFromCtx(ctx)
+				site, denied := s.authorizeControlTool(ctx, actor, "get_site", args.SiteID, app.ScopeSiteRead, true)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if site == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.get_site", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
 				}
 				return nil, map[string]any{"site": s.enrichMCPSite(ctx, *site)}, nil
 			},
@@ -202,13 +219,16 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"create_site",
 			"Create a new managed website (java, php, dotnet, nodejs, or asp) paired with a traffic profile (traffic_profile_id, defaulting to nnep-http-raw-v1). The site inherits the profile's connection password/PSK and HTTP contract from the local workspace database. Supports optional custom_headers and custom_query_params for traffic gates.",
 			"site_onboarding",
-			"",
-			[]string{"site.create"},
+			app.ScopeSiteManage,
+			[]string{"site.create", "mcp.create_site"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args createSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "create_site", "", app.ScopeSiteManage, false); denied != nil {
+					return denied, nil, nil
+				}
 				if proxySiteID := strings.TrimSpace(args.ProxySiteID); proxySiteID != "" {
-					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); permErr != nil {
-						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.create_site", proxySiteID, "", "mcp_proxy_site_unauthorized")
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, proxySiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.create_site", proxySiteID, "", mcpProxyChainErrorCode(permErr))
 						return errToolResult(permErr), nil, nil
 					}
 				}
@@ -244,24 +264,30 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"update_site",
 			"Update site configuration, runtime, and the active traffic profile. Traffic profile changes update the online connection contract.",
 			"site_onboarding",
-			"",
-			[]string{"site.update"},
+			app.ScopeSiteManage,
+			[]string{"site.update", "mcp.update_site"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args updateSiteArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "update_site", args.SiteID, app.ScopeSiteManage, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.update_site", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				var checkProxySiteID string
 				if args.ProxySiteID != nil {
 					checkProxySiteID = strings.TrimSpace(*args.ProxySiteID)
 				} else if args.ProxyMode != nil {
 					mode := strings.ToLower(strings.TrimSpace(*args.ProxyMode))
 					if mode == "site_proxy" || mode == "site" {
-						if cur, gErr := s.app.GetSite(ctx, args.SiteID); gErr == nil && cur != nil {
-							checkProxySiteID = strings.TrimSpace(cur.ProxySiteID)
-						}
+						checkProxySiteID = strings.TrimSpace(curSite.ProxySiteID)
 					}
 				}
 				if checkProxySiteID != "" {
-					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, checkProxySiteID); permErr != nil {
-						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.update_site", checkProxySiteID, "", "mcp_proxy_site_unauthorized")
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, checkProxySiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.update_site", checkProxySiteID, "", mcpProxyChainErrorCode(permErr))
 						return errToolResult(permErr), nil, nil
 					}
 				}
@@ -304,10 +330,18 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"download_script",
 			"Compile only the requested deployment script with an optional traffic profile and save it in the workspace. The operation updates pending_hash and does not change the site's online connection profile or deployed hash.",
 			"site_onboarding",
-			"",
-			[]string{"site.download_script"},
+			app.ScopeSiteManage,
+			[]string{"site.download_script", "mcp.download_script"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args downloadScriptArgs) (*mcp.CallToolResult, map[string]any, error) {
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "download_script", args.SiteID, app.ScopeSiteManage, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.download_script", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				targetProfile := args.TrafficProfile
 				if targetProfile == nil && strings.TrimSpace(args.TrafficProfileID) != "" {
 					profile, profileErr := s.app.GetTrafficProfile(ctx, args.TrafficProfileID)
@@ -384,10 +418,19 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"confirm_deployment",
 			"Confirm that a generated connector script was deployed to the target site and move its pending traffic contract to deployed state.",
 			"site_onboarding",
-			"",
-			[]string{"site.deployment.confirm"},
+			app.ScopeSiteManage,
+			[]string{"site.deployment.confirm", "mcp.confirm_deployment"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args confirmDeploymentArgs) (*mcp.CallToolResult, map[string]any, error) {
-				site, err := s.app.ConfirmDeployment(ctx, actorFromCtx(ctx), args.SiteID, args.TrafficProfileHash)
+				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "confirm_deployment", args.SiteID, app.ScopeSiteManage, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.confirm_deployment", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
+				site, err := s.app.ConfirmDeployment(ctx, actor, args.SiteID, args.TrafficProfileHash)
 				if err != nil {
 					return errToolResult(err), nil, nil
 				}
@@ -398,14 +441,27 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"export_site_share_links",
 			"Export one or more active sites as self-contained noone://site/v1/... share links containing full NNEP/5.0 connection credentials, inline traffic profile, headers, query parameters, TLS settings, and optional proxy URL.",
 			"site_onboarding",
-			"",
-			[]string{"site.share"},
+			app.ScopeSiteShare,
+			[]string{"site.share", "mcp.export_site_share_links"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args exportSiteShareLinksArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "export_site_share_links", "", app.ScopeSiteShare, false); denied != nil {
+					return denied, nil, nil
+				}
+				for _, rawID := range args.SiteIDs {
+					sid := strings.TrimSpace(rawID)
+					if sid == "" {
+						continue
+					}
+					if _, denied := s.authorizeControlTool(ctx, actor, "export_site_share_links", sid, app.ScopeSiteShare, false); denied != nil {
+						return denied, nil, nil
+					}
+				}
 				includeProxy := true
 				if args.IncludeProxy != nil {
 					includeProxy = *args.IncludeProxy
 				}
-				items, err := s.app.BuildSiteShareLinksAs(ctx, actorFromCtx(ctx), app.CreateSiteShareLinksInput{
+				items, err := s.app.BuildSiteShareLinksAs(ctx, actor, app.CreateSiteShareLinksInput{
 					SiteIDs:      args.SiteIDs,
 					IncludeProxy: includeProxy,
 				})
@@ -427,9 +483,13 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 			"import_site_share_links",
 			"Import one or more noone://site/v1/... site share links into the workspace with configurable conflict resolution (update_existing, skip_existing, or create), proxy handling (keep, clear, or override), and group placement.",
 			"site_onboarding",
-			"",
-			[]string{"site.import"},
+			app.ScopeSiteManage,
+			[]string{"site.import", "mcp.import_site_share_links"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, args importSiteShareLinksArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "import_site_share_links", "", app.ScopeSiteManage, false); denied != nil {
+					return denied, nil, nil
+				}
 				conflictPolicy := strings.TrimSpace(args.ConflictPolicy)
 				if conflictPolicy == "" {
 					conflictPolicy = app.ShareConflictUpdateExisting
@@ -438,7 +498,7 @@ func (s *Server) siteOnboardingTools() []ToolSpec {
 				if proxyMode == "" {
 					proxyMode = app.ShareProxyKeep
 				}
-				res, err := s.app.ImportSiteShareLinksAs(ctx, actorFromCtx(ctx), app.ImportSiteShareInput{
+				res, err := s.app.ImportSiteShareLinksAs(ctx, actor, app.ImportSiteShareInput{
 					RawText:           args.RawText,
 					Links:             args.Links,
 					GroupID:           args.GroupID,
@@ -485,9 +545,13 @@ func (s *Server) trafficProfileTools() []ToolSpec {
 			"list_traffic_profiles",
 			"List built-in and custom HTTP traffic profiles.",
 			"traffic_profile",
-			"",
+			app.ScopeTrafficRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, _ emptyArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "list_traffic_profiles", "", app.ScopeTrafficRead, true); denied != nil {
+					return denied, nil, nil
+				}
 				profiles, err := s.app.ListTrafficProfiles(ctx)
 				if err != nil {
 					return errToolResult(err), nil, nil
@@ -499,9 +563,13 @@ func (s *Server) trafficProfileTools() []ToolSpec {
 			"preview_traffic_profile",
 			"Validate a traffic profile and preview its encoded request and response.",
 			"traffic_profile",
-			"",
+			app.ScopeTrafficRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args previewTrafficProfileArgs) (*mcp.CallToolResult, map[string]any, error) {
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "preview_traffic_profile", "", app.ScopeTrafficRead, true); denied != nil {
+					return denied, nil, nil
+				}
 				profile := args.TrafficProfile
 				if profile == nil && strings.TrimSpace(args.TrafficProfileID) != "" {
 					loaded, err := s.app.GetTrafficProfile(ctx, args.TrafficProfileID)
@@ -528,6 +596,70 @@ func (s *Server) trafficProfileTools() []ToolSpec {
 					"max_encoded_request_bytes":  preview.MaxEncodedRequestBytes,
 					"max_encoded_response_bytes": preview.MaxEncodedResponseBytes,
 				}, nil
+			},
+		),
+	}
+}
+
+func (s *Server) mcpAdminTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"mcp_subtoken_manage",
+			"List, issue, or revoke short-lived attenuated worker MCP sub-tokens scoped to specific sites, scopes, and filesystem roots.",
+			"mcp_admin",
+			app.ScopeMCPTokenIssue,
+			[]string{"mcp_subtoken.create", "mcp_subtoken.revoke", "mcp.mcp_subtoken_manage"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args mcpSubtokenManageArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "mcp_subtoken_manage", "", app.ScopeMCPTokenIssue, true); denied != nil {
+					return denied, nil, nil
+				}
+				switch strings.ToLower(strings.TrimSpace(args.Action)) {
+				case "list":
+					items, err := s.app.ListMCPSubTokensForPrincipal(ctx)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					anyItems, err := toAnySliceChecked(items)
+					if err != nil {
+						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+					}
+					return nil, map[string]any{"subtokens": anyItems}, nil
+				case "create":
+					issued, err := s.app.IssueMCPSubToken(ctx, actor, app.IssueMCPSubTokenInput{
+						Name:                 args.Name,
+						AllowedSiteIDs:       args.AllowedSiteIDs,
+						ControlScopes:        args.ControlScopes,
+						PluginScopes:         args.PluginScopes,
+						AllowedRoots:         args.AllowedRoots,
+						TTLSeconds:           args.TTLSeconds,
+						AutoBindCreatedSites: args.AutoBindCreatedSites,
+					})
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					m, err := toMapChecked(issued)
+					if err != nil {
+						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+					}
+					return nil, map[string]any{
+						"subtoken": m,
+						"token":    issued.Token,
+					}, nil
+				case "revoke":
+					if err := s.app.RevokeMCPSubTokenForPrincipal(ctx, actor, args.TokenID); err != nil {
+						return errToolResult(err), nil, nil
+					}
+					return nil, map[string]any{
+						"ok":       true,
+						"revoked":  true,
+						"token_id": strings.TrimSpace(args.TokenID),
+					}, nil
+				default:
+					return errToolResult(fmt.Errorf("%w: action must be list, create, or revoke", app.ErrInvalidInput)), nil, nil
+				}
 			},
 		),
 	}

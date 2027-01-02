@@ -32,6 +32,29 @@ type upgradeTransportArgs struct {
 	Preferred string `json:"preferred,omitempty" jsonschema:"Preferred stream transport: auto, websocket, grpc_stream, or http_duplex"`
 }
 
+type tunnelProxyManageArgs struct {
+	Action               string `json:"action" jsonschema:"Management action: list, create, update, start, stop, or delete"`
+	ID                   string `json:"id,omitempty" jsonschema:"Tunnel proxy ID (required for update, start, stop, and delete)"`
+	Name                 string `json:"name,omitempty" jsonschema:"Listener display name (required for create; defaults to existing name on update)"`
+	OutletSiteID         string `json:"outlet_site_id,omitempty" jsonschema:"Target outlet site ID forwarding outbound streams (required for create; optional on update)"`
+	ListenHost           string `json:"listen_host,omitempty" jsonschema:"Local bind IP: 127.0.0.1 (default), ::1, or an allowlisted container bridge IP"`
+	ListenPort           *int   `json:"listen_port,omitempty" jsonschema:"Local TCP port (0-65535; default 0 for OS-assigned ephemeral port on create)"`
+	AutoStart            *bool  `json:"auto_start,omitempty" jsonschema:"Start listener immediately and auto-start on workspace launch (default true on create)"`
+	ConnectTimeoutMS     int    `json:"connect_timeout_ms,omitempty" jsonschema:"Per-stream outbound dial timeout in milliseconds (1000-120000)"`
+	IdleTimeoutMS        int    `json:"idle_timeout_ms,omitempty" jsonschema:"Per-stream idle timeout in milliseconds (10000-3600000)"`
+	MaxConcurrentStreams int    `json:"max_concurrent_streams,omitempty" jsonschema:"Maximum concurrent multiplexed streams for this listener (1-4096)"`
+	GenerateAuth         *bool  `json:"generate_auth,omitempty" jsonschema:"Auto-generate plaintext SOCKS5/HTTP proxy username and password credentials"`
+	ProxyUsername        string `json:"proxy_username,omitempty" jsonschema:"Explicit plaintext proxy username (paired with proxy_password)"`
+	ProxyPassword        string `json:"proxy_password,omitempty" jsonschema:"Explicit plaintext proxy password (paired with proxy_username)"`
+}
+
+func (a tunnelProxyManageArgs) opsecOperationID() string {
+	if strings.EqualFold(strings.TrimSpace(a.Action), "list") {
+		return ""
+	}
+	return opsec.OperationTunnelProxyManage
+}
+
 type reverseTunnelManageArgs struct {
 	Action          string `json:"action" jsonschema:"Management action: list, create, delete, start, or stop"`
 	ID              string `json:"id,omitempty" jsonschema:"Reverse tunnel ID (required for delete, start, and stop)"`
@@ -222,16 +245,8 @@ func (s *Server) verifyMCPProxyChain(ctx context.Context, actor app.Actor, toolN
 	if proxySiteID == "" {
 		return nil
 	}
-	if chainErr := s.app.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
-		code := "mcp_proxy_site_unauthorized"
-		if coded, ok := errors.AsType[interface {
-			error
-			ErrorCode() string
-		}](chainErr); ok {
-			if errCode := strings.TrimSpace(coded.ErrorCode()); errCode != "" {
-				code = errCode
-			}
-		}
+	if chainErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, proxySiteID); chainErr != nil {
+		code := mcpProxyChainErrorCode(chainErr)
 		s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, siteID, proxySiteID, code)
 		return errToolResult(chainErr)
 	}
@@ -244,12 +259,20 @@ func (s *Server) diagTools() []ToolSpec {
 			"upgrade_site_transport",
 			"Stage the site's embedded stream extension and explicitly negotiate the best available persistent transport.",
 			"diagnostics",
-			"",
-			[]string{"site.transport.upgrade"},
+			app.ScopeSiteConnect,
+			[]string{"site.transport.upgrade", "mcp.upgrade_site_transport"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args upgradeTransportArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "upgrade_site_transport", args.SiteID, app.ScopeSiteConnect, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.upgrade_site_transport", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				if denied := s.verifyMCPProxyChain(ctx, actor, "upgrade_site_transport", args.SiteID); denied != nil {
 					return denied, nil, nil
 				}
@@ -257,24 +280,35 @@ func (s *Server) diagTools() []ToolSpec {
 				if err != nil {
 					return mapToolError(err), nil, nil
 				}
-				return nil, map[string]any{
+				out := map[string]any{
 					"site_id":              args.SiteID,
 					"active_transport":     result.ActiveTransport,
 					"candidate_transports": result.CandidateTransports,
-					"site":                 s.enrichMCPSite(ctx, *result.Site),
-				}, nil
+				}
+				if s.app.HasMCPControlScope(ctx, app.ScopeSiteRead) && result.Site != nil {
+					out["site"] = s.enrichMCPSite(ctx, *result.Site)
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
 			"downgrade_site_transport",
 			"Close the site's persistent transport, unload its stream extension, and return to unary HTTP.",
 			"diagnostics",
-			"",
-			[]string{"site.transport.downgrade"},
+			app.ScopeSiteConnect,
+			[]string{"site.transport.downgrade", "mcp.downgrade_site_transport"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "downgrade_site_transport", args.SiteID, app.ScopeSiteConnect, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.downgrade_site_transport", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				if denied := s.verifyMCPProxyChain(ctx, actor, "downgrade_site_transport", args.SiteID); denied != nil {
 					return denied, nil, nil
 				}
@@ -282,24 +316,35 @@ func (s *Server) diagTools() []ToolSpec {
 				if err != nil {
 					return mapToolError(err), nil, nil
 				}
-				return nil, map[string]any{
+				out := map[string]any{
 					"site_id":              args.SiteID,
 					"active_transport":     result.ActiveTransport,
 					"candidate_transports": result.CandidateTransports,
-					"site":                 s.enrichMCPSite(ctx, *result.Site),
-				}, nil
+				}
+				if s.app.HasMCPControlScope(ctx, app.ScopeSiteRead) && result.Site != nil {
+					out["site"] = s.enrichMCPSite(ctx, *result.Site)
+				}
+				return nil, out, nil
 			},
 		),
 		newToolSpec(
 			"connect_site",
 			"Verify connectivity via authenticated NNEP handshake and, on first successful connection (when no snapshot exists yet), automatically collect and save the initial diag.sys_info diagnostic snapshot.",
 			"diagnostics",
-			"",
-			[]string{"site.check_connection", "diag.collect"},
+			app.ScopeSiteConnect,
+			[]string{"site.check_connection", "diag.collect", "mcp.connect_site"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "connect_site", args.SiteID, app.ScopeSiteConnect, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.connect_site", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				if denied := s.verifyMCPProxyChain(ctx, actor, "connect_site", args.SiteID); denied != nil {
 					return denied, nil, nil
 				}
@@ -332,12 +377,20 @@ func (s *Server) diagTools() []ToolSpec {
 			"check_connection",
 			"Check connectivity to a website via authenticated NNEP ping without triggering snapshot collection.",
 			"diagnostics",
-			"",
-			[]string{"site.check_connection"},
+			app.ScopeSiteConnect,
+			[]string{"site.check_connection", "mcp.check_connection"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args siteIDArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "check_connection", args.SiteID, app.ScopeSiteConnect, false)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.check_connection", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
+				}
 				if denied := s.verifyMCPProxyChain(ctx, actor, "check_connection", args.SiteID); denied != nil {
 					return denied, nil, nil
 				}
@@ -352,11 +405,17 @@ func (s *Server) diagTools() []ToolSpec {
 			"list_snapshots",
 			"List historical diagnostic snapshots for a website.",
 			"diagnostics",
-			"",
+			app.ScopeSiteRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args listSnapshotsArgs) (*mcp.CallToolResult, map[string]any, error) {
-				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
+				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "list_snapshots", args.SiteID, app.ScopeSiteRead, true)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.list_snapshots", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
 				}
 				limit := args.Limit
 				if limit <= 0 {
@@ -385,11 +444,17 @@ func (s *Server) diagTools() []ToolSpec {
 			"get_snapshot",
 			"Get a diagnostic snapshot (defaults to latest succeeded snapshot in compact summary format <= 2048B).",
 			"diagnostics",
-			"",
+			app.ScopeSiteRead,
 			nil,
 			func(ctx context.Context, _ *mcp.CallToolRequest, args getSnapshotArgs) (*mcp.CallToolResult, map[string]any, error) {
-				if _, err := s.app.GetSite(ctx, args.SiteID); err != nil {
-					return errToolResult(app.ErrAccessDenied), nil, nil //nolint:nilerr // unknown site denies uniformly as MCP tool error result
+				actor := actorFromCtx(ctx)
+				curSite, denied := s.authorizeControlTool(ctx, actor, "get_snapshot", args.SiteID, app.ScopeSiteRead, true)
+				if denied != nil {
+					return denied, nil, nil
+				}
+				if curSite == nil {
+					s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.get_snapshot", "", "", "access_denied")
+					return errToolResult(app.ErrAccessDenied), nil, nil
 				}
 				sn, err := s.app.GetSnapshot(ctx, args.SiteID, args.SnapshotID)
 				if err != nil {
@@ -976,6 +1041,217 @@ func mcpProxyChainErrorCode(err error) string {
 	return code
 }
 
+func (s *Server) tunnelProxyTools() []ToolSpec {
+	return []ToolSpec{
+		newToolSpec(
+			"tunnel_proxy_manage",
+			"List, create, update, start, stop, or delete local dual-protocol SOCKS5/HTTP tunnel proxy listeners routed through a managed outlet site via NoOneMux/4.0.",
+			"tunnel",
+			app.ScopeTunnelManage,
+			[]string{"tunnel_proxy.create", "tunnel_proxy.update", "tunnel_proxy.delete", "tunnel_proxy.start", "tunnel_proxy.stop", "mcp.tunnel_proxy_manage"},
+			func(ctx context.Context, req *mcp.CallToolRequest, args tunnelProxyManageArgs) (*mcp.CallToolResult, map[string]any, error) {
+				ctx, cleanup := withToolContext(ctx, req)
+				defer cleanup()
+				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "tunnel_proxy_manage", "", app.ScopeTunnelManage, false); denied != nil {
+					return denied, nil, nil
+				}
+				action := strings.ToLower(strings.TrimSpace(args.Action))
+				switch action {
+				case "list":
+					items, err := s.app.ListTunnelProxies(ctx)
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					filtered := make([]app.TunnelProxyView, 0, len(items))
+					for _, item := range items {
+						if _, accessErr := s.app.IsSiteAccessibleToMCP(ctx, item.OutletSiteID); accessErr == nil &&
+							s.app.VerifyMCPProxyChainForPrincipal(ctx, item.OutletSiteID) == nil {
+							filtered = append(filtered, item)
+						}
+					}
+					anyItems, err := toAnySliceChecked(filtered)
+					if err != nil {
+						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+					}
+					return nil, map[string]any{"proxies": anyItems}, nil
+				case "create":
+					outletSiteID := strings.TrimSpace(args.OutletSiteID)
+					if outletSiteID != "" {
+						if _, siteDenied := s.authorizeControlTool(ctx, actor, "tunnel_proxy_manage", outletSiteID, app.ScopeTunnelManage, false); siteDenied != nil {
+							return siteDenied, nil, nil
+						}
+					}
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, outletSiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.tunnel_proxy_manage", outletSiteID, "", mcpProxyChainErrorCode(permErr))
+						return errToolResult(permErr), nil, nil
+					}
+					var ownerTokenID string
+					if p := app.MCPPrincipalFromContext(ctx); p != nil && !p.IsPrimary {
+						ownerTokenID = p.ID
+					}
+					autoStart := true
+					if args.AutoStart != nil {
+						autoStart = *args.AutoStart
+					}
+					listenPort := 0
+					if args.ListenPort != nil {
+						listenPort = *args.ListenPort
+					}
+					genAuth := false
+					if args.GenerateAuth != nil {
+						genAuth = *args.GenerateAuth
+					}
+					created, err := s.app.CreateTunnelProxy(ctx, actor, app.TunnelProxyInput{
+						Name:                 args.Name,
+						OutletSiteID:         outletSiteID,
+						ListenHost:           args.ListenHost,
+						ListenPort:           listenPort,
+						AutoStart:            autoStart,
+						ConnectTimeoutMS:     args.ConnectTimeoutMS,
+						IdleTimeoutMS:        args.IdleTimeoutMS,
+						MaxConcurrentStreams: args.MaxConcurrentStreams,
+						ProxyUsername:        args.ProxyUsername,
+						ProxyPassword:        args.ProxyPassword,
+						GenerateAuth:         genAuth,
+						OwnerTokenID:         ownerTokenID,
+					})
+					if err != nil {
+						return errToolResult(err), nil, nil
+					}
+					m, err := toMapChecked(created)
+					if err != nil {
+						return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+					}
+					return nil, map[string]any{"proxy": m}, nil
+				case "update", "start", "stop", "delete":
+					proxyID := strings.TrimSpace(args.ID)
+					existing, err := s.app.GetTunnelProxy(ctx, proxyID)
+					if err != nil || existing == nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.tunnel_proxy_manage", "", proxyID, "access_denied")
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					if _, denied := s.authorizeControlTool(ctx, actor, "tunnel_proxy_manage", existing.OutletSiteID, app.ScopeTunnelManage, false); denied != nil {
+						return denied, nil, nil
+					}
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, existing.OutletSiteID); permErr != nil {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.tunnel_proxy_manage", existing.OutletSiteID, proxyID, mcpProxyChainErrorCode(permErr))
+						return errToolResult(permErr), nil, nil
+					}
+					if p := app.MCPPrincipalFromContext(ctx); p != nil && p.ParentTokenID != nil && strings.TrimSpace(*p.ParentTokenID) != "" && existing.OwnerTokenID != p.ID {
+						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.tunnel_proxy_manage", existing.OutletSiteID, proxyID, "access_denied")
+						return errToolResult(app.ErrAccessDenied), nil, nil
+					}
+					switch action {
+					case "update":
+						name := strings.TrimSpace(args.Name)
+						if name == "" {
+							name = existing.Name
+						}
+						targetOutlet := strings.TrimSpace(args.OutletSiteID)
+						if targetOutlet == "" {
+							targetOutlet = existing.OutletSiteID
+						}
+						if targetOutlet != existing.OutletSiteID {
+							if _, denied := s.authorizeControlTool(ctx, actor, "tunnel_proxy_manage", targetOutlet, app.ScopeTunnelManage, false); denied != nil {
+								return denied, nil, nil
+							}
+							if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, targetOutlet); permErr != nil {
+								s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.tunnel_proxy_manage", targetOutlet, proxyID, mcpProxyChainErrorCode(permErr))
+								return errToolResult(permErr), nil, nil
+							}
+						}
+						listenHost := strings.TrimSpace(args.ListenHost)
+						if listenHost == "" {
+							listenHost = existing.ListenHost
+						}
+						listenPort := existing.ListenPort
+						if args.ListenPort != nil {
+							listenPort = *args.ListenPort
+						}
+						autoStart := existing.AutoStart
+						if args.AutoStart != nil {
+							autoStart = *args.AutoStart
+						}
+						connectTimeoutMS := args.ConnectTimeoutMS
+						if connectTimeoutMS == 0 {
+							connectTimeoutMS = existing.ConnectTimeoutMS
+						}
+						idleTimeoutMS := args.IdleTimeoutMS
+						if idleTimeoutMS == 0 {
+							idleTimeoutMS = existing.IdleTimeoutMS
+						}
+						maxStreams := args.MaxConcurrentStreams
+						if maxStreams == 0 {
+							maxStreams = existing.MaxConcurrentStreams
+						}
+						genAuth := false
+						if args.GenerateAuth != nil {
+							genAuth = *args.GenerateAuth
+						}
+						proxyUser := args.ProxyUsername
+						proxyPass := args.ProxyPassword
+						if args.GenerateAuth == nil && strings.TrimSpace(proxyUser) == "" && proxyPass == "" {
+							proxyUser = existing.ProxyUsername
+							proxyPass = existing.ProxyPassword
+						}
+						updated, err := s.app.UpdateTunnelProxy(ctx, actor, proxyID, app.TunnelProxyInput{
+							Name:                 name,
+							OutletSiteID:         targetOutlet,
+							ListenHost:           listenHost,
+							ListenPort:           listenPort,
+							AutoStart:            autoStart,
+							ConnectTimeoutMS:     connectTimeoutMS,
+							IdleTimeoutMS:        idleTimeoutMS,
+							MaxConcurrentStreams: maxStreams,
+							ProxyUsername:        proxyUser,
+							ProxyPassword:        proxyPass,
+							GenerateAuth:         genAuth,
+							OwnerTokenID:         existing.OwnerTokenID,
+						})
+						if err != nil {
+							return errToolResult(err), nil, nil
+						}
+						m, err := toMapChecked(updated)
+						if err != nil {
+							return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+						}
+						return nil, map[string]any{"proxy": m}, nil
+					case "start":
+						started, err := s.app.StartTunnelProxy(ctx, actor, proxyID)
+						if err != nil {
+							return errToolResult(err), nil, nil
+						}
+						m, err := toMapChecked(started)
+						if err != nil {
+							return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+						}
+						return nil, map[string]any{"proxy": m}, nil
+					case "stop":
+						stopped, err := s.app.StopTunnelProxy(ctx, actor, proxyID)
+						if err != nil {
+							return errToolResult(err), nil, nil
+						}
+						m, err := toMapChecked(stopped)
+						if err != nil {
+							return errToolResult(fmt.Errorf("marshal tool output: %w", err)), nil, nil
+						}
+						return nil, map[string]any{"proxy": m}, nil
+					case "delete":
+						if err := s.app.DeleteTunnelProxy(ctx, actor, proxyID); err != nil {
+							return errToolResult(err), nil, nil
+						}
+						return nil, map[string]any{"ok": true, "deleted": true}, nil
+					}
+				default:
+					return errToolResult(fmt.Errorf("%w: action must be list, create, update, start, stop, or delete", app.ErrInvalidInput)), nil, nil
+				}
+				return errToolResult(fmt.Errorf("%w: action must be list, create, update, start, stop, or delete", app.ErrInvalidInput)), nil, nil
+			},
+		),
+	}
+}
+
 func (s *Server) reverseTunnelTools() []ToolSpec {
 	if s != nil && s.app != nil {
 		s.app.SetProtectedControlPlanePortProvider("mcp", func() []int {
@@ -999,12 +1275,15 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 			"reverse_tunnel_manage",
 			"List, create, start, stop, or delete reverse port-forwarding rules bound on a managed site via NoOneMux/4.0.",
 			"tunnel",
-			"",
+			app.ScopeTunnelManage,
 			[]string{"reverse_tunnel.create", "reverse_tunnel.delete", "reverse_tunnel.start", "reverse_tunnel.stop", "mcp.reverse_tunnel_manage"},
 			func(ctx context.Context, req *mcp.CallToolRequest, args reverseTunnelManageArgs) (*mcp.CallToolResult, map[string]any, error) {
 				ctx, cleanup := withToolContext(ctx, req)
 				defer cleanup()
 				actor := actorFromCtx(ctx)
+				if _, denied := s.authorizeControlTool(ctx, actor, "reverse_tunnel_manage", "", app.ScopeTunnelManage, false); denied != nil {
+					return denied, nil, nil
+				}
 				action := strings.ToLower(strings.TrimSpace(args.Action))
 				switch action {
 				case "list":
@@ -1014,7 +1293,8 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 					}
 					filtered := items[:0]
 					for _, item := range items {
-						if s.app.VerifyMCPProxyChainPermission(ctx, item.SiteID) == nil {
+						if _, accessErr := s.app.IsSiteAccessibleToMCP(ctx, item.SiteID); accessErr == nil &&
+							s.app.VerifyMCPProxyChainForPrincipal(ctx, item.SiteID) == nil {
 							filtered = append(filtered, item)
 						}
 					}
@@ -1025,7 +1305,12 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 					return nil, map[string]any{"reverse_tunnels": anyItems}, nil
 				case "create":
 					siteID := strings.TrimSpace(args.SiteID)
-					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, siteID); permErr != nil {
+					if siteID != "" {
+						if _, denied := s.authorizeControlTool(ctx, actor, "reverse_tunnel_manage", siteID, app.ScopeTunnelManage, false); denied != nil {
+							return denied, nil, nil
+						}
+					}
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, siteID); permErr != nil {
 						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", siteID, "", mcpProxyChainErrorCode(permErr))
 						return errToolResult(permErr), nil, nil
 					}
@@ -1053,7 +1338,10 @@ func (s *Server) reverseTunnelTools() []ToolSpec {
 						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", "", rtID, "access_denied")
 						return errToolResult(app.ErrAccessDenied), nil, nil
 					}
-					if permErr := s.app.VerifyMCPProxyChainPermission(ctx, rt.SiteID); permErr != nil {
+					if _, denied := s.authorizeControlTool(ctx, actor, "reverse_tunnel_manage", rt.SiteID, app.ScopeTunnelManage, false); denied != nil {
+						return denied, nil, nil
+					}
+					if permErr := s.app.VerifyMCPProxyChainForPrincipal(ctx, rt.SiteID); permErr != nil {
 						s.app.LogMCPDenied(ctx, actor.ClientID, actor.RequestID, "mcp.reverse_tunnel_manage", rt.SiteID, rtID, mcpProxyChainErrorCode(permErr))
 						return errToolResult(permErr), nil, nil
 					}

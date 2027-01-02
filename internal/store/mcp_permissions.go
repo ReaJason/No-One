@@ -17,6 +17,18 @@ func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
 	var rotated, lastUsed sql.NullString
 	err := row.Scan(&cfg.Token, &cfg.TokenHash, &cfg.Status, &cfg.CreatedAt, &rotated, &lastUsed)
 	if errors.Is(err, sql.ErrNoRows) {
+		primary, perr := s.getPrimaryMCPTokenWith(ctx, s.reader())
+		if perr == nil && primary != nil && (strings.TrimSpace(primary.Token) != "" || strings.TrimSpace(primary.TokenHash) != "") {
+			return &MCPConfig{
+				Configured: true,
+				Token:      primary.Token,
+				TokenHash:  primary.TokenHash,
+				Status:     primary.Status,
+				CreatedAt:  primary.CreatedAt,
+				RotatedAt:  primary.RotatedAt,
+				LastUsedAt: primary.LastUsedAt,
+			}, nil
+		}
 		return &MCPConfig{
 			Configured: false,
 			Status:     "disabled",
@@ -38,7 +50,13 @@ func (s *Store) GetMCPConfig(ctx context.Context) (*MCPConfig, error) {
 }
 
 func (s *Store) UpsertMCPConfig(ctx context.Context, cfg MCPConfig) error {
-	_, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO mcp_config (id, token, token_hash, status, created_at, rotated_at, last_used_at)
 		 VALUES (1, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
@@ -47,26 +65,51 @@ func (s *Store) UpsertMCPConfig(ctx context.Context, cfg MCPConfig) error {
 		   status = excluded.status,
 		   rotated_at = excluded.rotated_at`,
 		cfg.Token, cfg.TokenHash, cfg.Status, cfg.CreatedAt, cfg.RotatedAt, cfg.LastUsedAt,
-	)
-	return err
+	); err != nil {
+		return err
+	}
+
+	if strings.TrimSpace(cfg.Token) != "" || strings.TrimSpace(cfg.TokenHash) != "" {
+		if err := upsertPrimaryMCPTokenTx(ctx, tx, cfg); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *Store) SetMCPConfigStatus(ctx context.Context, status string) error {
-	res, err := s.db.ExecContext(ctx,
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	res, err := tx.ExecContext(ctx,
 		`UPDATE mcp_config SET status = ? WHERE id = 1 AND (token <> '' OR token_hash <> '')`, status)
 	if err != nil {
 		return err
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 {
+	resTok, err := tx.ExecContext(ctx,
+		`UPDATE mcp_tokens SET status = ? WHERE (id = ? OR is_primary = 1) AND (token <> '' OR token_hash <> '')`,
+		status, PrimaryMCPTokenID,
+	)
+	if err != nil {
+		return err
+	}
+	nTok, _ := resTok.RowsAffected()
+	if n == 0 && nTok == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) TouchMCPConfigLastUsed(ctx context.Context) error {
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	_, err := s.db.ExecContext(ctx, `UPDATE mcp_config SET last_used_at = ? WHERE id = 1`, now)
+	if _, err := s.db.ExecContext(ctx, `UPDATE mcp_config SET last_used_at = ? WHERE id = 1`, now); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE mcp_tokens SET last_used_at = ? WHERE id = ? OR is_primary = 1`, now, PrimaryMCPTokenID)
 	return err
 }
 

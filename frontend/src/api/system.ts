@@ -5,6 +5,7 @@ import type {
   ActivityFilterParams,
   ActivityListParams,
   ActivityListResponse,
+  CreateMCPTokenPayload,
   DesktopNotificationResult,
   DevBrowserSessionResult,
   DotNetGenCatalog,
@@ -33,8 +34,10 @@ import type {
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
   MCPKeyConfig,
+  MCPNetworkSettings,
   MCPSitePermission,
   MCPStatus,
+  MCPTokenRecord,
   OpenWindowResult,
   OpsecStatus,
   RelayPipelineSpec,
@@ -52,6 +55,7 @@ import type {
   TunnelSettings,
   UpdateChannel,
   UpdateInstallResult,
+  UpdateMCPTokenPayload,
   UpdateStatus,
   WindowsStatus,
   WorkspaceInfo,
@@ -590,6 +594,22 @@ export function createSystemApi(t: ApiTransport) {
         }
       ),
     mcpStatus: () => t.req<MCPStatus>('/api/mcp/status'),
+    getMCPSettings: async (): Promise<MCPNetworkSettings> => {
+      const res = await t.req<MCPNetworkSettings | { settings: MCPNetworkSettings }>(
+        '/api/mcp/settings'
+      );
+      return 'settings' in res && res.settings ? res.settings : (res as MCPNetworkSettings);
+    },
+    updateMCPSettings: async (settings: MCPNetworkSettings): Promise<MCPNetworkSettings> => {
+      const res = await t.req<MCPNetworkSettings | { settings: MCPNetworkSettings }>(
+        '/api/mcp/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify(settings),
+        }
+      );
+      return 'settings' in res && res.settings ? res.settings : (res as MCPNetworkSettings);
+    },
     mcpStart: (address?: string) =>
       t.req<MCPStatus>('/api/mcp/start', {
         method: 'POST',
@@ -602,6 +622,25 @@ export function createSystemApi(t: ApiTransport) {
       t.req<{ key: MCPKeyConfig }>('/api/mcp/key', {
         method: 'PATCH',
         body: JSON.stringify({ status }),
+      }),
+    listMCPTokens: () => t.req<{ tokens: MCPTokenRecord[] }>('/api/mcp/tokens'),
+    createMCPToken: (body: CreateMCPTokenPayload) =>
+      t.req<{ token: MCPTokenRecord }>('/api/mcp/tokens', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    updateMCPToken: (tokenId: string, body: UpdateMCPTokenPayload) =>
+      t.req<{ token: MCPTokenRecord }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body),
+      }),
+    rotateMCPToken: (tokenId: string) =>
+      t.req<{ token: MCPTokenRecord }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}/rotate`, {
+        method: 'POST',
+      }),
+    revokeMCPToken: (tokenId: string) =>
+      t.req<{ ok: boolean; revoked: boolean }>(`/api/mcp/tokens/${encodeURIComponent(tokenId)}`, {
+        method: 'DELETE',
       }),
     listMCPPermissions: () => t.req<{ permissions: MCPSitePermission[] }>('/api/mcp/permissions'),
     setMCPSitePermission: (

@@ -16,6 +16,14 @@ import (
 const (
 	PlatformMCPClientID = "platform"
 
+	ScopeSiteRead      = "site:read"
+	ScopeSiteConnect   = "site:connect"
+	ScopeSiteManage    = "site:manage"
+	ScopeSiteShare     = "site:share"
+	ScopeTrafficRead   = "traffic:read"
+	ScopeTunnelManage  = "tunnel:manage"
+	ScopeMCPTokenIssue = "mcp:token_issue"
+
 	ScopeDiagRead            = "diag:read"
 	ScopePortScan            = "port:scan"
 	ScopeProcNet             = "proc:read"

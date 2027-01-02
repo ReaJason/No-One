@@ -46,6 +46,14 @@ import (
 const (
 	PlatformMCPClientID = hostdeps.PlatformMCPClientID
 
+	ScopeSiteRead      = hostdeps.ScopeSiteRead
+	ScopeSiteConnect   = hostdeps.ScopeSiteConnect
+	ScopeSiteManage    = hostdeps.ScopeSiteManage
+	ScopeSiteShare     = hostdeps.ScopeSiteShare
+	ScopeTrafficRead   = hostdeps.ScopeTrafficRead
+	ScopeTunnelManage  = hostdeps.ScopeTunnelManage
+	ScopeMCPTokenIssue = hostdeps.ScopeMCPTokenIssue
+
 	ScopeDiagRead            = hostdeps.ScopeDiagRead
 	ScopePortScan            = hostdeps.ScopePortScan
 	ScopeProcNet             = hostdeps.ScopeProcNet
@@ -88,6 +96,35 @@ func AllMCPPluginScopes() []string {
 		ScopePrivManage,
 		ScopeDBRead,
 		ScopeDBWrite,
+	}
+}
+
+func AllMCPControlScopes() []string {
+	return []string{
+		ScopeSiteRead,
+		ScopeSiteConnect,
+		ScopeSiteManage,
+		ScopeSiteShare,
+		ScopeTrafficRead,
+		ScopeTunnelManage,
+		ScopeMCPTokenIssue,
+	}
+}
+
+func IsMCPPluginScope(scope string) bool {
+	return slices.Contains(AllMCPPluginScopes(), scope)
+}
+
+func IsMCPControlScope(scope string) bool {
+	return slices.Contains(AllMCPControlScopes(), scope)
+}
+
+func IsHighRiskMCPControlScope(scope string) bool {
+	switch scope {
+	case ScopeSiteManage, ScopeSiteShare, ScopeTunnelManage, ScopeMCPTokenIssue:
+		return true
+	default:
+		return false
 	}
 }
 
@@ -221,6 +258,30 @@ type Service struct {
 	protectedPortsMu       sync.RWMutex
 	protectedPorts         map[int]int
 	protectedPortProviders map[string]func() []int
+
+	tokenCleanupMu    sync.RWMutex
+	tokenCleanupHooks []func(ctx context.Context, tokenID string)
+}
+
+func (s *Service) RegisterTokenCleanupHook(fn func(ctx context.Context, tokenID string)) {
+	if s == nil || fn == nil {
+		return
+	}
+	s.tokenCleanupMu.Lock()
+	s.tokenCleanupHooks = append(s.tokenCleanupHooks, fn)
+	s.tokenCleanupMu.Unlock()
+}
+
+func (s *Service) runTokenCleanupHooks(ctx context.Context, tokenID string) {
+	if s == nil || strings.TrimSpace(tokenID) == "" {
+		return
+	}
+	s.tokenCleanupMu.RLock()
+	hooks := slices.Clone(s.tokenCleanupHooks)
+	s.tokenCleanupMu.RUnlock()
+	for _, fn := range hooks {
+		fn(ctx, tokenID)
+	}
 }
 
 func (s *Service) RegisterProtectedControlPlanePort(port int) {
@@ -1036,6 +1097,9 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
+	svc.RegisterTokenCleanupHook(func(ctx context.Context, tokenID string) {
+		_, _ = svc.CleanupTunnelProxiesForOwnerToken(ctx, tokenID)
+	})
 	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr, svc.isProtectedControlPlanePort)
 	hostAdapter := &serviceHostAdapter{svc: svc}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)

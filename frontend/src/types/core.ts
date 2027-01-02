@@ -16,11 +16,21 @@ export interface MCPToolInfo {
   required_scope?: string;
 }
 
+export interface MCPNetworkSettings {
+  listen_addr: string;
+  auto_start: boolean;
+  allow_container_hosts: boolean;
+  allowed_hosts: string[];
+  allowed_origins: string[];
+  allow_non_loopback_bind: boolean;
+}
+
 export interface MCPStatus {
   running: boolean;
   address: string;
   url: string;
   configured_addr?: string;
+  network_settings?: MCPNetworkSettings;
   tools?: MCPToolInfo[];
 }
 
@@ -36,6 +46,61 @@ export interface MCPKeyConfig {
 export interface IssuedMCPKey {
   key: MCPKeyConfig;
   token: string;
+}
+
+export type MCPGrantMode = 'site_policy' | 'token_direct';
+export type MCPSiteScope = 'all' | 'groups' | 'sites';
+
+export interface MCPTokenRecord {
+  id: string;
+  name: string;
+  parent_token_id?: string | null;
+  is_primary: boolean;
+  token?: string;
+  status: 'active' | 'disabled';
+  grant_mode: MCPGrantMode;
+  site_scope: MCPSiteScope;
+  allowed_group_ids: string[];
+  allowed_site_ids: string[];
+  control_scopes: string[];
+  plugin_scopes: string[];
+  allowed_roots: string[];
+  default_group_id?: string;
+  auto_bind_created_sites: boolean;
+  expires_at?: string | null;
+  created_at: string;
+  rotated_at?: string | null;
+  last_used_at?: string | null;
+}
+
+export interface CreateMCPTokenPayload {
+  name: string;
+  grant_mode?: MCPGrantMode;
+  site_scope?: MCPSiteScope;
+  allowed_group_ids?: string[];
+  allowed_site_ids?: string[];
+  control_scopes?: string[];
+  plugin_scopes?: string[];
+  allowed_roots?: string[];
+  default_group_id?: string;
+  auto_bind_created_sites?: boolean;
+  expires_at?: string | null;
+}
+
+export interface UpdateMCPTokenPayload {
+  name?: string;
+  status?: 'active' | 'disabled';
+  grant_mode?: MCPGrantMode;
+  site_scope?: MCPSiteScope;
+  allowed_group_ids?: string[];
+  allowed_site_ids?: string[];
+  control_scopes?: string[];
+  plugin_scopes?: string[];
+  allowed_roots?: string[];
+  default_group_id?: string;
+  auto_bind_created_sites?: boolean;
+  expires_at?: string | null;
+  clear_expires_at?: boolean;
 }
 
 export interface MCPSitePermission {
@@ -440,6 +505,7 @@ export interface TunnelSettings {
   global_max_streams: number;
   auto_upgrade_site_proxy: boolean;
   drain_timeout_ms: number;
+  allowed_listen_hosts?: string[];
 }
 
 export type TunnelPolicyMode = 'allow_all' | 'allowlist' | 'denylist';
@@ -460,11 +526,18 @@ export interface TunnelProxyInput {
   connect_timeout_ms: number;
   idle_timeout_ms: number;
   max_concurrent_streams: number;
+  proxy_username?: string;
+  proxy_password?: string;
+  generate_auth?: boolean;
 }
 
 export interface TunnelProxyConfig extends TunnelProxyInput {
   id: string;
   bound_port?: number;
+  listen_addr?: string;
+  socks5_url?: string;
+  http_proxy_url?: string;
+  owner_token_id?: string;
   running: boolean;
   active_streams?: number;
   total_dials?: number;

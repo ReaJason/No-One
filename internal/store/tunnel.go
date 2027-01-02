@@ -6,8 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"noone/internal/sqlitedb"
 )
@@ -46,8 +49,9 @@ const (
 	DefaultSiteTunnelMaxStreamsPerClient = 32
 	MinSiteTunnelMaxStreamsPerClient     = 1
 
-	MinTunnelProxyListenPort = 0
-	MaxTunnelProxyListenPort = 65535
+	MinTunnelProxyListenPort      = 0
+	MaxTunnelProxyListenPort      = 65535
+	MaxTunnelProxyCredentialBytes = 255
 )
 
 type SiteRef struct {
@@ -97,13 +101,14 @@ type SiteTunnelPolicy struct {
 }
 
 type TunnelSettings struct {
-	DefaultConnectTimeoutMS int    `json:"default_connect_timeout_ms"`
-	DefaultIdleTimeoutMS    int    `json:"default_idle_timeout_ms"`
-	MaxHopDepth             int    `json:"max_hop_depth"`
-	GlobalMaxStreams        int    `json:"global_max_streams"`
-	AutoUpgradeSiteProxy    bool   `json:"auto_upgrade_site_proxy"`
-	DrainTimeoutMS          int    `json:"drain_timeout_ms"`
-	UpdatedAt               string `json:"updated_at"`
+	DefaultConnectTimeoutMS int      `json:"default_connect_timeout_ms"`
+	DefaultIdleTimeoutMS    int      `json:"default_idle_timeout_ms"`
+	MaxHopDepth             int      `json:"max_hop_depth"`
+	GlobalMaxStreams        int      `json:"global_max_streams"`
+	AutoUpgradeSiteProxy    bool     `json:"auto_upgrade_site_proxy"`
+	DrainTimeoutMS          int      `json:"drain_timeout_ms"`
+	AllowedListenHosts      []string `json:"allowed_listen_hosts"`
+	UpdatedAt               string   `json:"updated_at"`
 }
 
 type TunnelProxy struct {
@@ -116,6 +121,9 @@ type TunnelProxy struct {
 	ConnectTimeoutMS     int    `json:"connect_timeout_ms"`
 	IdleTimeoutMS        int    `json:"idle_timeout_ms"`
 	MaxConcurrentStreams int    `json:"max_concurrent_streams"`
+	ProxyUsername        string `json:"proxy_username,omitempty"`
+	ProxyPassword        string `json:"proxy_password,omitempty"`
+	OwnerTokenID         string `json:"owner_token_id,omitempty"`
 	CreatedAt            string `json:"created_at"`
 	UpdatedAt            string `json:"updated_at"`
 }
@@ -140,6 +148,7 @@ func DefaultTunnelSettings() TunnelSettings {
 		GlobalMaxStreams:        DefaultTunnelGlobalMaxStreams,
 		AutoUpgradeSiteProxy:    DefaultTunnelAutoUpgradeSiteProxy,
 		DrainTimeoutMS:          DefaultTunnelDrainTimeoutMS,
+		AllowedListenHosts:      []string{},
 	}
 }
 
@@ -162,9 +171,124 @@ func ValidateTunnelPolicyMode(mode string) error {
 	}
 }
 
+func IsLoopbackTunnelListenHost(host string) bool {
+	return host == "127.0.0.1" || host == "::1"
+}
+
+func parseTunnelAllowedBridgeIP(raw string) (netip.Addr, error) {
+	addr, err := netip.ParseAddr(raw)
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: must be a literal IP address", raw)
+	}
+	if addr.Zone() != "" {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: IPv6 zone is not allowed", raw)
+	}
+	if addr.Is4In6() {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: IPv4-mapped IPv6 literal is not allowed", raw)
+	}
+	if addr.IsUnspecified() {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: wildcard/unspecified address is not allowed", raw)
+	}
+	if addr.IsMulticast() {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: multicast address is not allowed", raw)
+	}
+	if addr.Is4() && addr == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return netip.Addr{}, fmt.Errorf("store: invalid tunnel allowed listen host %q: broadcast address is not allowed", raw)
+	}
+	return addr, nil
+}
+
+func NormalizeTunnelAllowedListenHosts(hosts []string) ([]string, error) {
+	out := []string{}
+	seen := make(map[string]struct{}, len(hosts))
+	for _, raw := range hosts {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		addr, err := parseTunnelAllowedBridgeIP(trimmed)
+		if err != nil {
+			return nil, err
+		}
+		canonical := addr.String()
+		if IsLoopbackTunnelListenHost(canonical) {
+			continue
+		}
+		if _, exists := seen[canonical]; exists {
+			continue
+		}
+		seen[canonical] = struct{}{}
+		out = append(out, canonical)
+	}
+	return out, nil
+}
+
+func containsTunnelCredentialControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	for _, r := range s {
+		if unicode.IsControl(r) {
+			return true
+		}
+	}
+	return false
+}
+
+func ValidateTunnelProxyCredentials(username, password string, requireNonEmpty bool) error {
+	if (username == "") != (password == "") {
+		return errors.New("store: tunnel proxy proxy_username and proxy_password must both be set or both be empty")
+	}
+	if requireNonEmpty && (username == "" || password == "") {
+		return errors.New("store: non-loopback tunnel proxy listen_host requires non-empty proxy_username and proxy_password")
+	}
+	if username == "" && password == "" {
+		return nil
+	}
+	if len(username) > MaxTunnelProxyCredentialBytes {
+		return fmt.Errorf("store: tunnel proxy proxy_username length %d exceeds %d bytes", len(username), MaxTunnelProxyCredentialBytes)
+	}
+	if len(password) > MaxTunnelProxyCredentialBytes {
+		return fmt.Errorf("store: tunnel proxy proxy_password length %d exceeds %d bytes", len(password), MaxTunnelProxyCredentialBytes)
+	}
+	if strings.Contains(username, ":") {
+		return errors.New("store: tunnel proxy proxy_username must not contain ':'")
+	}
+	if containsTunnelCredentialControlChar(username) {
+		return errors.New("store: tunnel proxy proxy_username must not contain control characters")
+	}
+	if containsTunnelCredentialControlChar(password) {
+		return errors.New("store: tunnel proxy proxy_password must not contain control characters")
+	}
+	return nil
+}
+
 func ValidateTunnelListenHost(host string) error {
-	if host != "127.0.0.1" && host != "::1" {
+	if !IsLoopbackTunnelListenHost(host) {
 		return fmt.Errorf("store: tunnel proxy listen_host %q must be 127.0.0.1 or ::1", host)
+	}
+	return nil
+}
+
+func validateTunnelListenHostWithAllowed(host string, allowedHosts []string) error {
+	if IsLoopbackTunnelListenHost(host) {
+		return nil
+	}
+	if host == "" || host != strings.TrimSpace(host) {
+		return fmt.Errorf("store: tunnel proxy listen_host %q must be 127.0.0.1, ::1, or an allowed literal IP", host)
+	}
+	addr, err := parseTunnelAllowedBridgeIP(host)
+	if err != nil {
+		return fmt.Errorf("store: tunnel proxy listen_host %q is invalid: %w", host, err)
+	}
+	normAllowed, err := NormalizeTunnelAllowedListenHosts(allowedHosts)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(normAllowed, addr.String()) {
+		return fmt.Errorf("store: tunnel proxy listen_host %q is not in allowed_listen_hosts", host)
 	}
 	return nil
 }
@@ -189,6 +313,9 @@ func ValidateTunnelSettings(settings TunnelSettings) error {
 	if settings.DrainTimeoutMS < MinTunnelDrainTimeoutMS || settings.DrainTimeoutMS > MaxTunnelDrainTimeoutMS {
 		return fmt.Errorf("store: drain_timeout_ms %d must be in [%d, %d]",
 			settings.DrainTimeoutMS, MinTunnelDrainTimeoutMS, MaxTunnelDrainTimeoutMS)
+	}
+	if _, err := NormalizeTunnelAllowedListenHosts(settings.AllowedListenHosts); err != nil {
+		return err
 	}
 	return nil
 }
@@ -230,6 +357,10 @@ func ValidateSiteTunnelPolicy(policy SiteTunnelPolicy) error {
 }
 
 func ValidateTunnelProxy(proxy TunnelProxy) error {
+	return ValidateTunnelProxyWithAllowedHosts(proxy, nil)
+}
+
+func ValidateTunnelProxyWithAllowedHosts(proxy TunnelProxy, allowedHosts []string) error {
 	if strings.TrimSpace(proxy.ID) == "" {
 		return errors.New("store: tunnel proxy id is required")
 	}
@@ -239,7 +370,10 @@ func ValidateTunnelProxy(proxy TunnelProxy) error {
 	if strings.TrimSpace(proxy.OutletSiteID) == "" {
 		return errors.New("store: tunnel proxy outlet_site_id is required")
 	}
-	if err := ValidateTunnelListenHost(proxy.ListenHost); err != nil {
+	if err := validateTunnelListenHostWithAllowed(proxy.ListenHost, allowedHosts); err != nil {
+		return err
+	}
+	if err := ValidateTunnelProxyCredentials(proxy.ProxyUsername, proxy.ProxyPassword, !IsLoopbackTunnelListenHost(proxy.ListenHost)); err != nil {
 		return err
 	}
 	if proxy.ListenPort < MinTunnelProxyListenPort || proxy.ListenPort > MaxTunnelProxyListenPort {
@@ -279,6 +413,7 @@ func (s *Store) migrateTunnelTables() error {
 			global_max_streams INTEGER NOT NULL DEFAULT 512,
 			auto_upgrade_site_proxy INTEGER NOT NULL DEFAULT 1,
 			drain_timeout_ms INTEGER NOT NULL DEFAULT 30000,
+			allowed_listen_hosts_json TEXT NOT NULL DEFAULT '[]',
 			updated_at DATETIME NOT NULL
 		);`,
 		`CREATE TABLE IF NOT EXISTS tunnel_proxies (
@@ -291,6 +426,9 @@ func (s *Store) migrateTunnelTables() error {
 			connect_timeout_ms INTEGER NOT NULL,
 			idle_timeout_ms INTEGER NOT NULL,
 			max_concurrent_streams INTEGER NOT NULL,
+			proxy_username TEXT NOT NULL DEFAULT '',
+			proxy_password TEXT NOT NULL DEFAULT '',
+			owner_token_id TEXT NOT NULL DEFAULT '',
 			created_at DATETIME NOT NULL,
 			updated_at DATETIME NOT NULL
 		);`,
@@ -315,12 +453,28 @@ func (s *Store) migrateTunnelTables() error {
 			return fmt.Errorf("migrate tunnel table failed: %w", err)
 		}
 	}
+	if err := s.ensureColumn("tunnel_proxies", "proxy_username", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("tunnel_proxies", "proxy_password", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := s.ensureColumn("tunnel_proxies", "owner_token_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if _, err := s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_tunnel_proxies_owner_token_id ON tunnel_proxies(owner_token_id);`); err != nil {
+		return fmt.Errorf("create idx_tunnel_proxies_owner_token_id: %w", err)
+	}
+	if err := s.ensureColumn("tunnel_settings", "allowed_listen_hosts_json", "TEXT NOT NULL DEFAULT '[]'"); err != nil {
+		return err
+	}
+
 	now := normalizeSQLiteTimestamp(time.Now().UTC().Format(time.RFC3339Nano))
 	defaults := DefaultTunnelSettings()
 	if _, err := s.db.Exec(
 		`INSERT OR IGNORE INTO tunnel_settings
-		 (id, default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, updated_at)
-		 VALUES (1, ?, ?, ?, ?, ?, ?, ?)`,
+		 (id, default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, allowed_listen_hosts_json, updated_at)
+		 VALUES (1, ?, ?, ?, ?, ?, ?, '[]', ?)`,
 		defaults.DefaultConnectTimeoutMS,
 		defaults.DefaultIdleTimeoutMS,
 		defaults.MaxHopDepth,
@@ -338,11 +492,12 @@ func (s *Store) migrateTunnelTables() error {
 
 func (s *Store) GetTunnelSettings(ctx context.Context) (*TunnelSettings, error) {
 	row := s.reader().QueryRowContext(ctx,
-		`SELECT default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, updated_at
+		`SELECT default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, allowed_listen_hosts_json, updated_at
 		 FROM tunnel_settings WHERE id = 1`,
 	)
 	var cfg TunnelSettings
 	var autoUpgrade int
+	var allowedHostsJSON string
 	err := row.Scan(
 		&cfg.DefaultConnectTimeoutMS,
 		&cfg.DefaultIdleTimeoutMS,
@@ -350,6 +505,7 @@ func (s *Store) GetTunnelSettings(ctx context.Context) (*TunnelSettings, error) 
 		&cfg.GlobalMaxStreams,
 		&autoUpgrade,
 		&cfg.DrainTimeoutMS,
+		&allowedHostsJSON,
 		&cfg.UpdatedAt,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -358,6 +514,20 @@ func (s *Store) GetTunnelSettings(ctx context.Context) (*TunnelSettings, error) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	trimmedJSON := strings.TrimSpace(allowedHostsJSON)
+	if trimmedJSON == "" || trimmedJSON == "null" {
+		cfg.AllowedListenHosts = []string{}
+	} else {
+		var rawHosts []string
+		if err := json.Unmarshal([]byte(trimmedJSON), &rawHosts); err != nil {
+			return nil, fmt.Errorf("invalid tunnel_settings allowed_listen_hosts_json: %w", err)
+		}
+		normHosts, err := NormalizeTunnelAllowedListenHosts(rawHosts)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tunnel_settings allowed_listen_hosts_json: %w", err)
+		}
+		cfg.AllowedListenHosts = normHosts
 	}
 	cfg.AutoUpgradeSiteProxy = autoUpgrade != 0
 	cfg.UpdatedAt = normalizeSQLiteTimestamp(cfg.UpdatedAt)
@@ -368,11 +538,20 @@ func (s *Store) UpsertTunnelSettings(ctx context.Context, settings TunnelSetting
 	if err := ValidateTunnelSettings(settings); err != nil {
 		return nil, err
 	}
+	normHosts, err := NormalizeTunnelAllowedListenHosts(settings.AllowedListenHosts)
+	if err != nil {
+		return nil, err
+	}
+	settings.AllowedListenHosts = normHosts
+	allowedHostsBytes, err := json.Marshal(normHosts)
+	if err != nil {
+		return nil, err
+	}
 	settings.UpdatedAt = normalizeSQLiteTimestamp(time.Now().UTC().Format(time.RFC3339Nano))
-	_, err := s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO tunnel_settings
-		 (id, default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, updated_at)
-		 VALUES (1, ?, ?, ?, ?, ?, ?, ?)
+		 (id, default_connect_timeout_ms, default_idle_timeout_ms, max_hop_depth, global_max_streams, auto_upgrade_site_proxy, drain_timeout_ms, allowed_listen_hosts_json, updated_at)
+		 VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   default_connect_timeout_ms = excluded.default_connect_timeout_ms,
 		   default_idle_timeout_ms = excluded.default_idle_timeout_ms,
@@ -380,6 +559,7 @@ func (s *Store) UpsertTunnelSettings(ctx context.Context, settings TunnelSetting
 		   global_max_streams = excluded.global_max_streams,
 		   auto_upgrade_site_proxy = excluded.auto_upgrade_site_proxy,
 		   drain_timeout_ms = excluded.drain_timeout_ms,
+		   allowed_listen_hosts_json = excluded.allowed_listen_hosts_json,
 		   updated_at = excluded.updated_at`,
 		settings.DefaultConnectTimeoutMS,
 		settings.DefaultIdleTimeoutMS,
@@ -387,6 +567,7 @@ func (s *Store) UpsertTunnelSettings(ctx context.Context, settings TunnelSetting
 		settings.GlobalMaxStreams,
 		boolToInt(settings.AutoUpgradeSiteProxy),
 		settings.DrainTimeoutMS,
+		string(allowedHostsBytes),
 		settings.UpdatedAt,
 	)
 	if err != nil {
@@ -493,6 +674,8 @@ func (s *Store) DeleteSiteTunnelPolicy(ctx context.Context, siteID string) error
 
 // ==================== Tunnel Proxies ====================
 
+const tunnelProxyColumnsSQL = `id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, proxy_username, proxy_password, owner_token_id, created_at, updated_at`
+
 func scanTunnelProxy(sc rowScanner) (*TunnelProxy, error) {
 	var p TunnelProxy
 	var autoStart int
@@ -506,6 +689,9 @@ func scanTunnelProxy(sc rowScanner) (*TunnelProxy, error) {
 		&p.ConnectTimeoutMS,
 		&p.IdleTimeoutMS,
 		&p.MaxConcurrentStreams,
+		&p.ProxyUsername,
+		&p.ProxyPassword,
+		&p.OwnerTokenID,
 		&p.CreatedAt,
 		&p.UpdatedAt,
 	)
@@ -523,8 +709,33 @@ func scanTunnelProxy(sc rowScanner) (*TunnelProxy, error) {
 
 func (s *Store) ListTunnelProxies(ctx context.Context) ([]TunnelProxy, error) {
 	rows, err := s.reader().QueryContext(ctx,
-		`SELECT id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, created_at, updated_at
+		`SELECT `+tunnelProxyColumnsSQL+`
 		 FROM tunnel_proxies ORDER BY created_at ASC, id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []TunnelProxy{}
+	for rows.Next() {
+		p, err := scanTunnelProxy(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, *p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) ListTunnelProxiesByOwnerToken(ctx context.Context, ownerTokenID string) ([]TunnelProxy, error) {
+	trimmed := strings.TrimSpace(ownerTokenID)
+	if trimmed == "" {
+		return []TunnelProxy{}, nil
+	}
+	rows, err := s.reader().QueryContext(ctx,
+		`SELECT `+tunnelProxyColumnsSQL+`
+		 FROM tunnel_proxies WHERE owner_token_id = ? ORDER BY created_at ASC, id ASC`,
+		trimmed,
 	)
 	if err != nil {
 		return nil, err
@@ -543,21 +754,45 @@ func (s *Store) ListTunnelProxies(ctx context.Context) ([]TunnelProxy, error) {
 
 func (s *Store) GetTunnelProxy(ctx context.Context, id string) (*TunnelProxy, error) {
 	row := s.reader().QueryRowContext(ctx,
-		`SELECT id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, created_at, updated_at
+		`SELECT `+tunnelProxyColumnsSQL+`
 		 FROM tunnel_proxies WHERE id = ?`,
 		strings.TrimSpace(id),
 	)
 	return scanTunnelProxy(row)
 }
 
-func (s *Store) CreateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*TunnelProxy, error) {
+func (s *Store) validateAndNormalizeStoreTunnelProxy(ctx context.Context, proxy TunnelProxy) (TunnelProxy, error) {
 	proxy.ID = strings.TrimSpace(proxy.ID)
 	proxy.Name = strings.TrimSpace(proxy.Name)
 	proxy.OutletSiteID = strings.TrimSpace(proxy.OutletSiteID)
 	proxy.ListenHost = strings.TrimSpace(proxy.ListenHost)
-	if err := ValidateTunnelProxy(proxy); err != nil {
+	proxy.OwnerTokenID = strings.TrimSpace(proxy.OwnerTokenID)
+
+	var allowedHosts []string
+	if proxy.ListenHost != "" && !IsLoopbackTunnelListenHost(proxy.ListenHost) {
+		settings, err := s.GetTunnelSettings(ctx)
+		if err != nil {
+			return TunnelProxy{}, err
+		}
+		allowedHosts = settings.AllowedListenHosts
+	}
+	if err := ValidateTunnelProxyWithAllowedHosts(proxy, allowedHosts); err != nil {
+		return TunnelProxy{}, err
+	}
+	if !IsLoopbackTunnelListenHost(proxy.ListenHost) {
+		if addr, err := netip.ParseAddr(proxy.ListenHost); err == nil {
+			proxy.ListenHost = addr.String()
+		}
+	}
+	return proxy, nil
+}
+
+func (s *Store) CreateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*TunnelProxy, error) {
+	normalized, err := s.validateAndNormalizeStoreTunnelProxy(ctx, proxy)
+	if err != nil {
 		return nil, err
 	}
+	proxy = normalized
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	if strings.TrimSpace(proxy.CreatedAt) == "" {
 		proxy.CreatedAt = now
@@ -568,10 +803,10 @@ func (s *Store) CreateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*Tunn
 	proxy.CreatedAt = normalizeSQLiteTimestamp(proxy.CreatedAt)
 	proxy.UpdatedAt = normalizeSQLiteTimestamp(proxy.UpdatedAt)
 
-	_, err := s.db.ExecContext(ctx,
+	_, err = s.db.ExecContext(ctx,
 		`INSERT INTO tunnel_proxies
-		 (id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		 (id, name, outlet_site_id, listen_host, listen_port, auto_start, connect_timeout_ms, idle_timeout_ms, max_concurrent_streams, proxy_username, proxy_password, owner_token_id, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		proxy.ID,
 		proxy.Name,
 		proxy.OutletSiteID,
@@ -581,6 +816,9 @@ func (s *Store) CreateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*Tunn
 		proxy.ConnectTimeoutMS,
 		proxy.IdleTimeoutMS,
 		proxy.MaxConcurrentStreams,
+		proxy.ProxyUsername,
+		proxy.ProxyPassword,
+		proxy.OwnerTokenID,
 		proxy.CreatedAt,
 		proxy.UpdatedAt,
 	)
@@ -594,13 +832,11 @@ func (s *Store) CreateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*Tunn
 }
 
 func (s *Store) UpdateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*TunnelProxy, error) {
-	proxy.ID = strings.TrimSpace(proxy.ID)
-	proxy.Name = strings.TrimSpace(proxy.Name)
-	proxy.OutletSiteID = strings.TrimSpace(proxy.OutletSiteID)
-	proxy.ListenHost = strings.TrimSpace(proxy.ListenHost)
-	if err := ValidateTunnelProxy(proxy); err != nil {
+	normalized, err := s.validateAndNormalizeStoreTunnelProxy(ctx, proxy)
+	if err != nil {
 		return nil, err
 	}
+	proxy = normalized
 	if strings.TrimSpace(proxy.UpdatedAt) == "" {
 		proxy.UpdatedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	}
@@ -622,7 +858,7 @@ func (s *Store) UpdateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*Tunn
 
 	res, err := tx.ExecContext(ctx,
 		`UPDATE tunnel_proxies
-		 SET name = ?, outlet_site_id = ?, listen_host = ?, listen_port = ?, auto_start = ?, connect_timeout_ms = ?, idle_timeout_ms = ?, max_concurrent_streams = ?, updated_at = ?
+		 SET name = ?, outlet_site_id = ?, listen_host = ?, listen_port = ?, auto_start = ?, connect_timeout_ms = ?, idle_timeout_ms = ?, max_concurrent_streams = ?, proxy_username = ?, proxy_password = ?, owner_token_id = ?, updated_at = ?
 		 WHERE id = ?`,
 		proxy.Name,
 		proxy.OutletSiteID,
@@ -632,6 +868,9 @@ func (s *Store) UpdateTunnelProxy(ctx context.Context, proxy TunnelProxy) (*Tunn
 		proxy.ConnectTimeoutMS,
 		proxy.IdleTimeoutMS,
 		proxy.MaxConcurrentStreams,
+		proxy.ProxyUsername,
+		proxy.ProxyPassword,
+		proxy.OwnerTokenID,
 		proxy.UpdatedAt,
 		proxy.ID,
 	)

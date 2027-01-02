@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"crypto/subtle"
 	"errors"
 	"fmt"
 	"os"
@@ -118,6 +117,7 @@ func (s *Service) SetMCPKeyStatus(ctx context.Context, status string) (*store.MC
 	action := "mcp_key.enable"
 	if status == "disabled" {
 		action = "mcp_key.disable"
+		s.cleanupTokenAndChildren(ctx, PlatformMCPClientID)
 	}
 	s.logActivityWithDetails(ctx, AdminActor(), action, "", "", "allow", "ok", &store.ActivityDetails{
 		Summary: "Updated platform MCP key status",
@@ -136,32 +136,20 @@ func (s *Service) SetMCPKeyStatus(ctx context.Context, status string) (*store.MC
 }
 
 func (s *Service) AuthenticateMCPToken(ctx context.Context, token string) (*store.MCPConfig, error) {
-	token = strings.TrimSpace(token)
-	if token == "" {
-		return nil, errors.New("missing bearer token")
-	}
-	cfg, err := s.store.GetMCPConfig(ctx)
+	principal, err := s.AuthenticateMCPPrincipal(ctx, token)
 	if err != nil {
-		return nil, errors.New("failed to verify bearer token")
+		return nil, err
 	}
-	if !cfg.Configured || (cfg.Token == "" && cfg.TokenHash == "") {
-		return nil, errors.New("platform mcp key not configured")
+	if principal.IsPrimary {
+		if cfg, cfgErr := s.store.GetMCPConfig(ctx); cfgErr == nil && cfg != nil && cfg.Configured {
+			return cfg, nil
+		}
 	}
-	if cfg.Status != "active" {
-		return nil, errors.New("platform mcp key is disabled")
-	}
-	var matched bool
-	if cfg.Token != "" {
-		matched = subtle.ConstantTimeCompare([]byte(token), []byte(cfg.Token)) == 1
-	} else {
-		gotHash := sha256Hex(token)
-		matched = subtle.ConstantTimeCompare([]byte(gotHash), []byte(cfg.TokenHash)) == 1
-	}
-	if !matched {
-		return nil, errors.New("invalid bearer token")
-	}
-	_ = s.store.TouchMCPConfigLastUsed(ctx)
-	return cfg, nil
+	return &store.MCPConfig{
+		Configured: true,
+		Token:      strings.TrimSpace(token),
+		Status:     store.MCPTokenStatusActive,
+	}, nil
 }
 
 func (s *Service) ListMCPSitePermissions(ctx context.Context) ([]store.MCPSitePermission, error) {
@@ -283,12 +271,13 @@ func IsMCPSitePermissionExpired(perm *store.MCPSitePermission, now time.Time) bo
 	return now.UTC().After(exp)
 }
 
-// AuthorizeMCPPlugin checks whether the target site has an active, non-expired grant for requiredScope
-// and returns the site's configured allowed_roots.
+// AuthorizeMCPPlugin checks whether the current MCP principal and target site allow requiredScope
+// and returns the effective conjoined allowed_roots.
 func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope string) ([]string, error) {
-	site, err := s.store.GetSite(ctx, siteID)
+	p := effectiveMCPPrincipal(ctx)
+	site, err := s.IsSiteAccessibleToMCP(ctx, siteID)
 	if err != nil {
-		return nil, ErrAccessDenied
+		return nil, err
 	}
 	if site.ArchivedAt != nil {
 		return nil, ErrSiteArchived
@@ -296,37 +285,98 @@ func (s *Service) AuthorizeMCPPlugin(ctx context.Context, siteID, requiredScope 
 	if site.LifecycleStatus == "revoked" {
 		return nil, ErrSiteRevoked
 	}
-	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
+
+	var effectiveRoots []string
+	switch p.GrantMode {
+	case store.MCPGrantModeTokenDirect:
+		if !slices.Contains(p.PluginScopes, requiredScope) {
 			return nil, ErrPluginNotAuthorized
 		}
-		return nil, err
-	}
-	if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
-		return nil, ErrPluginAuthExpired
-	}
-	if slices.Contains(perm.Scopes, requiredScope) {
-		if proxySiteID := strings.TrimSpace(site.ProxySiteID); proxySiteID != "" {
-			if chainErr := s.VerifyMCPProxyChainPermission(ctx, proxySiteID); chainErr != nil {
-				return nil, chainErr
-			}
+		effectiveRoots = normalizeAllowedRoots(p.AllowedRoots)
+	default:
+		if len(p.PluginScopes) > 0 && !slices.Contains(p.PluginScopes, requiredScope) {
+			return nil, ErrPluginNotAuthorized
 		}
-		return perm.AllowedRoots, nil
+		perm, permErr := s.store.GetMCPSitePermission(ctx, siteID)
+		if permErr != nil {
+			if errors.Is(permErr, store.ErrNotFound) {
+				return nil, ErrPluginNotAuthorized
+			}
+			return nil, permErr
+		}
+		if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
+			return nil, ErrPluginAuthExpired
+		}
+		if !slices.Contains(perm.Scopes, requiredScope) {
+			return nil, ErrPluginNotAuthorized
+		}
+		effectiveRoots, err = ConjoinAllowedRoots(p.AllowedRoots, perm.AllowedRoots)
+		if err != nil {
+			return nil, err
+		}
 	}
-	return nil, ErrPluginNotAuthorized
+
+	if proxySiteID := strings.TrimSpace(site.ProxySiteID); proxySiteID != "" {
+		if chainErr := s.VerifyMCPProxyChainForPrincipal(ctx, proxySiteID); chainErr != nil {
+			return nil, chainErr
+		}
+	}
+	return effectiveRoots, nil
 }
 
-// EffectiveSitePluginPermission returns active scopes & roots for a site (empty if ungranted or expired).
+// EffectiveSitePluginPermission returns active scopes & roots for a site under the current MCP principal.
 func (s *Service) EffectiveSitePluginPermission(ctx context.Context, siteID string) (scopes, roots []string, expiresAt *string, expired bool) {
+	p := effectiveMCPPrincipal(ctx)
+	now := time.Now().UTC()
+	if p.GrantMode == store.MCPGrantModeTokenDirect {
+		if IsMCPTimestampExpired(p.ExpiresAt, now) {
+			return []string{}, []string{}, p.ExpiresAt, true
+		}
+		return nonNilPluginScopes(p.PluginScopes), normalizeAllowedRoots(p.AllowedRoots), p.ExpiresAt, false
+	}
+
 	perm, err := s.store.GetMCPSitePermission(ctx, siteID)
 	if err != nil || perm == nil {
 		return []string{}, []string{}, nil, false
 	}
-	if IsMCPSitePermissionExpired(perm, time.Now().UTC()) {
+	if IsMCPSitePermissionExpired(perm, now) {
 		return []string{}, []string{}, perm.ExpiresAt, true
 	}
-	return perm.Scopes, perm.AllowedRoots, perm.ExpiresAt, false
+	effScopes := perm.Scopes
+	if len(p.PluginScopes) > 0 {
+		filtered := make([]string, 0, len(perm.Scopes))
+		for _, sc := range perm.Scopes {
+			if slices.Contains(p.PluginScopes, sc) {
+				filtered = append(filtered, sc)
+			}
+		}
+		effScopes = filtered
+	}
+	effRoots := perm.AllowedRoots
+	if len(p.AllowedRoots) > 0 {
+		conjoined, cerr := ConjoinAllowedRoots(p.AllowedRoots, perm.AllowedRoots)
+		if cerr != nil {
+			// Disjoint roots cannot grant any file access; filter out file scopes rather than returning unrestricted [].
+			noFileScopes := make([]string, 0, len(effScopes))
+			for _, sc := range effScopes {
+				if sc != ScopeFileRead && sc != ScopeFileWrite {
+					noFileScopes = append(noFileScopes, sc)
+				}
+			}
+			effScopes = noFileScopes
+			effRoots = normalizeAllowedRoots(p.AllowedRoots)
+		} else {
+			effRoots = conjoined
+		}
+	}
+	return nonNilPluginScopes(effScopes), nonNilPluginScopes(effRoots), perm.ExpiresAt, false
+}
+
+func nonNilPluginScopes(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return append([]string(nil), in...)
 }
 
 // ==================== Local Data & Activity ====================

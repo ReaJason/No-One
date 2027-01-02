@@ -5,6 +5,7 @@ import {
   AlertCircleIcon,
   ArrowDown01Icon,
   ArrowRight01Icon,
+  Copy01Icon,
   Delete02Icon,
   PencilEdit01Icon,
   PlayIcon,
@@ -19,6 +20,7 @@ import { api, classifyError, formatErrorHint, formatErrorInline } from '@/api';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import { FailedState } from '@/components/empty/FailedState';
+import { copyText } from '@/lib/clipboard';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   AlertDialog,
@@ -80,10 +82,13 @@ import {
   formatListenAddress,
   isTunnelCapableRuntime,
   isValidLoopbackListenHost,
+  isValidTunnelListenHost,
   msToSecondsDraft,
+  parseAllowedListenHostsInput,
   secondsToMs,
   supportsSiteProxyOutlet,
   validateIntegerRange,
+  validateTunnelProxyCredentialsDraft,
 } from '@/lib/site/siteProxy';
 import type {
   ReverseTunnelInput,
@@ -106,6 +111,9 @@ interface ProxyFormState {
   auto_assign_port: boolean;
   listen_port: string;
   auto_start: boolean;
+  generate_auth: boolean;
+  proxy_username: string;
+  proxy_password: string;
   connect_timeout_s: string;
   idle_timeout_s: string;
   max_concurrent_streams: string;
@@ -118,6 +126,7 @@ interface TunnelSettingsDraft {
   global_max_streams: string;
   drain_timeout_s: string;
   auto_upgrade_site_proxy: boolean;
+  allowed_listen_hosts: string;
 }
 
 interface ReverseFormState {
@@ -153,6 +162,7 @@ function settingsToDraft(s: TunnelSettings): TunnelSettingsDraft {
     global_max_streams: String(s.global_max_streams),
     drain_timeout_s: msToSecondsDraft(s.drain_timeout_ms),
     auto_upgrade_site_proxy: s.auto_upgrade_site_proxy,
+    allowed_listen_hosts: (s.allowed_listen_hosts ?? []).join(', '),
   };
 }
 
@@ -167,6 +177,9 @@ function defaultProxyForm(
     auto_assign_port: true,
     listen_port: '1080',
     auto_start: false,
+    generate_auth: false,
+    proxy_username: '',
+    proxy_password: '',
     connect_timeout_s: msToSecondsDraft(settings.default_connect_timeout_ms || 15000),
     idle_timeout_s: msToSecondsDraft(settings.default_idle_timeout_ms || 300000),
     max_concurrent_streams: '64',
@@ -417,6 +430,9 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       auto_assign_port: proxy.listen_port === 0,
       listen_port: proxy.listen_port === 0 ? '1080' : String(proxy.listen_port),
       auto_start: proxy.auto_start,
+      generate_auth: false,
+      proxy_username: proxy.proxy_username ?? '',
+      proxy_password: proxy.proxy_password ?? '',
       connect_timeout_s: msToSecondsDraft(proxy.connect_timeout_ms),
       idle_timeout_s: msToSecondsDraft(proxy.idle_timeout_ms),
       max_concurrent_streams: String(proxy.max_concurrent_streams),
@@ -426,7 +442,20 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     setModalOpen(true);
   };
 
-  const listenHostValid = isValidLoopbackListenHost(form.listen_host);
+  const allowedListenHosts = useMemo(
+    () => savedSettings.allowed_listen_hosts ?? [],
+    [savedSettings.allowed_listen_hosts]
+  );
+  const listenHostValid = isValidTunnelListenHost(form.listen_host, allowedListenHosts);
+  const isNonLoopbackListenHost =
+    form.listen_host.trim() !== '' && !isValidLoopbackListenHost(form.listen_host);
+  const hasExplicitProxyCreds = form.proxy_username.trim() !== '' || form.proxy_password !== '';
+  const proxyCredsValid = validateTunnelProxyCredentialsDraft(
+    form.proxy_username,
+    form.proxy_password
+  );
+  const effectiveGenerateAuth =
+    form.generate_auth || (isNonLoopbackListenHost && !hasExplicitProxyCreds);
   const manualPortValidation = validateIntegerRange(
     form.listen_port,
     PROXY_FIELD_BOUNDS.listen_port.min,
@@ -452,7 +481,15 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     !proxyConnectTimeoutValidation.valid ||
     !proxyIdleTimeoutValidation.valid ||
     !proxyMaxStreamsValidation.valid;
-  const hasProxyValidationError = !listenHostValid || !listenPortValid || hasProxyAdvancedError;
+  const hasProxyValidationError =
+    !listenHostValid || !listenPortValid || !proxyCredsValid || hasProxyAdvancedError;
+
+  const handleCopyProxyUrl = async (rawUrl: string) => {
+    const ok = await copyText(rawUrl);
+    if (ok) {
+      pushToast(t('tunnel_proxies.toast_copied_url'), 'success');
+    }
+  };
 
   const handleSubmitProxy = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -466,11 +503,19 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       return;
     }
     if (!listenHostValid) {
-      setFormError(t('tunnel_proxies.field_listen_host_error'));
+      setFormError(
+        allowedListenHosts.length > 0
+          ? t('tunnel_proxies.field_listen_host_allowed_error')
+          : t('tunnel_proxies.field_listen_host_error')
+      );
       return;
     }
     if (!listenPortValid) {
       setFormError(t('tunnel_proxies.field_listen_port_error'));
+      return;
+    }
+    if (!proxyCredsValid) {
+      setFormError(t('tunnel_proxies.field_proxy_auth_pair_error'));
       return;
     }
     if (
@@ -487,6 +532,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     }
 
     const resolvedPort = form.auto_assign_port ? 0 : (manualPortValidation.value ?? 0);
+    const trimmedProxyUsername = form.proxy_username.trim();
 
     const payload: TunnelProxyInput = {
       name: form.name.trim(),
@@ -497,6 +543,13 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       connect_timeout_ms: secondsToMs(proxyConnectTimeoutValidation.value),
       idle_timeout_ms: secondsToMs(proxyIdleTimeoutValidation.value),
       max_concurrent_streams: proxyMaxStreamsValidation.value,
+      generate_auth: effectiveGenerateAuth,
+      ...(trimmedProxyUsername
+        ? {
+            proxy_username: trimmedProxyUsername,
+            proxy_password: form.proxy_password,
+          }
+        : {}),
     };
 
     setSubmitting(true);
@@ -553,7 +606,16 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     }
   };
 
+  const allowedListenHostsValidation = useMemo(
+    () => parseAllowedListenHostsInput(settingsDraft.allowed_listen_hosts),
+    [settingsDraft.allowed_listen_hosts]
+  );
+
   const isSettingsDirty = useMemo(() => {
+    const savedHostsKey = (savedSettings.allowed_listen_hosts ?? []).join(',');
+    const draftHostsKey = allowedListenHostsValidation.valid
+      ? allowedListenHostsValidation.hosts.join(',')
+      : settingsDraft.allowed_listen_hosts.trim();
     return (
       settingsDraft.default_connect_timeout_s.trim() !==
         msToSecondsDraft(savedSettings.default_connect_timeout_ms) ||
@@ -562,9 +624,10 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       settingsDraft.max_hop_depth.trim() !== String(savedSettings.max_hop_depth) ||
       settingsDraft.global_max_streams.trim() !== String(savedSettings.global_max_streams) ||
       settingsDraft.drain_timeout_s.trim() !== msToSecondsDraft(savedSettings.drain_timeout_ms) ||
-      settingsDraft.auto_upgrade_site_proxy !== savedSettings.auto_upgrade_site_proxy
+      settingsDraft.auto_upgrade_site_proxy !== savedSettings.auto_upgrade_site_proxy ||
+      draftHostsKey !== savedHostsKey
     );
-  }, [settingsDraft, savedSettings]);
+  }, [settingsDraft, savedSettings, allowedListenHostsValidation]);
 
   const isSettingsAtDefaults = useMemo(() => {
     return (
@@ -577,7 +640,8 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
         String(DEFAULT_TUNNEL_SETTINGS.global_max_streams) &&
       settingsDraft.drain_timeout_s.trim() ===
         msToSecondsDraft(DEFAULT_TUNNEL_SETTINGS.drain_timeout_ms) &&
-      settingsDraft.auto_upgrade_site_proxy === DEFAULT_TUNNEL_SETTINGS.auto_upgrade_site_proxy
+      settingsDraft.auto_upgrade_site_proxy === DEFAULT_TUNNEL_SETTINGS.auto_upgrade_site_proxy &&
+      settingsDraft.allowed_listen_hosts.trim() === ''
     );
   }, [settingsDraft]);
 
@@ -611,7 +675,8 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
     !settingIdleValidation.valid ||
     !settingDrainValidation.valid ||
     !settingMaxHopValidation.valid ||
-    !settingGlobalStreamsValidation.valid;
+    !settingGlobalStreamsValidation.valid ||
+    !allowedListenHostsValidation.valid;
 
   const handleResetSettingsDefaults = () => {
     setSettingsError('');
@@ -621,6 +686,14 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     setSettingsError('');
+    if (!allowedListenHostsValidation.valid) {
+      setSettingsError(
+        t('tunnel_proxies.setting_allowed_listen_hosts_error', {
+          ip: allowedListenHostsValidation.invalidEntry ?? '',
+        })
+      );
+      return;
+    }
     if (
       !settingConnectValidation.valid ||
       !settingIdleValidation.valid ||
@@ -644,6 +717,7 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
       global_max_streams: settingGlobalStreamsValidation.value,
       drain_timeout_ms: secondsToMs(settingDrainValidation.value),
       auto_upgrade_site_proxy: settingsDraft.auto_upgrade_site_proxy,
+      allowed_listen_hosts: allowedListenHostsValidation.hosts,
     };
 
     setSettingsSaving(true);
@@ -855,6 +929,11 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     >
                       <span>{t('tunnel_proxies.socks5_caps_badge')}</span>
                     </Badge>
+                    {proxy.proxy_username && (
+                      <Badge variant="outline" data-testid={`tunnel-proxy-auth-badge-${proxy.id}`}>
+                        <span>{t('tunnel_proxies.auth_badge')}</span>
+                      </Badge>
+                    )}
                     {cipherLabel && (
                       <Badge variant="outline">
                         <span className="font-mono">{cipherLabel}</span>
@@ -961,6 +1040,85 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                 </div>
+
+                {(proxy.socks5_url || proxy.http_proxy_url || proxy.proxy_username) && (
+                  <div
+                    className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/20 p-3 text-xs"
+                    data-testid={`tunnel-proxy-urls-${proxy.id}`}
+                  >
+                    {proxy.socks5_url && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                          <span className="shrink-0 text-2xs text-muted-foreground">
+                            {t('tunnel_proxies.socks5_url_label')}
+                          </span>
+                          <code
+                            className="font-mono text-foreground break-all select-text"
+                            data-testid={`tunnel-proxy-socks5-url-${proxy.id}`}
+                          >
+                            {proxy.socks5_url}
+                          </code>
+                        </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`tunnel-proxy-copy-socks5-${proxy.id}`}
+                          onClick={() => void handleCopyProxyUrl(proxy.socks5_url!)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('tunnel_proxies.copy_socks5_btn')}
+                        </Button>
+                      </div>
+                    )}
+                    {proxy.http_proxy_url && (
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                          <span className="shrink-0 text-2xs text-muted-foreground">
+                            {t('tunnel_proxies.http_proxy_url_label')}
+                          </span>
+                          <code
+                            className="font-mono text-foreground break-all select-text"
+                            data-testid={`tunnel-proxy-http-url-${proxy.id}`}
+                          >
+                            {proxy.http_proxy_url}
+                          </code>
+                        </div>
+                        <Button
+                          type="button"
+                          size="xs"
+                          variant="ghost"
+                          data-testid={`tunnel-proxy-copy-http-${proxy.id}`}
+                          onClick={() => void handleCopyProxyUrl(proxy.http_proxy_url!)}
+                        >
+                          <HugeiconsIcon
+                            icon={Copy01Icon}
+                            strokeWidth={2}
+                            data-icon="inline-start"
+                          />
+                          {t('tunnel_proxies.copy_http_btn')}
+                        </Button>
+                      </div>
+                    )}
+                    {!proxy.socks5_url && proxy.proxy_username && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="shrink-0 text-2xs text-muted-foreground">
+                          {t('tunnel_proxies.credentials_label')}
+                        </span>
+                        <code
+                          className="font-mono text-foreground break-all select-text"
+                          data-testid={`tunnel-proxy-credentials-${proxy.id}`}
+                        >
+                          {`${proxy.proxy_username}:${proxy.proxy_password ?? ''}`}
+                        </code>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {proxy.last_error && (
                   <Alert variant="destructive">
@@ -1410,6 +1568,37 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                     </span>
                   </div>
                 </Field>
+
+                <Field>
+                  <FieldLabel htmlFor="tunnel-allowed-listen-hosts">
+                    {t('tunnel_proxies.setting_allowed_listen_hosts')}
+                  </FieldLabel>
+                  <Input
+                    id="tunnel-allowed-listen-hosts"
+                    className="font-mono"
+                    data-testid="tunnel-allowed-listen-hosts-input"
+                    placeholder={t('tunnel_proxies.setting_allowed_listen_hosts_placeholder')}
+                    aria-invalid={!allowedListenHostsValidation.valid || undefined}
+                    value={settingsDraft.allowed_listen_hosts}
+                    onChange={(e) =>
+                      setSettingsDraft((prev) => ({
+                        ...prev,
+                        allowed_listen_hosts: e.target.value,
+                      }))
+                    }
+                  />
+                  {!allowedListenHostsValidation.valid ? (
+                    <FieldError data-testid="tunnel-allowed-listen-hosts-error">
+                      {t('tunnel_proxies.setting_allowed_listen_hosts_error', {
+                        ip: allowedListenHostsValidation.invalidEntry ?? '',
+                      })}
+                    </FieldError>
+                  ) : (
+                    <FieldDescription>
+                      {t('tunnel_proxies.setting_allowed_listen_hosts_desc')}
+                    </FieldDescription>
+                  )}
+                </Field>
               </div>
             </ScrollArea>
 
@@ -1531,10 +1720,18 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                 />
                 {!listenHostValid ? (
                   <FieldError data-testid="tunnel-proxy-listen-host-error">
-                    {t('tunnel_proxies.field_listen_host_error')}
+                    {allowedListenHosts.length > 0
+                      ? t('tunnel_proxies.field_listen_host_allowed_error')
+                      : t('tunnel_proxies.field_listen_host_error')}
                   </FieldError>
                 ) : (
-                  <FieldDescription>{t('tunnel_proxies.field_listen_host_hint')}</FieldDescription>
+                  <FieldDescription>
+                    {allowedListenHosts.length > 0
+                      ? t('tunnel_proxies.field_listen_host_allowed_hint', {
+                          hosts: allowedListenHosts.join(', '),
+                        })
+                      : t('tunnel_proxies.field_listen_host_hint')}
+                  </FieldDescription>
                 )}
               </Field>
 
@@ -1608,6 +1805,83 @@ export const TunnelProxiesView: React.FC<Props> = ({ sites }) => {
                   {t('tunnel_proxies.field_auto_start')}
                 </FieldLabel>
               </Field>
+
+              <div className="flex flex-col gap-3 rounded-lg border border-border/70 bg-muted/20 p-4">
+                <Field orientation="horizontal">
+                  <Checkbox
+                    id="tunnel-proxy-generate-auth"
+                    data-testid="tunnel-proxy-generate-auth"
+                    checked={effectiveGenerateAuth}
+                    disabled={isNonLoopbackListenHost && !hasExplicitProxyCreds}
+                    onCheckedChange={(checked) =>
+                      setForm((prev) => ({
+                        ...prev,
+                        generate_auth: checked,
+                        ...(checked ? { proxy_username: '', proxy_password: '' } : {}),
+                      }))
+                    }
+                  />
+                  <FieldLabel htmlFor="tunnel-proxy-generate-auth" className="font-normal">
+                    {t('tunnel_proxies.field_generate_auth')}
+                  </FieldLabel>
+                </Field>
+                {isNonLoopbackListenHost && (
+                  <FieldDescription data-testid="tunnel-proxy-auth-forced-hint">
+                    {t('tunnel_proxies.field_generate_auth_forced_hint')}
+                  </FieldDescription>
+                )}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field>
+                    <FieldLabel htmlFor="tunnel-proxy-username">
+                      {t('tunnel_proxies.field_proxy_username')}
+                    </FieldLabel>
+                    <Input
+                      id="tunnel-proxy-username"
+                      size="sm"
+                      type="text"
+                      className="font-mono"
+                      data-testid="tunnel-proxy-username-input"
+                      placeholder={t('tunnel_proxies.field_proxy_username_placeholder')}
+                      aria-invalid={!proxyCredsValid || undefined}
+                      value={form.proxy_username}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          proxy_username: e.target.value,
+                          ...(e.target.value.trim() ? { generate_auth: false } : {}),
+                        }))
+                      }
+                    />
+                  </Field>
+                  <Field>
+                    <FieldLabel htmlFor="tunnel-proxy-password">
+                      {t('tunnel_proxies.field_proxy_password')}
+                    </FieldLabel>
+                    <Input
+                      id="tunnel-proxy-password"
+                      size="sm"
+                      type="text"
+                      className="font-mono"
+                      data-testid="tunnel-proxy-password-input"
+                      placeholder={t('tunnel_proxies.field_proxy_password_placeholder')}
+                      aria-invalid={!proxyCredsValid || undefined}
+                      value={form.proxy_password}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          proxy_password: e.target.value,
+                          ...(e.target.value ? { generate_auth: false } : {}),
+                        }))
+                      }
+                    />
+                  </Field>
+                </div>
+                {!proxyCredsValid && (
+                  <FieldError data-testid="tunnel-proxy-auth-error">
+                    {t('tunnel_proxies.field_proxy_auth_pair_error')}
+                  </FieldError>
+                )}
+              </div>
 
               <Collapsible open={advancedOverridesOpen} onOpenChange={setAdvancedOverridesOpen}>
                 <CollapsibleTrigger

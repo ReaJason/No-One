@@ -74,7 +74,6 @@ func validateOpsecCrossLayerIntegrity(in opsecIntegrityInput) []string {
 		opsec.OperationFileTransfer:       true,
 		opsec.OperationCmdPTY:             true,
 		opsec.OperationTunnelPolicyManage: true,
-		opsec.OperationTunnelProxyManage:  true,
 	}
 	for _, opID := range sortedMapKeys(in.catalogIDs) {
 		if !usedOpsByRoute[opID] {

@@ -16,6 +16,7 @@ export const DEFAULT_TUNNEL_SETTINGS: TunnelSettings = {
   global_max_streams: 512,
   auto_upgrade_site_proxy: true,
   drain_timeout_ms: 30000,
+  allowed_listen_hosts: [],
 };
 
 export interface DotNetTargetVersionRule {
@@ -251,6 +252,126 @@ export function inferSiteHopTierLabel(site: Site): string {
 export function isValidLoopbackListenHost(raw: string): boolean {
   const trimmed = raw.trim();
   return trimmed === '127.0.0.1' || trimmed === '::1';
+}
+
+export function canonicalizeTunnelBridgeIp(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.includes('%') || trimmed.includes('/') || /\s/.test(trimmed)) {
+    return null;
+  }
+  if (/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(trimmed)) {
+    const octets = trimmed.split('.').map((part) => Number.parseInt(part, 10));
+    if (octets.some((n) => !Number.isFinite(n) || n < 0 || n > 255)) {
+      return null;
+    }
+    if (octets[0] === 0 && octets[1] === 0 && octets[2] === 0 && octets[3] === 0) {
+      return null;
+    }
+    if (octets[0] === 255 && octets[1] === 255 && octets[2] === 255 && octets[3] === 255) {
+      return null;
+    }
+    if (octets[0] >= 224 && octets[0] <= 239) {
+      return null;
+    }
+    return `${octets[0]}.${octets[1]}.${octets[2]}.${octets[3]}`;
+  }
+  if (
+    trimmed.includes(':') &&
+    !trimmed.includes('.') &&
+    !trimmed.startsWith('[') &&
+    !trimmed.endsWith(']')
+  ) {
+    try {
+      const parsed = new URL(`http://[${trimmed}]/`);
+      const host = parsed.hostname;
+      if (!host.startsWith('[') || !host.endsWith(']')) {
+        return null;
+      }
+      const canonical = host.slice(1, -1).toLowerCase();
+      if (!canonical || canonical === '::' || canonical.startsWith('ff')) {
+        return null;
+      }
+      if (/^::ffff:[0-9a-f]{1,4}:[0-9a-f]{1,4}$/.test(canonical)) {
+        return null;
+      }
+      return canonical;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export interface AllowedListenHostsValidation {
+  valid: boolean;
+  hosts: string[];
+  invalidEntry?: string;
+}
+
+export function parseAllowedListenHostsInput(raw: string): AllowedListenHostsValidation {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, hosts: [] };
+  }
+  const seen = new Set<string>();
+  const hosts: string[] = [];
+  for (const token of trimmed.split(/[\s,]+/)) {
+    if (!token) continue;
+    const canonical = canonicalizeTunnelBridgeIp(token);
+    if (!canonical) {
+      return { valid: false, hosts: [], invalidEntry: token };
+    }
+    if (isValidLoopbackListenHost(canonical)) {
+      continue;
+    }
+    if (!seen.has(canonical)) {
+      seen.add(canonical);
+      hosts.push(canonical);
+    }
+  }
+  return { valid: true, hosts };
+}
+
+export function isValidTunnelListenHost(
+  raw: string,
+  allowedListenHosts: readonly string[] = []
+): boolean {
+  const trimmed = raw.trim();
+  if (isValidLoopbackListenHost(trimmed)) {
+    return true;
+  }
+  const canonical = canonicalizeTunnelBridgeIp(trimmed);
+  if (!canonical) {
+    return false;
+  }
+  for (const candidate of allowedListenHosts) {
+    if (canonicalizeTunnelBridgeIp(candidate) === canonical) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateTunnelProxyCredentialsDraft(username: string, password: string): boolean {
+  const trimmedUser = username.trim();
+  if ((trimmedUser !== '') !== (password !== '')) {
+    return false;
+  }
+  if (trimmedUser === '' && password === '') {
+    return true;
+  }
+  if (trimmedUser.includes(':')) {
+    return false;
+  }
+  for (const s of [trimmedUser, password]) {
+    for (let i = 0; i < s.length; i++) {
+      const code = s.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 export function msToSecondsDraft(ms: number): string {

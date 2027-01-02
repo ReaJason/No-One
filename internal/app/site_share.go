@@ -830,9 +830,20 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		return nil, fmt.Errorf("%w: unsupported proxy_mode %q", ErrInvalidInput, in.ProxyMode)
 	}
 
-	baseGroupID, err := s.resolveSiteGroupID(ctx, in.GroupID)
+	requestedGroupID := in.GroupID
+	mcpPrincipal := MCPPrincipalFromContext(ctx)
+	if actor.Type == "mcp" && mcpPrincipal != nil && strings.TrimSpace(requestedGroupID) == "" && strings.TrimSpace(mcpPrincipal.DefaultGroupID) != "" {
+		requestedGroupID = mcpPrincipal.DefaultGroupID
+	}
+	baseGroupID, err := s.resolveSiteGroupID(ctx, requestedGroupID)
 	if err != nil {
 		return nil, err
+	}
+	if actor.Type == "mcp" && mcpPrincipal != nil && mcpPrincipal.SiteScope == store.MCPSiteScopeGroups && !in.PreserveGroupPath {
+		if !s.isGroupAllowedForPrincipal(ctx, mcpPrincipal, baseGroupID) {
+			s.logActivity(ctx, actor, "site.import", "", baseGroupID, "deny", "access_denied")
+			return nil, ErrAccessDenied
+		}
 	}
 
 	candidates := ExtractSiteShareLinks(in.RawText, in.Links)
@@ -910,11 +921,21 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 
 		targetGroupID := baseGroupID
 		if in.PreserveGroupPath && len(payload.GroupPath) > 0 {
+			if actor.Type == "mcp" && mcpPrincipal != nil && !s.canImportPreserveGroupPathForPrincipal(ctx, mcpPrincipal, payload.GroupPath, baseGroupID) {
+				s.logActivity(ctx, actor, "site.import", "", "", "deny", "access_denied")
+				return nil, ErrAccessDenied
+			}
 			resolvedGID, grpErr := s.ensureSiteGroupPathAs(ctx, actor, payload.GroupPath, baseGroupID)
 			if grpErr != nil {
 				return nil, grpErr
 			}
 			targetGroupID = resolvedGID
+		}
+		if actor.Type == "mcp" && mcpPrincipal != nil && mcpPrincipal.SiteScope == store.MCPSiteScopeGroups {
+			if !s.isGroupAllowedForPrincipal(ctx, mcpPrincipal, targetGroupID) {
+				s.logActivity(ctx, actor, "site.import", "", targetGroupID, "deny", "access_denied")
+				return nil, ErrAccessDenied
+			}
 		}
 
 		effectiveProxy := payload.ProxyURL
@@ -930,6 +951,12 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		existing, hasExisting := conflictMap[key]
 
 		if hasExisting && in.ConflictPolicy == ShareConflictSkipExisting {
+			if actor.Type == "mcp" {
+				if _, accessErr := s.IsSiteAccessibleToMCP(ctx, existing.ID); accessErr != nil {
+					s.logActivity(ctx, actor, "site.import", existing.ID, "", "deny", "access_denied")
+					return nil, ErrAccessDenied
+				}
+			}
 			existingCopy := existing
 			result.Skipped = append(result.Skipped, &existingCopy)
 			result.Items = append(result.Items, ImportSiteShareItemResult{
@@ -949,6 +976,12 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		}
 
 		if hasExisting && in.ConflictPolicy == ShareConflictUpdateExisting {
+			if actor.Type == "mcp" {
+				if _, accessErr := s.IsSiteAccessibleToMCP(ctx, existing.ID); accessErr != nil {
+					s.logActivity(ctx, actor, "site.import", existing.ID, "", "deny", "access_denied")
+					return nil, ErrAccessDenied
+				}
+			}
 			if existing.ArchivedAt != nil && actor.Type == "mcp" {
 				s.logActivity(ctx, actor, "site.import", existing.ID, "", "deny", "site_archived")
 				return nil, ErrSiteArchived
@@ -1102,6 +1135,9 @@ func (s *Service) ImportSiteShareLinksAs(ctx context.Context, actor Actor, in Im
 		reloaded, getErr := s.store.GetSite(ctx, newSite.ID)
 		if getErr != nil {
 			return nil, getErr
+		}
+		if actor.Type == "mcp" {
+			s.autoBindMCPCreatedSite(ctx, reloaded.ID)
 		}
 		conflictMap[key] = *reloaded
 		result.Created = append(result.Created, reloaded)

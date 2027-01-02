@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -106,6 +108,10 @@ type TunnelProxyInput struct {
 	ConnectTimeoutMS     int    `json:"connect_timeout_ms"`
 	IdleTimeoutMS        int    `json:"idle_timeout_ms"`
 	MaxConcurrentStreams int    `json:"max_concurrent_streams"`
+	ProxyUsername        string `json:"proxy_username,omitempty"`
+	ProxyPassword        string `json:"proxy_password,omitempty"`
+	GenerateAuth         bool   `json:"generate_auth,omitempty"`
+	OwnerTokenID         string `json:"owner_token_id,omitempty"`
 }
 
 type TunnelProxyView struct {
@@ -115,6 +121,12 @@ type TunnelProxyView struct {
 	ListenHost           string `json:"listen_host"`
 	ListenPort           int    `json:"listen_port"`
 	BoundPort            int    `json:"bound_port,omitempty"`
+	ListenAddr           string `json:"listen_addr"`
+	SOCKS5URL            string `json:"socks5_url,omitempty"`
+	HTTPProxyURL         string `json:"http_proxy_url,omitempty"`
+	ProxyUsername        string `json:"proxy_username,omitempty"`
+	ProxyPassword        string `json:"proxy_password,omitempty"`
+	OwnerTokenID         string `json:"owner_token_id,omitempty"`
 	AutoStart            bool   `json:"auto_start"`
 	ConnectTimeoutMS     int    `json:"connect_timeout_ms"`
 	IdleTimeoutMS        int    `json:"idle_timeout_ms"`
@@ -1141,12 +1153,20 @@ func (s *Service) GetTunnelSettings(ctx context.Context) (*store.TunnelSettings,
 }
 
 func (s *Service) UpdateTunnelSettings(ctx context.Context, actor Actor, settings store.TunnelSettings) (*store.TunnelSettings, error) {
+	normAllowedHosts, err := store.NormalizeTunnelAllowedListenHosts(settings.AllowedListenHosts)
+	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrInvalidInput, err)
+		s.logActivity(ctx, actor, "tunnel.settings.update", "", "", "deny", errorCodeOf(err))
+		return nil, err
+	}
+	settings.AllowedListenHosts = normAllowedHosts
+
 	if err := tunnel.ValidateTunnelSettings(storeToTunnelSettings(settings)); err != nil {
 		s.logActivity(ctx, actor, "tunnel.settings.update", "", "", "deny", errorCodeOf(err))
 		return nil, err
 	}
 	if err := store.ValidateTunnelSettings(settings); err != nil {
-		err = &tunnel.Error{Code: tunnel.CodeInvalidArgument, Message: err.Error(), Err: err}
+		err = fmt.Errorf("%w: %w", ErrInvalidInput, err)
 		s.logActivity(ctx, actor, "tunnel.settings.update", "", "", "deny", errorCodeOf(err))
 		return nil, err
 	}
@@ -1157,6 +1177,9 @@ func (s *Service) UpdateTunnelSettings(ctx context.Context, actor Actor, setting
 		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, actor, "tunnel.settings.update", "", "", "deny", errorCodeOf(err))
 		return nil, err
+	}
+	if s.tunnelProxies != nil {
+		s.tunnelProxies.SetAllowedListenHosts(saved.AllowedListenHosts)
 	}
 	if s.tunnels != nil {
 		_ = s.tunnels.UpdateSettings(storeToTunnelSettings(*saved))
@@ -1173,9 +1196,29 @@ func (s *Service) UpdateTunnelSettings(ctx context.Context, actor Actor, setting
 			"global_max_streams":         saved.GlobalMaxStreams,
 			"auto_upgrade_site_proxy":    saved.AutoUpgradeSiteProxy,
 			"drain_timeout_ms":           saved.DrainTimeoutMS,
+			"allowed_listen_hosts":       saved.AllowedListenHosts,
 		},
 	})
 	return saved, nil
+}
+
+func (s *Service) syncTunnelProxyAllowedHosts(ctx context.Context) []string {
+	if s == nil || s.store == nil {
+		return []string{}
+	}
+	settings, err := s.store.GetTunnelSettings(ctx)
+	if err != nil || settings == nil {
+		def := store.DefaultTunnelSettings()
+		settings = &def
+	}
+	hosts := settings.AllowedListenHosts
+	if hosts == nil {
+		hosts = []string{}
+	}
+	if s.tunnelProxies != nil {
+		s.tunnelProxies.SetAllowedListenHosts(hosts)
+	}
+	return hosts
 }
 
 // ==================== Site Tunnel Policy Service Methods ====================
@@ -1390,6 +1433,17 @@ func (s *Service) syncActiveMuxPolicy(ctx context.Context, siteID string) {
 
 // ==================== Tunnel Proxy Listener CRUD & Lifecycle ====================
 
+func buildTunnelProxyEndpointURL(scheme, listenAddr, username, password string) string {
+	u := &url.URL{
+		Scheme: scheme,
+		Host:   listenAddr,
+	}
+	if username != "" || password != "" {
+		u.User = url.UserPassword(username, password)
+	}
+	return u.String()
+}
+
 func (s *Service) mergeTunnelProxyView(cfg store.TunnelProxy) TunnelProxyView {
 	v := TunnelProxyView{
 		ID:                   cfg.ID,
@@ -1397,6 +1451,9 @@ func (s *Service) mergeTunnelProxyView(cfg store.TunnelProxy) TunnelProxyView {
 		OutletSiteID:         cfg.OutletSiteID,
 		ListenHost:           cfg.ListenHost,
 		ListenPort:           cfg.ListenPort,
+		ProxyUsername:        cfg.ProxyUsername,
+		ProxyPassword:        cfg.ProxyPassword,
+		OwnerTokenID:         cfg.OwnerTokenID,
 		AutoStart:            cfg.AutoStart,
 		ConnectTimeoutMS:     cfg.ConnectTimeoutMS,
 		IdleTimeoutMS:        cfg.IdleTimeoutMS,
@@ -1416,48 +1473,87 @@ func (s *Service) mergeTunnelProxyView(cfg store.TunnelProxy) TunnelProxyView {
 			v.LastError = st.LastError
 		}
 	}
+	effectivePort := cfg.ListenPort
+	if v.Running && v.BoundPort > 0 {
+		effectivePort = v.BoundPort
+	}
+	v.ListenAddr = net.JoinHostPort(cfg.ListenHost, strconv.Itoa(effectivePort))
+	if effectivePort > 0 {
+		v.SOCKS5URL = buildTunnelProxyEndpointURL("socks5h", v.ListenAddr, cfg.ProxyUsername, cfg.ProxyPassword)
+		v.HTTPProxyURL = buildTunnelProxyEndpointURL("http", v.ListenAddr, cfg.ProxyUsername, cfg.ProxyPassword)
+	}
 	return v
 }
 
 func (s *Service) prepareTunnelProxyConfig(ctx context.Context, id string, in TunnelProxyInput) (store.TunnelProxy, error) {
-	settings, err := s.store.GetTunnelSettings(ctx)
-	if err != nil || settings == nil {
-		def := store.DefaultTunnelSettings()
-		settings = &def
-	}
+	allowedHosts := s.syncTunnelProxyAllowedHosts(ctx)
 	connectTimeout := in.ConnectTimeoutMS
-	if connectTimeout == 0 {
-		connectTimeout = settings.DefaultConnectTimeoutMS
-	}
 	idleTimeout := in.IdleTimeoutMS
-	if idleTimeout == 0 {
-		idleTimeout = settings.DefaultIdleTimeoutMS
+	if connectTimeout == 0 || idleTimeout == 0 {
+		settings, err := s.store.GetTunnelSettings(ctx)
+		if err != nil || settings == nil {
+			def := store.DefaultTunnelSettings()
+			settings = &def
+		}
+		if connectTimeout == 0 {
+			connectTimeout = settings.DefaultConnectTimeoutMS
+		}
+		if idleTimeout == 0 {
+			idleTimeout = settings.DefaultIdleTimeoutMS
+		}
 	}
 	maxStreams := in.MaxConcurrentStreams
 	if maxStreams == 0 {
 		maxStreams = store.DefaultSiteTunnelMaxConcurrentStreams
 	}
+	listenHost := strings.TrimSpace(in.ListenHost)
+	if listenHost == "" {
+		listenHost = "127.0.0.1"
+	}
+	proxyUsername := strings.TrimSpace(in.ProxyUsername)
+	proxyPassword := in.ProxyPassword
+	if (!store.IsLoopbackTunnelListenHost(listenHost) || in.GenerateAuth) && proxyUsername == "" && proxyPassword == "" {
+		proxyUsername = "noone_" + randomHex(6)
+		proxyPassword = randomHex(16)
+	}
 	cfg := store.TunnelProxy{
 		ID:                   strings.TrimSpace(id),
 		Name:                 strings.TrimSpace(in.Name),
 		OutletSiteID:         strings.TrimSpace(in.OutletSiteID),
-		ListenHost:           strings.TrimSpace(in.ListenHost),
+		ListenHost:           listenHost,
 		ListenPort:           in.ListenPort,
 		AutoStart:            in.AutoStart,
 		ConnectTimeoutMS:     connectTimeout,
 		IdleTimeoutMS:        idleTimeout,
 		MaxConcurrentStreams: maxStreams,
+		ProxyUsername:        proxyUsername,
+		ProxyPassword:        proxyPassword,
+		OwnerTokenID:         strings.TrimSpace(in.OwnerTokenID),
 	}
-	if err := tunnelproxy.ValidateListenHost(cfg.ListenHost); err != nil {
+	if err := tunnelproxy.ValidateConfigWithAllowlist(cfg, allowedHosts); err != nil {
 		return store.TunnelProxy{}, err
 	}
-	if err := tunnelproxy.ValidateConfig(cfg); err != nil {
-		return store.TunnelProxy{}, err
-	}
-	if err := store.ValidateTunnelProxy(cfg); err != nil {
+	if err := store.ValidateTunnelProxyWithAllowedHosts(cfg, allowedHosts); err != nil {
 		return store.TunnelProxy{}, fmt.Errorf("%w: %w", tunnelproxy.ErrInvalidConfig, err)
 	}
+	if !store.IsLoopbackTunnelListenHost(cfg.ListenHost) {
+		if addr, parseErr := netip.ParseAddr(cfg.ListenHost); parseErr == nil {
+			cfg.ListenHost = addr.String()
+		}
+	}
 	return cfg, nil
+}
+
+func (s *Service) GetTunnelProxy(ctx context.Context, id string) (*TunnelProxyView, error) {
+	cfg, err := s.store.GetTunnelProxy(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, store.ErrNotFound
+	}
+	view := s.mergeTunnelProxyView(*cfg)
+	return &view, nil
 }
 
 func (s *Service) ListTunnelProxies(ctx context.Context) ([]TunnelProxyView, error) {
@@ -1529,6 +1625,22 @@ func (s *Service) UpdateTunnelProxy(ctx context.Context, actor Actor, id string,
 		s.topologyWriteMu.Unlock()
 		s.logActivity(ctx, actor, "tunnel_proxy.update", "", "", "deny", errorCodeOf(err))
 		return nil, err
+	}
+	if strings.TrimSpace(in.OwnerTokenID) == "" {
+		in.OwnerTokenID = existing.OwnerTokenID
+	}
+	targetHost := strings.TrimSpace(in.ListenHost)
+	if targetHost == "" {
+		targetHost = "127.0.0.1"
+	}
+	if !store.IsLoopbackTunnelListenHost(targetHost) &&
+		strings.TrimSpace(in.ProxyUsername) == "" &&
+		in.ProxyPassword == "" &&
+		!in.GenerateAuth &&
+		existing.ProxyUsername != "" &&
+		existing.ProxyPassword != "" {
+		in.ProxyUsername = existing.ProxyUsername
+		in.ProxyPassword = existing.ProxyPassword
 	}
 	cfg, err := s.prepareTunnelProxyConfig(ctx, id, in)
 	if err != nil {
@@ -1607,6 +1719,41 @@ func (s *Service) DeleteTunnelProxy(ctx context.Context, actor Actor, id string)
 	return nil
 }
 
+func (s *Service) CleanupTunnelProxiesForOwnerToken(ctx context.Context, ownerTokenID string) (int, error) {
+	if s == nil || s.store == nil {
+		return 0, nil
+	}
+	ownerTokenID = strings.TrimSpace(ownerTokenID)
+	if ownerTokenID == "" {
+		return 0, nil
+	}
+	items, err := s.store.ListTunnelProxiesByOwnerToken(ctx, ownerTokenID)
+	if err != nil {
+		return 0, err
+	}
+	cleaned := 0
+	for _, item := range items {
+		if s.tunnelProxies != nil {
+			_ = s.tunnelProxies.Delete(item.ID)
+		}
+		if err := s.store.DeleteTunnelProxy(ctx, item.ID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				continue
+			}
+			return cleaned, err
+		}
+		cleaned++
+		s.logActivityWithDetails(ctx, AdminActor(), "tunnel_proxy.delete", item.OutletSiteID, "", "allow", "ok", &store.ActivityDetails{
+			Summary: "Cleaned up tunnel proxy owned by revoked or expired MCP token",
+			Params: map[string]any{
+				"proxy_id":       item.ID,
+				"owner_token_id": ownerTokenID,
+			},
+		})
+	}
+	return cleaned, nil
+}
+
 func (s *Service) StartTunnelProxy(ctx context.Context, actor Actor, id string) (*TunnelProxyView, error) {
 	id = strings.TrimSpace(id)
 	cfg, err := s.store.GetTunnelProxy(ctx, id)
@@ -1621,6 +1768,7 @@ func (s *Service) StartTunnelProxy(ctx context.Context, actor Actor, id string) 
 	if s.tunnelProxies == nil {
 		return nil, fmt.Errorf("%w: tunnel proxy manager not initialized", ErrInvalidInput)
 	}
+	s.syncTunnelProxyAllowedHosts(ctx)
 	if _, err := s.tunnelProxies.Start(ctx, *cfg); err != nil {
 		s.logActivity(ctx, actor, "tunnel_proxy.start", cfg.OutletSiteID, "", "allow", errorCodeOf(err))
 		return nil, err
@@ -1667,6 +1815,7 @@ func (s *Service) autoStartTunnelProxies(ctx context.Context) {
 	if s == nil || s.store == nil || s.tunnelProxies == nil {
 		return
 	}
+	s.syncTunnelProxyAllowedHosts(ctx)
 	proxies, err := s.store.ListTunnelProxies(ctx)
 	if err != nil {
 		return
