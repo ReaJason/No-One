@@ -2,6 +2,7 @@ package tunnelproxy
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -15,6 +16,8 @@ import (
 	"noone/internal/comm/mux"
 	"noone/internal/comm/tunnel"
 )
+
+const proxyAuthRealmHeader = `Basic realm="noone-tunnel-proxy"`
 
 type singleConnListener struct {
 	addr     net.Addr
@@ -80,12 +83,44 @@ func (l *singleConnListener) Addr() net.Addr {
 	return l.addr
 }
 
+func parseProxyBasicAuth(auth string) (username, password string, ok bool) {
+	const prefix = "Basic "
+	if len(auth) < len(prefix) || !strings.EqualFold(auth[:len(prefix)], prefix) {
+		return "", "", false
+	}
+	encoded := strings.TrimSpace(auth[len(prefix):])
+	if encoded == "" {
+		return "", "", false
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return "", "", false
+	}
+	username, password, ok = strings.Cut(string(decoded), ":")
+	if !ok {
+		return "", "", false
+	}
+	return username, password, true
+}
+
 func (p *proxyInstance) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if !p.trackGoroutine() {
 		writePlainError(w, http.StatusServiceUnavailable, "proxy is stopping")
 		return
 	}
 	defer p.wg.Done()
+
+	cfg := p.config()
+	if cfg.ProxyUsername != "" || cfg.ProxyPassword != "" {
+		gotUser, gotPass, ok := parseProxyBasicAuth(r.Header.Get("Proxy-Authorization"))
+		if !ok || !constantTimeCredentialsMatch([]byte(gotUser), []byte(gotPass), cfg.ProxyUsername, cfg.ProxyPassword) {
+			p.failedDials.Add(1)
+			p.recordError("http proxy authentication required")
+			w.Header().Set("Proxy-Authenticate", proxyAuthRealmHeader)
+			writePlainError(w, http.StatusProxyAuthRequired, "proxy authentication required")
+			return
+		}
+	}
 
 	if r.Method == http.MethodConnect {
 		p.handleHTTPConnect(w, r)
@@ -389,6 +424,13 @@ func stripHopByHopHeaders(h http.Header, preserveUpgrade bool) {
 			continue
 		}
 		h.Del(k)
+	}
+	for k := range h {
+		if strings.EqualFold(k, "Proxy-Authorization") ||
+			strings.EqualFold(k, "Proxy-Authenticate") ||
+			strings.EqualFold(k, "Proxy-Connection") {
+			delete(h, k)
+		}
 	}
 }
 

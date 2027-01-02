@@ -4,12 +4,14 @@ import (
 	"bufio"
 	"cmp"
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -98,21 +100,54 @@ type MetricsSnapshot struct {
 }
 
 func ValidateListenHost(host string) error {
-	if host != "127.0.0.1" && host != "::1" {
+	return ValidateListenHostWithAllowlist(host, nil)
+}
+
+func ValidateListenHostWithAllowlist(host string, allowed []string) error {
+	if store.IsLoopbackTunnelListenHost(host) {
+		return nil
+	}
+	if len(allowed) == 0 {
 		return fmt.Errorf("%w: listen_host %q must be literal 127.0.0.1 or ::1", ErrInvalidListenHost, host)
+	}
+	if host == "" || host != strings.TrimSpace(host) {
+		return fmt.Errorf("%w: listen_host %q must be literal 127.0.0.1, ::1, or an allowed literal IP", ErrInvalidListenHost, host)
+	}
+	addr, err := netip.ParseAddr(host)
+	if err != nil || addr.Zone() != "" || addr.Is4In6() || addr.IsUnspecified() || addr.IsMulticast() ||
+		(addr.Is4() && addr == netip.AddrFrom4([4]byte{255, 255, 255, 255})) {
+		return fmt.Errorf("%w: listen_host %q is not an allowed literal IP", ErrInvalidListenHost, host)
+	}
+	normAllowed, err := store.NormalizeTunnelAllowedListenHosts(allowed)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidListenHost, err)
+	}
+	if !slices.Contains(normAllowed, addr.String()) {
+		return fmt.Errorf("%w: listen_host %q is not in allowed_listen_hosts", ErrInvalidListenHost, host)
 	}
 	return nil
 }
 
 func ValidateConfig(cfg store.TunnelProxy) error {
+	return ValidateConfigWithAllowlist(cfg, nil)
+}
+
+func ValidateConfigWithAllowlist(cfg store.TunnelProxy, allowed []string) error {
 	if strings.TrimSpace(cfg.ID) == "" {
 		return fmt.Errorf("%w: proxy id is required", ErrInvalidConfig)
 	}
 	if strings.TrimSpace(cfg.OutletSiteID) == "" {
 		return fmt.Errorf("%w: outlet_site_id is required", ErrInvalidConfig)
 	}
-	if err := ValidateListenHost(cfg.ListenHost); err != nil {
+	if err := ValidateListenHostWithAllowlist(cfg.ListenHost, allowed); err != nil {
 		return err
+	}
+	if err := store.ValidateTunnelProxyCredentials(
+		cfg.ProxyUsername,
+		cfg.ProxyPassword,
+		!store.IsLoopbackTunnelListenHost(cfg.ListenHost),
+	); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidConfig, err)
 	}
 	if cfg.ListenPort < store.MinTunnelProxyListenPort || cfg.ListenPort > store.MaxTunnelProxyListenPort {
 		return fmt.Errorf("%w: listen_port %d must be in [%d, %d]",
@@ -130,21 +165,56 @@ func ValidateConfig(cfg store.TunnelProxy) error {
 	return nil
 }
 
+func constantTimeCredentialsMatch(gotUser, gotPass []byte, wantUser, wantPass string) bool {
+	userOK := subtle.ConstantTimeCompare(gotUser, []byte(wantUser))
+	passOK := subtle.ConstantTimeCompare(gotPass, []byte(wantPass))
+	return (userOK & passOK) == 1
+}
+
 type Manager struct {
 	tunnelMgr *tunnel.Manager
 
-	mu      sync.Mutex
-	proxies map[string]*proxyInstance
-	opLocks map[string]*sync.Mutex
-	closed  bool
+	mu                 sync.Mutex
+	proxies            map[string]*proxyInstance
+	opLocks            map[string]*sync.Mutex
+	allowedListenHosts []string
+	closed             bool
 }
 
 func NewManager(tunnelMgr *tunnel.Manager) *Manager {
 	return &Manager{
-		tunnelMgr: tunnelMgr,
-		proxies:   make(map[string]*proxyInstance),
-		opLocks:   make(map[string]*sync.Mutex),
+		tunnelMgr:          tunnelMgr,
+		proxies:            make(map[string]*proxyInstance),
+		opLocks:            make(map[string]*sync.Mutex),
+		allowedListenHosts: []string{},
 	}
+}
+
+func (m *Manager) SetAllowedListenHosts(hosts []string) {
+	cleaned := make([]string, 0, len(hosts))
+	for _, raw := range hosts {
+		norm, err := store.NormalizeTunnelAllowedListenHosts([]string{raw})
+		if err != nil || len(norm) == 0 {
+			continue
+		}
+		if !slices.Contains(cleaned, norm[0]) {
+			cleaned = append(cleaned, norm[0])
+		}
+	}
+	m.mu.Lock()
+	m.allowedListenHosts = cleaned
+	m.mu.Unlock()
+}
+
+func (m *Manager) AllowedListenHosts() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.allowedListenHosts) == 0 {
+		return []string{}
+	}
+	out := make([]string, len(m.allowedListenHosts))
+	copy(out, m.allowedListenHosts)
+	return out
 }
 
 func (m *Manager) lockProxyOp(proxyID string) func() {
@@ -160,7 +230,7 @@ func (m *Manager) lockProxyOp(proxyID string) func() {
 }
 
 func (m *Manager) Start(ctx context.Context, cfg store.TunnelProxy) (ProxyStatus, error) {
-	if err := ValidateConfig(cfg); err != nil {
+	if err := ValidateConfigWithAllowlist(cfg, m.AllowedListenHosts()); err != nil {
 		return ProxyStatus{}, err
 	}
 	if m.tunnelMgr == nil {
@@ -178,6 +248,7 @@ func (m *Manager) Start(ctx context.Context, cfg store.TunnelProxy) (ProxyStatus
 	if existing != nil {
 		oldCfg := existing.config()
 		if sameRuntimeConfig(oldCfg, cfg) {
+			existing.updateMetadata(cfg)
 			st := existing.status()
 			m.mu.Unlock()
 			return st, nil
@@ -222,7 +293,7 @@ func (m *Manager) Stop(proxyID string) error {
 }
 
 func (m *Manager) Update(ctx context.Context, cfg store.TunnelProxy) (ProxyStatus, error) {
-	if err := ValidateConfig(cfg); err != nil {
+	if err := ValidateConfigWithAllowlist(cfg, m.AllowedListenHosts()); err != nil {
 		return ProxyStatus{}, err
 	}
 	unlockOp := m.lockProxyOp(cfg.ID)
@@ -266,6 +337,8 @@ func (m *Manager) Update(ctx context.Context, cfg store.TunnelProxy) (ProxyStatu
 			switch {
 			case oldCfg.OutletSiteID != cfg.OutletSiteID:
 				oldRT.teardown("proxy outlet switched")
+			case oldCfg.ProxyUsername != cfg.ProxyUsername || oldCfg.ProxyPassword != cfg.ProxyPassword:
+				oldRT.teardown("proxy credentials updated")
 			case drainTimeout > 0:
 				go oldRT.drainAndTeardown(drainTimeout, "proxy config updated")
 			default:
@@ -404,7 +477,7 @@ func (m *Manager) startInstance(ctx context.Context, cfg store.TunnelProxy) (*pr
 		ctx = context.Background()
 	}
 	network := "tcp4"
-	if cfg.ListenHost == "::1" {
+	if ip := net.ParseIP(cfg.ListenHost); ip != nil && ip.To4() == nil {
 		network = "tcp6"
 	}
 	bindAddr := net.JoinHostPort(cfg.ListenHost, strconv.Itoa(cfg.ListenPort))
@@ -424,6 +497,7 @@ func (m *Manager) startInstance(ctx context.Context, cfg store.TunnelProxy) (*pr
 	}
 
 	inst := &proxyInstance{
+		mgr:         m,
 		tunnelMgr:   m.tunnelMgr,
 		cfg:         cfg,
 		ln:          ln,
@@ -461,7 +535,9 @@ func sameRuntimeConfig(a, b store.TunnelProxy) bool {
 		a.ListenPort == b.ListenPort &&
 		a.ConnectTimeoutMS == b.ConnectTimeoutMS &&
 		a.IdleTimeoutMS == b.IdleTimeoutMS &&
-		a.MaxConcurrentStreams == b.MaxConcurrentStreams
+		a.MaxConcurrentStreams == b.MaxConcurrentStreams &&
+		a.ProxyUsername == b.ProxyUsername &&
+		a.ProxyPassword == b.ProxyPassword
 }
 
 func isAddrInUse(err error) bool {
@@ -499,6 +575,7 @@ type proxyRuntime struct {
 }
 
 type proxyInstance struct {
+	mgr        *Manager
 	tunnelMgr  *tunnel.Manager
 	ln         net.Listener
 	boundPort  int
@@ -1052,10 +1129,20 @@ func (p *proxyInstance) currentRuntime() *proxyRuntime {
 	return p.rt
 }
 
+func (p *proxyInstance) allowedListenHosts() []string {
+	if p == nil || p.mgr == nil {
+		return nil
+	}
+	return p.mgr.AllowedListenHosts()
+}
+
 func (p *proxyInstance) updateMetadata(cfg store.TunnelProxy) {
 	p.stateMu.Lock()
 	p.cfg.Name = cfg.Name
 	p.cfg.AutoStart = cfg.AutoStart
+	p.cfg.ProxyUsername = cfg.ProxyUsername
+	p.cfg.ProxyPassword = cfg.ProxyPassword
+	p.cfg.OwnerTokenID = cfg.OwnerTokenID
 	p.cfg.UpdatedAt = cfg.UpdatedAt
 	p.stateMu.Unlock()
 }

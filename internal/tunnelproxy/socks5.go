@@ -15,13 +15,19 @@ import (
 
 	"noone/internal/comm/mux"
 	"noone/internal/comm/tunnel"
+	"noone/internal/store"
 )
 
 const (
 	socks5Version = 0x05
 
 	socks5MethodNoAuth       = 0x00
+	socks5MethodUserPass     = 0x02
 	socks5MethodNoAcceptable = 0xFF
+
+	socks5UserPassVersion = 0x01
+	socks5UserPassSuccess = 0x00
+	socks5UserPassFailure = 0x01
 
 	socks5CmdConnect      = 0x01
 	socks5CmdBind         = 0x02
@@ -64,16 +70,34 @@ func (p *proxyInstance) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 		}
 	}
 
-	if !slices.Contains(methods, socks5MethodNoAuth) {
-		_, _ = conn.Write([]byte{socks5Version, socks5MethodNoAcceptable})
-		p.failedDials.Add(1)
-		p.recordError("socks5 client did not offer No-Auth (0x00)")
-		return
-	}
-	if _, err := conn.Write([]byte{socks5Version, socks5MethodNoAuth}); err != nil {
-		p.failedDials.Add(1)
-		p.recordError(fmt.Sprintf("socks5 method reply write failed: %v", err))
-		return
+	cfg := p.config()
+	if cfg.ProxyUsername != "" || cfg.ProxyPassword != "" {
+		if !slices.Contains(methods, socks5MethodUserPass) {
+			_, _ = conn.Write([]byte{socks5Version, socks5MethodNoAcceptable})
+			p.failedDials.Add(1)
+			p.recordError("socks5 client did not offer Username/Password auth (0x02)")
+			return
+		}
+		if _, err := conn.Write([]byte{socks5Version, socks5MethodUserPass}); err != nil {
+			p.failedDials.Add(1)
+			p.recordError(fmt.Sprintf("socks5 method reply write failed: %v", err))
+			return
+		}
+		if !p.authenticateSOCKS5UserPass(conn, br, cfg.ProxyUsername, cfg.ProxyPassword) {
+			return
+		}
+	} else {
+		if !slices.Contains(methods, socks5MethodNoAuth) {
+			_, _ = conn.Write([]byte{socks5Version, socks5MethodNoAcceptable})
+			p.failedDials.Add(1)
+			p.recordError("socks5 client did not offer No-Auth (0x00)")
+			return
+		}
+		if _, err := conn.Write([]byte{socks5Version, socks5MethodNoAuth}); err != nil {
+			p.failedDials.Add(1)
+			p.recordError(fmt.Sprintf("socks5 method reply write failed: %v", err))
+			return
+		}
 	}
 
 	// 2. Request header: VER(1) + CMD(1) + RSV(1) + ATYP(1)
@@ -165,9 +189,60 @@ func (p *proxyInstance) handleSOCKS5(conn net.Conn, br *bufio.Reader) {
 	}
 }
 
+func (p *proxyInstance) authenticateSOCKS5UserPass(conn net.Conn, br *bufio.Reader, wantUser, wantPass string) bool {
+	var authHdr [2]byte
+	if _, err := io.ReadFull(br, authHdr[:]); err != nil {
+		p.failedDials.Add(1)
+		p.recordError(fmt.Sprintf("socks5 auth header read failed: %v", err))
+		return false
+	}
+	if authHdr[0] != socks5UserPassVersion {
+		_, _ = conn.Write([]byte{socks5UserPassVersion, socks5UserPassFailure})
+		p.failedDials.Add(1)
+		p.recordError(fmt.Sprintf("socks5 invalid auth subnegotiation version 0x%02x", authHdr[0]))
+		return false
+	}
+	ulen := int(authHdr[1])
+	uname := make([]byte, ulen)
+	if ulen > 0 {
+		if _, err := io.ReadFull(br, uname); err != nil {
+			p.failedDials.Add(1)
+			p.recordError(fmt.Sprintf("socks5 auth username read failed: %v", err))
+			return false
+		}
+	}
+	var plenBuf [1]byte
+	if _, err := io.ReadFull(br, plenBuf[:]); err != nil {
+		p.failedDials.Add(1)
+		p.recordError(fmt.Sprintf("socks5 auth password length read failed: %v", err))
+		return false
+	}
+	plen := int(plenBuf[0])
+	passwd := make([]byte, plen)
+	if plen > 0 {
+		if _, err := io.ReadFull(br, passwd); err != nil {
+			p.failedDials.Add(1)
+			p.recordError(fmt.Sprintf("socks5 auth password read failed: %v", err))
+			return false
+		}
+	}
+	if !constantTimeCredentialsMatch(uname, passwd, wantUser, wantPass) {
+		_, _ = conn.Write([]byte{socks5UserPassVersion, socks5UserPassFailure})
+		p.failedDials.Add(1)
+		p.recordError("socks5 username/password authentication failed")
+		return false
+	}
+	if _, err := conn.Write([]byte{socks5UserPassVersion, socks5UserPassSuccess}); err != nil {
+		p.failedDials.Add(1)
+		p.recordError(fmt.Sprintf("socks5 auth reply write failed: %v", err))
+		return false
+	}
+	return true
+}
+
 func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader, rt *proxyRuntime, dstHost string, dstPort uint16, family uint8) {
 	listenHost := p.config().ListenHost
-	if err := ValidateListenHost(listenHost); err != nil {
+	if err := ValidateListenHostWithAllowlist(listenHost, p.allowedListenHosts()); err != nil {
 		_ = writeSOCKS5Reply(conn, socks5RepGeneralFailure)
 		p.failedDials.Add(1)
 		p.recordError(err.Error())
@@ -175,7 +250,7 @@ func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader
 	}
 
 	udpNetwork := "udp4"
-	if listenHost == "::1" {
+	if ip := net.ParseIP(listenHost); ip != nil && ip.To4() == nil {
 		udpNetwork = "udp6"
 	}
 	var lc net.ListenConfig
@@ -235,7 +310,13 @@ func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader
 		stopAll()
 	}()
 
-	// Local loopback UDP -> Mux UDP stream
+	loopbackOnlyUDP := store.IsLoopbackTunnelListenHost(listenHost)
+	var tcpPeerIP net.IP
+	if tcpRemote, ok := conn.RemoteAddr().(*net.TCPAddr); ok && tcpRemote.IP != nil {
+		tcpPeerIP = tcpRemote.IP
+	}
+
+	// Local/bridge UDP -> Mux UDP stream
 	go func() {
 		defer wg.Done()
 		buf := make([]byte, maxUDPPacketBytes)
@@ -246,7 +327,14 @@ func (p *proxyInstance) handleSOCKS5UDPAssociate(conn net.Conn, br *bufio.Reader
 				return
 			}
 			srcUDP, ok := srcAddr.(*net.UDPAddr)
-			if !ok || !srcUDP.IP.IsLoopback() {
+			if !ok {
+				continue
+			}
+			if loopbackOnlyUDP {
+				if !srcUDP.IP.IsLoopback() {
+					continue
+				}
+			} else if !srcUDP.IP.IsLoopback() && (tcpPeerIP == nil || !srcUDP.IP.Equal(tcpPeerIP)) {
 				continue
 			}
 			if expectedClientIP != nil && !srcUDP.IP.Equal(expectedClientIP) {
