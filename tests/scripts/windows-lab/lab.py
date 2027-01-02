@@ -318,7 +318,7 @@ def resolve_deploy_action(site: dict, filename: str) -> tuple[str, bool]:
 
 
 def compile_aspnet_middleware_cs(cs_source: Path, out_dir: Path) -> Path:
-    proj = REPO_ROOT / "lab" / "hosts" / "dotnet-middleware" / "NoOneMiddleware.csproj"
+    proj = REPO_ROOT / "tests" / "lab" / "hosts" / "dotnet-middleware" / "NoOneMiddleware.csproj"
     if not proj.is_file():
         raise LabError(f"middleware build project does not exist: {proj}")
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -449,7 +449,7 @@ func startLocalNodePTYHost(t *testing.T, psk []byte) *localProcessHost {
 	if err != nil {
 		t.Fatal(err)
 	}
-	connectorPath := filepath.Join(repoRoot(t), "connectors", "node", "NoOneConnector.js")
+	connectorPath := filepath.Join(repoRoot(t), "runtimes", "connectors", "node", "NoOneConnector.js")
 	workDir := canonicalTempDir(t)
 	scriptPath := filepath.Join(workDir, "node_pty_host.js")
 	const hostJS = `'use strict';
