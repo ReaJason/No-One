@@ -21,6 +21,7 @@ import { openGenerator, selectWizardRuntime } from './helpers/siteWizard';
 
 const HOST_FIXTURE_DIR = path.join(
   REPO_ROOT,
+  'tests',
   'e2e',
   'tests',
   'fixtures',
