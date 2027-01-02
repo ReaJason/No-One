@@ -912,14 +912,14 @@ func TestClassicASPNoBareCOMMethodTruthinessChecks(t *testing.T) {
 	}
 	checkSource("generated asp stub", generated.Content)
 
-	connPath := filepath.Join("..", "..", "connectors", "asp", "NoOneConnector.asp")
+	connPath := filepath.Join("..", "..", "runtimes", "connectors", "asp", "NoOneConnector.asp")
 	connBytes, err := os.ReadFile(connPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", connPath, err)
 	}
 	checkSource(connPath, string(connBytes))
 
-	matches, err := filepath.Glob(filepath.Join("..", "..", "plugins", "*", "asp", "*.asp.js"))
+	matches, err := filepath.Glob(filepath.Join("..", "..", "runtimes", "plugins", "*", "asp", "*.asp.js"))
 	if err != nil {
 		t.Fatalf("glob ASP plugins: %v", err)
 	}

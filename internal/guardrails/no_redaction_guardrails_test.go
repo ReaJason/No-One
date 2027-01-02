@@ -44,9 +44,9 @@ func TestNoRedactionOrSecretIsolationGuardrail(t *testing.T) {
 		{rel: "cmd", exts: []string{".go"}},
 		{rel: "internal", exts: []string{".go"}},
 		{rel: filepath.Join("frontend", "src"), exts: []string{".ts", ".tsx", ".css"}},
-		{rel: "connectors", exts: []string{".java", ".cs", ".ashx", ".php", ".js", ".asp"}},
-		{rel: "plugins", exts: []string{".java", ".cs", ".php", ".js", ".asp"}},
-		{rel: filepath.Join("javagen-cli", "src", "main"), exts: []string{".java"}},
+		{rel: filepath.Join("runtimes", "connectors"), exts: []string{".java", ".cs", ".ashx", ".php", ".js", ".asp"}},
+		{rel: filepath.Join("runtimes", "plugins"), exts: []string{".java", ".cs", ".php", ".js", ".asp"}},
+		{rel: filepath.Join("runtimes", "javagen-cli", "src", "main"), exts: []string{".java"}},
 	}
 
 	for _, sr := range scanRoots {

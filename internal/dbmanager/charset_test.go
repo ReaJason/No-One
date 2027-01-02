@@ -319,7 +319,7 @@ func TestNodePluginMySQLCollationForCharset(t *testing.T) {
 	if err != nil {
 		t.Skip("node not available in PATH")
 	}
-	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "db_manager", "node", "db_manager.js"))
+	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "node", "db_manager.js"))
 	if err != nil {
 		t.Fatalf("resolve plugin path: %v", err)
 	}
@@ -439,7 +439,7 @@ func TestPHPPluginMySQLCharsetNormalization(t *testing.T) {
 	if err != nil {
 		t.Skip("php not available in PATH")
 	}
-	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "db_manager", "php", "db_manager.php"))
+	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "php", "db_manager.php"))
 	if err != nil {
 		t.Fatalf("resolve php plugin path: %v", err)
 	}

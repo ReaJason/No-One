@@ -62,14 +62,14 @@ while IFS= read -r -d '' path; do
                 frontend_rel_files+=("${path#frontend/}")
             fi
             ;;
-        e2e/*)
+        tests/e2e/*)
             run_e2e_fmt=1
             e2e_full_paths+=("$path")
             if is_oxfmt_ext "$path"; then
-                e2e_rel_files+=("${path#e2e/}")
+                e2e_rel_files+=("${path#tests/e2e/}")
             fi
             ;;
-        scripts/*|justfile)
+        packaging/scripts/*|tests/scripts/*|justfile)
             run_script_tests=1
             ;;
     esac
@@ -168,16 +168,16 @@ if [ "$run_frontend_fmt" -eq 1 ] && [ "${#frontend_rel_files[@]}" -gt 0 ]; then
 fi
 
 if [ "$run_e2e_fmt" -eq 1 ] && [ "${#e2e_rel_files[@]}" -gt 0 ]; then
-    if [ -x e2e/node_modules/.bin/oxfmt ] && git diff --quiet -- "${e2e_full_paths[@]}"; then
-        if ! (cd e2e && ./node_modules/.bin/oxfmt --check "${e2e_rel_files[@]}"); then
+    if [ -x tests/e2e/node_modules/.bin/oxfmt ] && git diff --quiet -- "${e2e_full_paths[@]}"; then
+        if ! (cd tests/e2e && ./node_modules/.bin/oxfmt --check "${e2e_rel_files[@]}"); then
             echo "pre-commit: e2e formatting check failed." >&2
-            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            echo "Fix with: pnpm --dir tests/e2e run fmt (or just e2e-fmt)" >&2
             exit 1
         fi
-    elif [ -x e2e/node_modules/.bin/oxfmt ]; then
-        if ! (cd e2e && ./node_modules/.bin/oxfmt --check .); then
+    elif [ -x tests/e2e/node_modules/.bin/oxfmt ]; then
+        if ! (cd tests/e2e && ./node_modules/.bin/oxfmt --check .); then
             echo "pre-commit: e2e formatting check failed." >&2
-            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            echo "Fix with: pnpm --dir tests/e2e run fmt (or just e2e-fmt)" >&2
             exit 1
         fi
     else
@@ -185,9 +185,9 @@ if [ "$run_e2e_fmt" -eq 1 ] && [ "${#e2e_rel_files[@]}" -gt 0 ]; then
             echo "pre-commit: pnpm not found in PATH; install pnpm before committing e2e changes." >&2
             exit 1
         fi
-        if ! pnpm --dir e2e run fmt:check; then
+        if ! pnpm --dir tests/e2e run fmt:check; then
             echo "pre-commit: e2e formatting check failed." >&2
-            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            echo "Fix with: pnpm --dir tests/e2e run fmt (or just e2e-fmt)" >&2
             exit 1
         fi
     fi
@@ -200,12 +200,12 @@ if [ "$run_script_tests" -eq 1 ]; then
     elif command -v python >/dev/null 2>&1 && python -c "import sys; assert sys.version_info >= (3, 8)" >/dev/null 2>&1; then
         py_bin="python"
     else
-        echo "pre-commit: Python 3.8+ not found in PATH; cannot run scripts/tests." >&2
+        echo "pre-commit: Python 3.8+ not found in PATH; cannot run tests/scripts/tests." >&2
         exit 1
     fi
-    if ! "$py_bin" -m unittest discover -s scripts/tests -p 'test_*.py' -v; then
+    if ! "$py_bin" -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v; then
         echo "pre-commit: Python script unit tests failed." >&2
-        echo "Re-run with: just script-test (or python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v)" >&2
+        echo "Re-run with: just script-test (or python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v)" >&2
         exit 1
     fi
 fi

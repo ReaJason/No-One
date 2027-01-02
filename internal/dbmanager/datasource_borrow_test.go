@@ -195,8 +195,8 @@ func TestJavaRealJVMPoolBorrowEmbeddedSpringAndDecrypt(t *testing.T) {
 	}
 
 	repoRoot := findRepoRootFromDBManager(t)
-	inspSrc := filepath.Join(repoRoot, "plugins", "db_inspector", "java", "DbInspectorPlugin.java")
-	mgrSrc := filepath.Join(repoRoot, "plugins", "db_manager", "java", "DbManagerPlugin.java")
+	inspSrc := filepath.Join(repoRoot, "runtimes", "plugins", "db_inspector", "java", "DbInspectorPlugin.java")
+	mgrSrc := filepath.Join(repoRoot, "runtimes", "plugins", "db_manager", "java", "DbManagerPlugin.java")
 
 	buildDir := t.TempDir()
 	compileJava15Plugin(t, javac8, inspSrc, buildDir, "DbInspectorPlugin")

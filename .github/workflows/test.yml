@@ -46,7 +46,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: scripts/ci_classify_changes.py
+          sparse-checkout: packaging/scripts/ci_classify_changes.py
           sparse-checkout-cone-mode: false
 
       - name: Classify changed paths
@@ -83,7 +83,7 @@ jobs:
             fi
           fi
 
-          python3 -I scripts/ci_classify_changes.py \
+          python3 -I packaging/scripts/ci_classify_changes.py \
             --workflow test \
             --event-name "$EVENT_NAME" \
             --full-regression "${FULL_REGRESSION:-false}" \
@@ -106,7 +106,7 @@ jobs:
       - name: Run guardrail tests
         run: |
           CGO_ENABLED=0 go test -count=1 ./internal/guardrails/...
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v
 
   javagen-stage:
     name: stage javagen payload
@@ -128,7 +128,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('runtimes/javagen-cli/build.gradle.kts', 'runtimes/javagen-cli/gradle.lockfile', 'runtimes/javagen-cli/gradle/verification-metadata.xml', 'runtimes/javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-modules-v1-${{ runner.os }}-
 
@@ -140,7 +140,7 @@ jobs:
         timeout-minutes: 20
         run: |
           for attempt in 1 2 3 4; do
-            if ./scripts/build-javagen.sh build/javagen; then
+            if ./packaging/scripts/build-javagen.sh build/javagen; then
               exit 0
             fi
             if [ "$attempt" -eq 4 ]; then
@@ -156,7 +156,7 @@ jobs:
           name: test-javagen-stage
           path: |
             build/javagen
-            javagen-cli/build/classes/java/main/com/noone/javagen/adapter
+            runtimes/javagen-cli/build/classes/java/main/com/noone/javagen/adapter
           if-no-files-found: error
           retention-days: 1
 
@@ -230,7 +230,7 @@ jobs:
           cache: ${{ matrix.e2e_webkit && 'pnpm' || '' }}
           cache-dependency-path: |
             frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+            tests/e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: (runner.os == 'Linux' || runner.os == 'Windows') && matrix.part == ''
@@ -252,7 +252,7 @@ jobs:
 
       - name: Install Mono, PHP CLI, and MinGW-w64 (Linux)
         if: runner.os == 'Linux' && matrix.part == ''
-        run: ./scripts/ci-apt-install.sh packages mono-devel php-cli gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
+        run: ./packaging/scripts/ci-apt-install.sh packages mono-devel php-cli gcc-mingw-w64-x86-64 gcc-mingw-w64-i686
 
       - name: Compile and smoke-test native helper C sources (Linux)
         if: runner.os == 'Linux' && matrix.part == ''
@@ -260,13 +260,13 @@ jobs:
         run: |
           set -euo pipefail
           gcc -std=c11 -Os -Wall -Wextra -Werror \
-            -o "$RUNNER_TEMP/noone-helper-linux" native/helper/helper_posix.c
+            -o "$RUNNER_TEMP/noone-helper-linux" runtimes/native/helper/helper_posix.c
           x86_64-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
             -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x170000000 -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-windows-x86_64.exe" native/helper/helper_windows.c
+            -o "$RUNNER_TEMP/noone-native-helper-windows-x86_64.exe" runtimes/native/helper/helper_windows.c
           i686-w64-mingw32-gcc -std=c11 -Os -Wall -Wextra -Werror \
             -Wl,--nxcompat,--dynamicbase -Wl,--no-insert-timestamp -Wl,--image-base,0x0f400000 -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-windows-x86.exe" native/helper/helper_windows.c
+            -o "$RUNNER_TEMP/noone-native-helper-windows-x86.exe" runtimes/native/helper/helper_windows.c
           python3 - "$RUNNER_TEMP/noone-helper-linux" <<'PY'
           import subprocess, sys
           frame = b"RTHP\x01\x01\x00\x00" + (b"\x00" * 12)
@@ -284,9 +284,9 @@ jobs:
         run: |
           set -euo pipefail
           ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch arm64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-darwin-arm64" native/helper/helper_posix.c
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-arm64" runtimes/native/helper/helper_posix.c
           ZERO_AR_DATE=1 clang -std=c11 -O2 -Wall -Wextra -Werror -arch x86_64 -Os -Wl,-dead_strip -Wl,-reproducible -frandom-seed=noone-native-helper \
-            -o "$RUNNER_TEMP/noone-native-helper-darwin-x86_64" native/helper/helper_posix.c
+            -o "$RUNNER_TEMP/noone-native-helper-darwin-x86_64" runtimes/native/helper/helper_posix.c
           host_arch="$(uname -m)"
           if [ "$host_arch" = "arm64" ] || [ "$host_arch" = "aarch64" ]; then
             probe_bin="$RUNNER_TEMP/noone-native-helper-darwin-arm64"
@@ -307,17 +307,17 @@ jobs:
       - name: Shell script syntax check
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
-        run: bash -n scripts/*.sh scripts/lib/*.sh
+        run: bash -n packaging/scripts/*.sh packaging/scripts/lib/*.sh tests/scripts/*.sh
 
       - name: Python script unit tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
-        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+        run: python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v
 
       - name: Packaging tool tests
         if: runner.os == 'Linux' && matrix.part == ''
         shell: bash
-        run: CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging
+        run: CGO_ENABLED=0 go test -count=1 ./cmd/packaging
 
       - name: Golangci-lint
         if: runner.os == 'Linux' && matrix.part == ''
@@ -412,7 +412,7 @@ jobs:
         shell: bash
         run: |
           pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
+          pnpm --dir tests/e2e install --frozen-lockfile
 
       - name: Build frontend and native macOS binary
         if: matrix.e2e_webkit
@@ -420,8 +420,8 @@ jobs:
         shell: bash
         run: |
           pnpm --dir frontend build
-          mkdir -p bin
-          CGO_ENABLED=0 go build -o bin/noone-desktop ./cmd/noone-desktop
+          mkdir -p build/bin
+          CGO_ENABLED=0 go build -o build/bin/noone-desktop ./cmd/noone-desktop
 
       - name: Setup Playwright WebKit
         if: matrix.e2e_webkit
@@ -435,7 +435,7 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          pnpm --dir e2e exec playwright test \
+          pnpm --dir tests/e2e exec playwright test \
             --config playwright.headless.config.ts \
             --project=webkit \
             tests/webkit-compat.spec.ts
@@ -445,7 +445,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-macos-webkit-results
-          path: e2e/test-results/
+          path: tests/e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -562,7 +562,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+            tests/e2e/pnpm-lock.yaml
 
       - name: Install frontend dependencies
         run: pnpm --dir frontend install --frozen-lockfile
@@ -583,16 +583,16 @@ jobs:
         run: pnpm --dir frontend build
 
       - name: Install e2e dependencies
-        run: pnpm --dir e2e install --frozen-lockfile
+        run: pnpm --dir tests/e2e install --frozen-lockfile
 
       - name: Check e2e formatting (oxfmt)
-        run: pnpm --dir e2e run fmt:check
+        run: pnpm --dir tests/e2e run fmt:check
 
       - name: Lint e2e (oxlint --type-aware)
-        run: pnpm --dir e2e run lint
+        run: pnpm --dir tests/e2e run lint
 
       - name: Typecheck e2e (tsc)
-        run: pnpm --dir e2e run typecheck
+        run: pnpm --dir tests/e2e run typecheck
 
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -600,8 +600,8 @@ jobs:
 
       - name: Build reusable Linux headless binary for E2E jobs
         run: |
-          mkdir -p bin
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/noone-desktop ./cmd/noone-desktop
+          mkdir -p build/bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o build/bin/noone-desktop ./cmd/noone-desktop
 
       - name: Upload reusable Linux E2E bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -609,7 +609,7 @@ jobs:
           name: linux-e2e-bundle
           path: |
             frontend/dist
-            bin/noone-desktop
+            build/bin/noone-desktop
           if-no-files-found: error
           retention-days: 1
 
@@ -698,10 +698,10 @@ jobs:
           path: .
 
       - name: Run distribution script unit tests
-        run: python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+        run: python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v
 
       - name: Verify staged javagen payload
-        run: python3 -I scripts/javagen_distribution.py verify build/javagen
+        run: python3 -I packaging/scripts/javagen_distribution.py verify build/javagen
 
   e2e-headless:
     name: e2e (headless, ${{ matrix.project }}, ${{ matrix.shard }}/${{ matrix.shard_total }})
@@ -726,7 +726,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: |
             frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+            tests/e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -748,7 +748,7 @@ jobs:
         timeout-minutes: 5
         run: |
           for attempt in 1 2; do
-            if ./scripts/build-roslyn-pack.sh; then
+            if ./packaging/scripts/build-roslyn-pack.sh; then
               exit 0
             fi
             if [ "$attempt" -eq 2 ]; then
@@ -760,7 +760,7 @@ jobs:
           done
 
       - name: Install PHP CLI and sqlite3 (Linux)
-        run: ./scripts/ci-apt-install.sh packages php-cli sqlite3
+        run: ./packaging/scripts/ci-apt-install.sh packages php-cli sqlite3
 
       - name: Download reusable Linux E2E bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -770,9 +770,9 @@ jobs:
 
       - name: Restore binary permissions and install e2e dependencies
         run: |
-          chmod +x bin/noone-desktop
+          chmod +x build/bin/noone-desktop
           pnpm --dir frontend install --frozen-lockfile
-          pnpm --dir e2e install --frozen-lockfile
+          pnpm --dir tests/e2e install --frozen-lockfile
 
       - name: Setup Playwright browser (${{ matrix.project }})
         timeout-minutes: 15
@@ -783,7 +783,7 @@ jobs:
       - name: Run headless Playwright specs
         timeout-minutes: 20
         run: |
-          pnpm --dir e2e exec playwright test \
+          pnpm --dir tests/e2e exec playwright test \
             --config playwright.headless.config.ts \
             --project=${{ matrix.project }} \
             --shard=${{ matrix.shard }}/${{ matrix.shard_total }} \
@@ -824,7 +824,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-headless-${{ matrix.project }}-shard-${{ matrix.shard }}-of-${{ matrix.shard_total }}-results
-          path: e2e/test-results/
+          path: tests/e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
 
@@ -845,7 +845,7 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
-          cache-dependency-path: e2e/pnpm-lock.yaml
+          cache-dependency-path: tests/e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -858,7 +858,7 @@ jobs:
 
       - name: Install Xorg dummy display and runtime dependencies
         run: |
-          ./scripts/ci-apt-install.sh packages \
+          ./packaging/scripts/ci-apt-install.sh packages \
             php-cli \
             sqlite3 \
             xserver-xorg-core \
@@ -873,8 +873,8 @@ jobs:
 
       - name: Restore binary permissions and install e2e dependencies
         run: |
-          chmod +x bin/noone-desktop
-          pnpm --dir e2e install --frozen-lockfile
+          chmod +x build/bin/noone-desktop
+          pnpm --dir tests/e2e install --frozen-lockfile
 
       - name: Setup Playwright Chromium
         timeout-minutes: 15
@@ -887,8 +887,8 @@ jobs:
         env:
           DESKTOP_SCREENSHOT_E2E_GRAPHICAL: '1'
         run: |
-          ./scripts/with-desktop-screenshot-xorg.sh -- \
-            pnpm --dir e2e exec playwright test \
+          ./tests/scripts/with-desktop-screenshot-xorg.sh -- \
+            pnpm --dir tests/e2e exec playwright test \
               --config playwright.headless.config.ts \
               --project=chromium \
               --grep @graphical \
@@ -899,7 +899,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-desktop-screenshot-graphical-results
-          path: e2e/test-results/
+          path: tests/e2e/test-results/
           if-no-files-found: ignore
           retention-days: 7
 

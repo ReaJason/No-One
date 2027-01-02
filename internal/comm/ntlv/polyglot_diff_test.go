@@ -184,7 +184,7 @@ func TestPolyglotNTLVDifferentialProperty(t *testing.T) {
 	nodeOnlyCases := buildPolyglotNTLVCases(16, true)
 
 	t.Run("nodejs", func(t *testing.T) {
-		worker := startNodeNTLVWorker(t, filepath.Join(repoRoot, "connectors", "node", "NoOneConnector.js"))
+		worker := startNodeNTLVWorker(t, filepath.Join(repoRoot, "runtimes", "connectors", "node", "NoOneConnector.js"))
 		allCases := make([]any, 0, len(sharedCases)+len(nodeOnlyCases))
 		allCases = append(allCases, sharedCases...)
 		allCases = append(allCases, nodeOnlyCases...)
@@ -192,7 +192,7 @@ func TestPolyglotNTLVDifferentialProperty(t *testing.T) {
 	})
 
 	t.Run("php", func(t *testing.T) {
-		worker := startPHPNTLVWorker(t, filepath.Join(repoRoot, "connectors", "php", "NoOneConnector.php"))
+		worker := startPHPNTLVWorker(t, filepath.Join(repoRoot, "runtimes", "connectors", "php", "NoOneConnector.php"))
 		assertPolyglotCanonicalBatch(t, worker, sharedCases)
 	})
 }

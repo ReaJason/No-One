@@ -1,5 +1,5 @@
 <?php
-require_once dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php';
+require_once dirname(__FILE__) . '/../../../runtimes/connectors/php/NoOneConnector.php';
 
 function assertReview($condition, $message)
 {
@@ -19,7 +19,7 @@ assertReview(bin2hex(NoOneConnector::encodeNTLV(new NoOneInt64(6442450944.0))) =
 assertReview(bin2hex(NoOneConnector::encodeNTLV(new NoOneInt64(4294967295.0))) === '0300000000ffffffff', 'Int64 low word 0xffffffff was encoded incorrectly');
 assertReview(bin2hex(NoOneConnector::encodeNTLV(new NoOneInt64(-1.0))) === '03ffffffffffffffff', 'Int64 negative boundary was encoded incorrectly');
 
-$source = file_get_contents(dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php');
+$source = file_get_contents(dirname(__FILE__) . '/../../../runtimes/connectors/php/NoOneConnector.php');
 assertReview(strpos($source, '@mux:') === false, 'PHP dead @mux markers must be removed');
 $int64Vectors = array(
     array('9007199254740992', '030020000000000000'),

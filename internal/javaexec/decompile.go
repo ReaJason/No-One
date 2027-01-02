@@ -101,7 +101,7 @@ func findDevJavaGenDir() string {
 	for range 8 {
 		for _, rel := range []string{
 			filepath.Join("build", "javagen"),
-			filepath.Join("javagen-cli", "build", "javagen-dist"),
+			filepath.Join("runtimes", "javagen-cli", "build", "javagen-dist"),
 		} {
 			cand := filepath.Join(cur, rel)
 			if isRegularFile(filepath.Join(cand, "javagen-cli.jar")) {

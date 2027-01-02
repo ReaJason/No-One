@@ -78,7 +78,7 @@ func TestCmdExecLargeOutputFfmAndJnaNoPipeDeadlock(t *testing.T) {
 	jdkHome := findJDK22PlusHome(t)
 	root := repoRootForJavaExecTest(t)
 	pluginsDir := filepath.Join(root, "internal", "assets", "dist", "plugins")
-	jnaJar := filepath.Join(root, "javagen-cli", "build", "javagen-dist", "lib", "jna-5.13.0.jar")
+	jnaJar := filepath.Join(root, "runtimes", "javagen-cli", "build", "javagen-dist", "lib", "jna-5.13.0.jar")
 	if _, err := os.Stat(jnaJar); err != nil {
 		t.Skipf("jna-5.13.0.jar unavailable at %s: %v", jnaJar, err)
 	}
@@ -174,7 +174,7 @@ func TestCmdExecMixedLargeStdoutStderrFfmAndJnaNoHang(t *testing.T) {
 	jdkHome := findJDK22PlusHome(t)
 	root := repoRootForJavaExecTest(t)
 	pluginsDir := filepath.Join(root, "internal", "assets", "dist", "plugins")
-	jnaJar := filepath.Join(root, "javagen-cli", "build", "javagen-dist", "lib", "jna-5.13.0.jar")
+	jnaJar := filepath.Join(root, "runtimes", "javagen-cli", "build", "javagen-dist", "lib", "jna-5.13.0.jar")
 	if _, err := os.Stat(jnaJar); err != nil {
 		t.Skipf("jna-5.13.0.jar unavailable at %s: %v", jnaJar, err)
 	}

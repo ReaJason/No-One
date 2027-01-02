@@ -52,9 +52,9 @@ func setupM4CompiledLayerOverrides(t *testing.T, jdk8Home string) map[string][]b
 		t.Fatalf("unexpected error resolving %s: %v", assets.PluginIDJavaCodeExecSecrets, err)
 	}
 	compiled := map[string][]byte{
-		assets.PluginIDJavaCodeExecHost:          compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
-		assets.PluginIDJavaCodeExecSnippetRunner: compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java", assets.JavaCodeExecMaxClassBytes),
-		assets.PluginIDJavaCodeExecSecrets:       compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecSecretsPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecHost:          compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecSnippetRunner: compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecRunnerPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecSecrets:       compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecSecretsPlugin.java", assets.JavaCodeExecMaxClassBytes),
 	}
 	prev := resolveCodeExecLayerOverride
 	resolveCodeExecLayerOverride = func(layerID string) ([]byte, error) {

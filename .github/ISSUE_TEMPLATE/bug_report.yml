@@ -36,10 +36,10 @@ body:
         - "Desktop & Web Workbench (frontend/ · mygo WKWebView / WebView2 / Headless)"
         - "Control Plane, WebAPI & SQLite / OPSEC (internal/app · webapi · store · opsec)"
         - "NNEP/3.0 Protocol, Multi-Hop Topology & Tunnel Proxy (internal/comm · tunnelproxy)"
-        - "Connectors & Payload Generator (connectors/ · builder · scriptgen · javagen-cli)"
-        - "Builtin / Custom Plugins & Database Manager (plugins/ · internal/dbmanager)"
+        - "Connectors & Payload Generator (runtimes/connectors/ · builder · scriptgen · runtimes/javagen-cli)"
+        - "Builtin / Custom Plugins & Database Manager (runtimes/plugins/ · internal/dbmanager)"
         - "Loopback MCP Server & Scopes (internal/mcpserver)"
-        - "Packaging, Release & Verification Lab (scripts/ · lab/ · e2e/)"
+        - "Packaging, Release & Verification Lab (packaging/ · tests/lab/ · tests/e2e/)"
         - "Not sure / Cross-cutting"
     validations:
       required: false

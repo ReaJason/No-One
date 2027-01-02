@@ -49,11 +49,23 @@ func AcquireSlab(payloadCap int) *Slab {
 	var s *Slab
 	switch {
 	case payloadCap <= SlabSmallPayload:
-		s = smallSlabPool.Get().(*Slab)
+		if pooled, ok := smallSlabPool.Get().(*Slab); ok && pooled != nil {
+			s = pooled
+		} else {
+			s = &Slab{Buf: make([]byte, SlabSmallPayload+SessionSlabOverhead), tier: 1}
+		}
 	case payloadCap <= SlabMediumPayload:
-		s = mediumSlabPool.Get().(*Slab)
+		if pooled, ok := mediumSlabPool.Get().(*Slab); ok && pooled != nil {
+			s = pooled
+		} else {
+			s = &Slab{Buf: make([]byte, SlabMediumPayload+SessionSlabOverhead), tier: 2}
+		}
 	case payloadCap <= SlabLargePayload:
-		s = largeSlabPool.Get().(*Slab)
+		if pooled, ok := largeSlabPool.Get().(*Slab); ok && pooled != nil {
+			s = pooled
+		} else {
+			s = &Slab{Buf: make([]byte, SlabLargePayload+SessionSlabOverhead), tier: 3}
+		}
 	default:
 		s = &Slab{Buf: make([]byte, payloadCap+SessionSlabOverhead), tier: 0}
 	}

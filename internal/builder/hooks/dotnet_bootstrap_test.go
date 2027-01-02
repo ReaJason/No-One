@@ -79,11 +79,11 @@ func buildFreshDotNetArtifacts(t *testing.T) testDotNetArtifacts {
 			dll  string
 			dst  *[]byte
 		}{
-			{filepath.Join(root, "connectors", "dotnet", "NoOneConnector.csproj"), "c35", "NoOneConnector.dll", &testDotNetArtifactsVal.conn35},
-			{filepath.Join(root, "connectors", "dotnet", "NoOneConnectorModern.csproj"), "c8", "NoOneConnector_net8.dll", &testDotNetArtifactsVal.conn8},
-			{filepath.Join(root, "connectors", "dotnet", "mux", "NoOneMuxEngine.csproj"), "m35", "NoOneMuxEngine.dll", &testDotNetArtifactsVal.mux35},
-			{filepath.Join(root, "connectors", "dotnet", "mux", "NoOneMuxEngineModern.csproj"), "m8", "NoOneMuxEngine_net8.dll", &testDotNetArtifactsVal.mux8},
-			{filepath.Join(root, "connectors", "dotnet", "bridge", "DotNetCoreStreamBridge.csproj"), "br", "DotNetCoreStreamBridge.dll", &testDotNetArtifactsVal.bridge},
+			{filepath.Join(root, "runtimes", "connectors", "dotnet", "NoOneConnector.csproj"), "c35", "NoOneConnector.dll", &testDotNetArtifactsVal.conn35},
+			{filepath.Join(root, "runtimes", "connectors", "dotnet", "NoOneConnectorModern.csproj"), "c8", "NoOneConnector_net8.dll", &testDotNetArtifactsVal.conn8},
+			{filepath.Join(root, "runtimes", "connectors", "dotnet", "mux", "NoOneMuxEngine.csproj"), "m35", "NoOneMuxEngine.dll", &testDotNetArtifactsVal.mux35},
+			{filepath.Join(root, "runtimes", "connectors", "dotnet", "mux", "NoOneMuxEngineModern.csproj"), "m8", "NoOneMuxEngine_net8.dll", &testDotNetArtifactsVal.mux8},
+			{filepath.Join(root, "runtimes", "connectors", "dotnet", "bridge", "DotNetCoreStreamBridge.csproj"), "br", "DotNetCoreStreamBridge.dll", &testDotNetArtifactsVal.bridge},
 		}
 		for _, s := range specs {
 			outDir := filepath.Join(outRoot, s.out)

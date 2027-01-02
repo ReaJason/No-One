@@ -481,7 +481,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -856,7 +856,7 @@ func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
 	keys := nnep3DeriveKeys(psk, siteBaseID)
 	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
 
-	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
 		t.Fatal(err)
 	}

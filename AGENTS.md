@@ -15,5 +15,5 @@ Polyglot local desktop management platform for isolated blue-team security resea
 ## Core Commands
 
 - `just check` — full fast guardrails, tests, linters, i18n, typecheck, and build.
-- `just build-assets` — rebuild embedded artifacts after editing `connectors/` or `plugins/`.
-- `just test-javagen && ./scripts/build-javagen.sh build/javagen` — verify and rebuild JavaGen after editing `javagen-cli/`.
+- `just build-assets` — rebuild embedded artifacts after editing `runtimes/connectors/` or `runtimes/plugins/`.
+- `just test-javagen && ./packaging/scripts/build-javagen.sh build/javagen` — verify and rebuild JavaGen after editing `runtimes/javagen-cli/`.

@@ -10,7 +10,7 @@ const net = require('net');
 const zlib = require('zlib');
 const childProcess = require('child_process');
 const dgram = require('dgram');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require(path.join(__dirname, '..', '..', '..', 'runtimes', 'connectors', 'node', 'NoOneConnector.js'));
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-interop-'));
 const file = path.join(temp, 'sample.txt');
@@ -66,7 +66,7 @@ const siblingRoot = fs.mkdtempSync(path.join(path.dirname(temp), path.basename(t
 assert.strictEqual(request({ op: 'api.call', method: 'fs.stat_read', args: { path: file } }).error, 'unknown_api');
 assert.strictEqual(request({ op: 'api.call', method: 'log.tail', args: { path: file } }).error, 'unknown_api');
 
-const payload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'fs_manager', 'node', 'fs_manager.js'));
+const payload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'fs_manager', 'node', 'fs_manager.js'));
 const args = { action: 'read', path: file, offset: 0, limit: 1024 };
 let result = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '2.0.0', payload, cache: true, args });
 assert.strictEqual(result.status, 'ok');
@@ -403,7 +403,7 @@ function verifyFsTransferV14(pluginVer, tag) {
 
 verifyFsTransferV14('2.0.0', 'std');
 assert.strictEqual(request({ op: 'plugin_list' }).plugins[0], 'fs.manager@2.0.0');
-const muxPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'mux', 'node_mux_ext.js'));
+const muxPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'connectors', 'node', 'mux', 'node_mux_ext.js'));
 const stage = request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() });
 assert.strictEqual(stage.status, 'ok', stage.error_detail && stage.error_detail.toString());
 assert.strictEqual(stage.stream_staged, true);
@@ -478,7 +478,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
   const closedPort = tmpSrv.address().port;
   await new Promise((resolve) => tmpSrv.close(resolve));
   try {
-    const psPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'port_scan', 'node', 'port_scan.js'));
+    const psPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'port_scan', 'node', 'port_scan.js'));
     const packed = Buffer.alloc(4);
     packed.writeUInt16BE(openPort, 0);
     packed.writeUInt16BE(closedPort, 2);
@@ -499,7 +499,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert.strictEqual(psResp.data.n, '2');
     assert(Buffer.isBuffer(psResp.data.o) && psResp.data.o.length === 2 && psResp.data.o.readUInt16BE(0) === openPort, 'net.port_scan open port mismatch');
 
-    const reconPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'recon', 'node', 'recon.js'));
+    const reconPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'recon', 'node', 'recon.js'));
     async function asyncPluginExec(payload, pluginID, args) {
       const nowEx = Math.floor(Date.now() / 1000);
       const nonce = Buffer.alloc(12);
@@ -778,7 +778,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     await new Promise((resolve) => echoSrv.listen(0, '127.0.0.1', resolve));
     const echoPort = echoSrv.address().port;
     try {
-      const hrPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'http_repeater', 'node', 'http_repeater.js'));
+      const hrPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'http_repeater', 'node', 'http_repeater.js'));
       const hrNow = Math.floor(Date.now() / 1000);
       const hrNonce = Buffer.alloc(12);
       hrNonce.writeUInt32BE(hrNow, 0);
@@ -802,7 +802,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
     if (nodeMajor >= 20 && process.platform !== 'win32') {
       const osTag = process.platform === 'linux' ? 'linux' : 'unix';
-      const fs20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'fs_manager', 'node', 'fs_manager_node20_unix.js'));
+      const fs20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'fs_manager', 'node', 'fs_manager_node20_unix.js'));
       const fs20Res = request({ op: 'plugin_exec', plugin_id: 'fs.manager', plugin_ver: '1.1.0', payload: fs20, cache: true, args: { action: 'read', path: file, offset: 0, limit: 1024 } });
       assert.strictEqual(fs20Res.status, 'ok');
       assert.strictEqual(fs20Res.data.content.toString(), 'first\nsecond\n');
@@ -812,7 +812,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       assert.strictEqual(fs.readFileSync(fs20CopyDst, 'utf8'), 'first\nsecond\n');
       verifyFsTransferV14('1.1.0', 'node20');
 
-      const cmd20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'cmd_exec', 'node', 'cmd_exec_node20_unix.js'));
+      const cmd20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'cmd_exec', 'node', 'cmd_exec_node20_unix.js'));
       const cmd20Now = Math.floor(Date.now() / 1000);
       const cmd20Nonce = Buffer.alloc(12); cmd20Nonce.writeUInt32BE(cmd20Now, 0); cmd20Nonce.writeBigUInt64BE(BigInt(nonceCounter++), 4);
       const cmd20Wire = packFrame(keys, endpointID, 0, 0, 1, cmd20Nonce, crypto.randomBytes(12), encodeNTLV({
@@ -824,14 +824,14 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
       assert.strictEqual(cmd20Resp.status, 'ok');
       assert.strictEqual(cmd20Resp.data.stdout.toString(), 'node20-ok');
 
-      const pn20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'proc_net', 'node', `proc_net_node20_${osTag}.js`));
+      const pn20 = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'proc_net', 'node', `proc_net_node20_${osTag}.js`));
       const pn20Res = request({ op: 'plugin_exec', plugin_id: 'sys.proc_net', plugin_ver: '1.0.0', payload: pn20, cache: false, args: { m: 'proc' } });
       assert.strictEqual(pn20Res.status, 'ok');
       assert.strictEqual(pn20Res.data.ok.toString(), '1');
       request({ op: 'plugin_unload', plugin_id: '*' });
     }
 
-    const dbPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_manager', 'node', 'db_manager.js'));
+    const dbPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'db_manager', 'node', 'db_manager.js'));
     async function callDb(dbArgs, withPayload) {
       const dbNow = Math.floor(Date.now() / 1000);
       const n = Buffer.alloc(12);
@@ -951,7 +951,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert.strictEqual(dbClose.ok, '1');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.manager' }).unloaded, 1);
 
-    const dbInspPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'db_inspector', 'node', 'db_inspector.js'));
+    const dbInspPayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'db_inspector', 'node', 'db_inspector.js'));
     fs.writeFileSync(path.join(temp, '.env'), 'DATABASE_URL=postgres://interop_user:interopPlainPass!@127.0.0.1:5432/interop_db\n');
     const inspNow = Math.floor(Date.now() / 1000);
     const inspNonce = Buffer.alloc(12);
@@ -986,7 +986,7 @@ assert.strictEqual(request({ op: 'plugin_unload', plugin_id: '*' }).unloaded, 1)
     assert(inspJsonRaw.includes('interopPlainPass!'), 'node db.inspector omitted plaintext credential');
     assert.strictEqual(request({ op: 'plugin_unload', plugin_id: 'db.inspector' }).unloaded, 1);
 
-    const archivePayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'plugins', 'archive_pack', 'node', 'archive_pack.js'));
+    const archivePayload = fs.readFileSync(path.join(__dirname, '..', '..', '..', 'runtimes', 'plugins', 'archive_pack', 'node', 'archive_pack.js'));
     const packDir = path.join(temp, 'pack_src');
     fs.mkdirSync(path.join(packDir, 'nested'), { recursive: true });
     fs.writeFileSync(path.join(packDir, 'nested', 'hello.txt'), 'node-archive-pack-body', 'utf8');

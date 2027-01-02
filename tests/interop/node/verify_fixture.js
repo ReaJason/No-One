@@ -2,7 +2,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { NoOneConnector, encodeNTLV, decodeNTLV } = require(path.join(__dirname, '..', '..', '..', 'connectors', 'node', 'NoOneConnector.js'));
+const { NoOneConnector, encodeNTLV, decodeNTLV } = require(path.join(__dirname, '..', '..', '..', 'runtimes', 'connectors', 'node', 'NoOneConnector.js'));
 
 const fixturePath = process.argv[2] || path.join(__dirname, '..', 'testdata', 'vectors.json');
 const outPath = process.argv[3] || path.join(__dirname, '..', 'testdata', 'out_node.json');

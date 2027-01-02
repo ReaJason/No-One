@@ -909,19 +909,19 @@ func TestReleaseVerifyCIInlineFallbackParity(t *testing.T) {
 
 	requiredSnippets := []string{
 		"if: steps.ci_gate.outputs.inline_mode == 'full'",
-		"e2e/pnpm-lock.yaml",
+		"tests/e2e/pnpm-lock.yaml",
 		"uses: golangci/golangci-lint-action@",
 		"version: v2.16.0",
 		"args: ./...",
 		"CGO_ENABLED=0 golangci-lint fmt --diff ./...",
 		"args: --build-tags=interop ./tests/interop/...",
-		"bash -n scripts/*.sh scripts/lib/*.sh .githooks/pre-commit",
-		"python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v",
+		"bash -n packaging/scripts/*.sh packaging/scripts/lib/*.sh tests/scripts/*.sh .githooks/pre-commit",
+		"python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v",
 		"CGO_ENABLED=0 go vet ./...",
-		"pnpm --dir e2e install --frozen-lockfile",
-		"pnpm --dir e2e run fmt:check",
-		"pnpm --dir e2e run lint",
-		"pnpm --dir e2e run typecheck",
+		"pnpm --dir tests/e2e install --frozen-lockfile",
+		"pnpm --dir tests/e2e run fmt:check",
+		"pnpm --dir tests/e2e run lint",
+		"pnpm --dir tests/e2e run typecheck",
 	}
 	for _, want := range requiredSnippets {
 		if !strings.Contains(verifyBlock, want) {
@@ -1158,8 +1158,8 @@ func TestReleaseWorkflowVerifyCIGuardrail(t *testing.T) {
 	if got := extractStepScalarField(interopStep, "if"); got != "steps.ci_gate.outputs.inline_mode == 'interop'" {
 		t.Errorf("release.yml: interop-only step `if` = %q, want %q", got, "steps.ci_gate.outputs.inline_mode == 'interop'")
 	}
-	if !strings.Contains(extractStepRunScript(interopStep), "./scripts/run-interop.sh --skip-build") {
-		t.Errorf("release.yml: interop-only step must execute `./scripts/run-interop.sh --skip-build`")
+	if !strings.Contains(extractStepRunScript(interopStep), "./tests/scripts/run-interop.sh --skip-build") {
+		t.Errorf("release.yml: interop-only step must execute `./tests/scripts/run-interop.sh --skip-build`")
 	}
 
 	ciGateStep := extractStepLinesByName(verifyLines, "Check GitHub Actions CI status for release commit")
@@ -1489,9 +1489,9 @@ func TestReleaseStagedConcurrencySigningAndChannelRefreshGuardrail(t *testing.T)
 		}
 	}
 
-	updateScriptRaw, err := os.ReadFile(filepath.Join(root, "scripts", "update-channels.sh"))
+	updateScriptRaw, err := os.ReadFile(filepath.Join(root, "packaging", "scripts", "update-channels.sh"))
 	if err != nil {
-		t.Fatalf("read scripts/update-channels.sh: %v", err)
+		t.Fatalf("read packaging/scripts/update-channels.sh: %v", err)
 	}
 	updateScript := string(updateScriptRaw)
 	if !strings.Contains(updateScript, "gh api --paginate --slurp") || !strings.Contains(updateScript, "channel-manifests") {

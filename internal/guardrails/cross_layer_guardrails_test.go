@@ -218,7 +218,7 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 				interopCorpus := in.interopTextByRT[v.Runtime]
 				baseFile := filepath.Base(v.DistPath)
 				if !strings.Contains(interopCorpus, pluginID) && !strings.Contains(interopCorpus, baseFile) {
-					violations = append(violations, fmt.Sprintf("builtin plugin %q for runtime %q is not referenced in tests/interop/%s or scripts/run-interop.sh", pluginID, v.Runtime, v.Runtime))
+					violations = append(violations, fmt.Sprintf("builtin plugin %q for runtime %q is not referenced in tests/interop/%s or tests/scripts/run-interop.sh", pluginID, v.Runtime, v.Runtime))
 				}
 			}
 		}
@@ -232,9 +232,9 @@ func isInternalDotNetContainerPlugin(pluginID string) bool {
 
 func collectInteropCorpus(t *testing.T, root string) map[string]string {
 	t.Helper()
-	runInteropRaw, err := os.ReadFile(filepath.Join(root, "scripts", "run-interop.sh"))
+	runInteropRaw, err := os.ReadFile(filepath.Join(root, "tests", "scripts", "run-interop.sh"))
 	if err != nil {
-		t.Fatalf("read scripts/run-interop.sh: %v", err)
+		t.Fatalf("read tests/scripts/run-interop.sh: %v", err)
 	}
 	shared := string(runInteropRaw)
 	if raw, readErr := os.ReadFile(filepath.Join(root, "tests", "interop", "plugin_interop_test.go")); readErr == nil {

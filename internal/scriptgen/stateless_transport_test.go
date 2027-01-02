@@ -118,9 +118,9 @@ console.log('ASP_STATELESS_OK');
 		})
 	}
 	if phpErr == nil {
-		run("php", phpBin, phpSource, filepath.Join("..", "..", "connectors", "php", "NoOneConnector.php"))
+		run("php", phpBin, phpSource, filepath.Join("..", "..", "runtimes", "connectors", "php", "NoOneConnector.php"))
 	}
 	if nodeErr == nil {
-		run("asp", nodeBin, aspSource, filepath.Join("..", "..", "connectors", "asp", "NoOneConnector.asp"))
+		run("asp", nodeBin, aspSource, filepath.Join("..", "..", "runtimes", "connectors", "asp", "NoOneConnector.asp"))
 	}
 }

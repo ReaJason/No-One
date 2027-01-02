@@ -535,7 +535,7 @@ func runWindowsLabCLI(t *testing.T, repoRoot string, args ...string) string {
 }
 
 func runWindowsLabCLIResult(repoRoot string, args ...string) (string, error) {
-	script := filepath.Join(repoRoot, "scripts", "windows-lab", "lab.py")
+	script := filepath.Join(repoRoot, "tests", "scripts", "windows-lab", "lab.py")
 	commandArgs := append([]string{script}, args...)
 	command := exec.Command("python3", commandArgs...)
 	command.Dir = repoRoot

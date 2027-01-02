@@ -50,7 +50,7 @@ jobs:
           INPUT_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
-          source scripts/lib/packaging.sh
+          source packaging/scripts/lib/packaging.sh
           VERSION="${INPUT_VERSION:-$(read_mygo_version "$PWD")}"
           validate_release_version "$VERSION"
           INCLUDE_JAVAGEN=false

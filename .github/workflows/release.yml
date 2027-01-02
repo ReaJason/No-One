@@ -70,16 +70,16 @@ jobs:
           NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          go run ./scripts/tools/packaging update-validate-key
+          go run ./cmd/packaging update-validate-key
 
       - name: Preflight shell syntax and release guardrails
         run: |
           set -euo pipefail
-          bash -n scripts/*.sh scripts/lib/*.sh
+          bash -n packaging/scripts/*.sh packaging/scripts/lib/*.sh tests/scripts/*.sh
           if [ -f internal/assets/dist/native_helper/SHA256SUMS.sig ]; then
             export NOONE_REQUIRE_SIGNED_HELPER=1
           fi
-          CGO_ENABLED=0 go test -count=1 ./internal/assets/... ./internal/guardrails/... ./internal/buildinfo/... ./internal/update/... ./scripts/tools/packaging/...
+          CGO_ENABLED=0 go test -count=1 ./internal/assets/... ./internal/guardrails/... ./internal/buildinfo/... ./internal/update/... ./cmd/packaging/...
 
       - name: Resolve version and javagen mode
         id: meta
@@ -88,7 +88,7 @@ jobs:
           INPUT_JAVAGEN: ${{ inputs.include_javagen }}
         run: |
           set -euo pipefail
-          source scripts/lib/packaging.sh
+          source packaging/scripts/lib/packaging.sh
           if [[ "$GITHUB_REF" == refs/tags/* ]]; then
             REF="$GITHUB_REF_NAME"
             VERSION="${REF#v}"
@@ -97,7 +97,7 @@ jobs:
             REF="v$INPUT_VERSION"
           fi
           validate_release_version "$VERSION"
-          go run ./scripts/tools/packaging calver-validate "$VERSION"
+          go run ./cmd/packaging calver-validate "$VERSION"
 
           PRERELEASE=false
           CORE_AND_PRE="${VERSION%%+*}"
@@ -275,7 +275,7 @@ jobs:
           cache: ${{ steps.ci_gate.outputs.inline_mode == 'full' && 'pnpm' || '' }}
           cache-dependency-path: |
             frontend/pnpm-lock.yaml
-            e2e/pnpm-lock.yaml
+            tests/e2e/pnpm-lock.yaml
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
@@ -290,7 +290,7 @@ jobs:
 
       - name: Install Mono and PHP CLI for inline verification
         if: steps.ci_gate.outputs.inline_mode == 'full' || steps.ci_gate.outputs.inline_mode == 'interop'
-        run: ./scripts/ci-apt-install.sh packages mono-devel php-cli
+        run: ./packaging/scripts/ci-apt-install.sh packages mono-devel php-cli
 
       - name: Golangci-lint
         if: steps.ci_gate.outputs.inline_mode == 'full'
@@ -333,27 +333,27 @@ jobs:
         if: steps.ci_gate.outputs.inline_mode == 'full'
         run: |
           set -euo pipefail
-          bash -n scripts/*.sh scripts/lib/*.sh .githooks/pre-commit
-          python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
+          bash -n packaging/scripts/*.sh packaging/scripts/lib/*.sh tests/scripts/*.sh .githooks/pre-commit
+          python3 -m unittest discover -s tests/scripts/tests -p 'test_*.py' -v
           CGO_ENABLED=0 go vet ./...
-          CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/... ./scripts/tools/...
+          CGO_ENABLED=0 go test -timeout 15m ./cmd/... ./internal/...
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend run fmt:check
           pnpm --dir frontend run lint
           pnpm --dir frontend test
           pnpm --dir frontend run check:i18n
           pnpm --dir frontend build
-          pnpm --dir e2e install --frozen-lockfile
-          pnpm --dir e2e run fmt:check
-          pnpm --dir e2e run lint
-          pnpm --dir e2e run typecheck
-          ./scripts/run-interop.sh --skip-build
+          pnpm --dir tests/e2e install --frozen-lockfile
+          pnpm --dir tests/e2e run fmt:check
+          pnpm --dir tests/e2e run lint
+          pnpm --dir tests/e2e run typecheck
+          ./tests/scripts/run-interop.sh --skip-build
 
       - name: Run inline 5-runtime interop verification
         if: steps.ci_gate.outputs.inline_mode == 'interop'
         run: |
           set -euo pipefail
-          ./scripts/run-interop.sh --skip-build
+          ./tests/scripts/run-interop.sh --skip-build
 
   package:
     name: build packages
@@ -447,11 +447,11 @@ jobs:
           NOONE_UPDATE_SIGNING_KEY: ${{ secrets.NOONE_UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          go run ./scripts/tools/packaging update-sign \
+          go run ./cmd/packaging update-sign \
             -version "$VERSION" \
             -sums dist/SHA256SUMS.txt \
             -out dist/SHA256SUMS.txt.sig
-          go run ./scripts/tools/packaging update-verify \
+          go run ./cmd/packaging update-verify \
             -version "$VERSION" \
             -sums dist/SHA256SUMS.txt \
             -sig dist/SHA256SUMS.txt.sig
@@ -480,7 +480,7 @@ jobs:
           latest=false
           if [ "$PRERELEASE" != "true" ]; then
             existing_tags="$(gh release list -R "$GITHUB_REPOSITORY" -L 100 --exclude-drafts --exclude-pre-releases --json tagName -q '.[].tagName' || true)"
-            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./scripts/tools/packaging version-pick -channel stable -allow-empty || true)"
+            top="$(printf '%s\n%s\n' "$existing_tags" "$REF" | go run ./cmd/packaging version-pick -channel stable -allow-empty || true)"
             if [ -z "$top" ] || [ "$top" = "$REF" ]; then
               latest=true
             fi
@@ -514,7 +514,7 @@ jobs:
             macos_ok=true
           fi
 
-          go run ./scripts/tools/packaging release-notes \
+          go run ./cmd/packaging release-notes \
             -version "$VERSION" \
             -repo "$GITHUB_REPOSITORY" \
             -generated-notes-file generated-notes.md \

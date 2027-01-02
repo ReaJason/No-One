@@ -174,7 +174,7 @@ func nodeHTTPExchangeHeaders(t *testing.T, client *http.Client, endpoint string,
 
 func stageNodeCore(t *testing.T, client *http.Client, endpoint string, keys nnep3TestKeys) {
 	t.Helper()
-	coreBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "node", "NoOneConnector.js"))
+	coreBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "node", "NoOneConnector.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,7 +214,7 @@ func stageNodeConnectorBytes(t *testing.T, client *http.Client, endpoint string,
 
 func stageNodeMux(t *testing.T, client *http.Client, endpoint string, keys nnep3TestKeys) {
 	t.Helper()
-	muxBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "node", "mux", "node_mux_ext.js"))
+	muxBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "node", "mux", "node_mux_ext.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + serv
 		t.Fatalf("ordinary upgrade status=%d want 204 stderr=%s", status, stderr)
 	}
 
-	connectorBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "node", "NoOneConnector.js"))
+	connectorBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "node", "NoOneConnector.js"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -694,7 +694,7 @@ const server = http.createServer((req, res) => { res.writeHead(404); res.end('mi
 noone.install(server);
 server.listen(0, '127.0.0.1', () => console.log('READY:http://127.0.0.1:' + server.address().port + '/'));
 `, filename))
-	coreBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "node", "NoOneConnector.js"))
+	coreBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "node", "NoOneConnector.js"))
 	if err != nil {
 		t.Fatal(err)
 	}

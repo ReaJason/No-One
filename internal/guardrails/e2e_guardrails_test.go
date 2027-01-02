@@ -20,7 +20,7 @@ var (
 
 func TestAllE2ESpecsCoveredByWorkflows(t *testing.T) {
 	root := repoRoot(t)
-	actualSpecs := collectE2ESpecs(t, filepath.Join(root, "e2e"))
+	actualSpecs := collectE2ESpecs(t, filepath.Join(root, "tests", "e2e"))
 	if len(actualSpecs) == 0 {
 		t.Fatalf("no Playwright spec files found under e2e/tests")
 	}
@@ -225,7 +225,7 @@ func TestProtectedTestPathsOwnedByCodeowners(t *testing.T) {
 		"/.github/CODEOWNERS",
 		"/.github/workflows/",
 		"/AGENTS.md",
-		"/e2e/",
+		"/tests/e2e/",
 		"/internal/guardrails/",
 	}
 	for _, pattern := range requiredPatterns {
@@ -238,7 +238,7 @@ func TestProtectedTestPathsOwnedByCodeowners(t *testing.T) {
 
 func TestNoWaitForTimeoutInE2ESpecs(t *testing.T) {
 	root := repoRoot(t)
-	e2eDir := filepath.Join(root, "e2e")
+	e2eDir := filepath.Join(root, "tests", "e2e")
 	specs := collectE2ESpecs(t, e2eDir)
 	for _, relSpec := range specs {
 		raw, err := os.ReadFile(filepath.Join(e2eDir, filepath.FromSlash(relSpec)))
@@ -253,7 +253,7 @@ func TestNoWaitForTimeoutInE2ESpecs(t *testing.T) {
 
 func TestHeadlessPlaywrightConfigDecoupledFromLabLock(t *testing.T) {
 	root := repoRoot(t)
-	cfgPath := filepath.Join(root, "e2e", "playwright.headless.config.ts")
+	cfgPath := filepath.Join(root, "tests", "e2e", "playwright.headless.config.ts")
 	raw, err := os.ReadFile(cfgPath)
 	if err != nil {
 		t.Fatalf("read e2e/playwright.headless.config.ts: %v", err)

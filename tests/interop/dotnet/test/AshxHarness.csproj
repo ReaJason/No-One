@@ -14,7 +14,7 @@
   </ItemGroup>
   <Target Name="PrepareAshx" BeforeTargets="CoreCompile">
     <PropertyGroup>
-      <AshxSource>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../../../connectors/dotnet/NoOneConnector.ashx'))</AshxSource>
+      <AshxSource>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/../../../../runtimes/connectors/dotnet/NoOneConnector.ashx'))</AshxSource>
     </PropertyGroup>
     <WriteLinesToFile File="NoOneConnector.ashx.cs" Lines="$(AshxSource.Substring(59))" Overwrite="true" />
   </Target>

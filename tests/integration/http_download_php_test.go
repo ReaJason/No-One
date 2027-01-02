@@ -12,7 +12,7 @@ import (
 
 func TestHTTPDownloadPHPSourceAndNoCurlFallback(t *testing.T) {
 	root := repoRoot(t)
-	sourcePath := filepath.Join(root, "plugins", "http_download", "php", "http_download.php")
+	sourcePath := filepath.Join(root, "runtimes", "plugins", "http_download", "php", "http_download.php")
 	source, err := os.ReadFile(sourcePath)
 	if err != nil {
 		t.Fatalf("read PHP download plugin source: %v", err)

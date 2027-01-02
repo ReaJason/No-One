@@ -9,6 +9,6 @@
   <ItemGroup>
     <Compile Include="TransportHarness.cs" />
     <Compile Include="TestWire.cs" />
-    <Compile Include="../../../../connectors/dotnet/NoOneMiddleware.cs" Link="NoOneMiddleware.cs" />
+    <Compile Include="../../../../runtimes/connectors/dotnet/NoOneMiddleware.cs" Link="NoOneMiddleware.cs" />
   </ItemGroup>
 </Project>
