@@ -301,6 +301,9 @@ func stageClassicASPBundle(t *testing.T, node, script, pskHex string, keys envel
 }
 
 func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is unavailable")

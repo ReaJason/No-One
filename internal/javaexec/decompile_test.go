@@ -13,6 +13,9 @@ import (
 )
 
 func TestDecompileClassesRealJavaGenCLI(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	javagenDir := strings.TrimSpace(os.Getenv("NOONE_JAVAGEN_DIR"))
 	if javagenDir == "" {
 		wd, err := os.Getwd()

@@ -325,6 +325,9 @@ namespace DotNetMcpHostApp
 }
 
 func TestDotNetMCPToolsRealHostProjectionScopeOpsecAndExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	hostOS, hostArch, hostBits := mcpHostNativeTriple(t)
 	ctx := context.Background()
 

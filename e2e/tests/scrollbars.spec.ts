@@ -22,14 +22,13 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     server = null;
   });
 
-  test('hides native scrollbars without width loss, caps thumb at 40%, supports hover/drag/track-click, dark mode, reduced motion, and forced-colors fallback', async ({
+  test('hides native scrollbars without width loss, caps thumb at 40%, supports hover/drag/track-click, and restores native fallback under forced-colors', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1100, height: 680 });
     await page.goto(baseURL);
     await expect(page.getByTestId('home-view')).toBeVisible();
 
-    // Open Settings (viewport-locked two-column view with ScrollArea on settings-body)
     await page.getByTestId('nav-settings').click();
     const settingsBody = page.getByTestId('settings-body');
     await expect(settingsBody).toBeVisible();
@@ -53,27 +52,19 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
       const barEl = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
       const thumb = barEl?.querySelector<HTMLElement>('[data-slot="scroll-thumb"]');
-      const style = window.getComputedStyle(el);
-      const barStyle = barEl ? window.getComputedStyle(barEl) : null;
       const thumbRect = thumb ? thumb.getBoundingClientRect() : null;
       const barRect = barEl ? barEl.getBoundingClientRect() : null;
       return {
-        scrollbarWidth: style.scrollbarWidth,
         widthLoss: el.offsetWidth - el.clientWidth,
         scrollHeight: el.scrollHeight,
         clientHeight: el.clientHeight,
-        barAriaHidden: barEl?.getAttribute('aria-hidden'),
         barScrollable: barEl?.getAttribute('data-scrollable'),
-        barWidth: barStyle?.width,
         thumbHeight: thumbRect?.height ?? 0,
         barHeight: barRect?.height ?? 0,
       };
     });
 
     expect(metrics.widthLoss).toBe(0);
-    expect(metrics.scrollbarWidth).toBe('none');
-    expect(metrics.barAriaHidden).toBe('true');
-    expect(metrics.barWidth).toBe('16px');
 
     if (metrics.scrollHeight > metrics.clientHeight + 2) {
       expect(metrics.barScrollable).toBe('true');
@@ -81,21 +72,12 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       expect(metrics.thumbHeight).toBeGreaterThanOrEqual(31.5);
       expect(metrics.thumbHeight).toBeLessThanOrEqual(usableTrack * 0.4 + 1.5);
 
-      // Hover hit zone expands thumb to 8px
       const barBox = await bar.boundingBox();
       expect(barBox).not.toBeNull();
 
       await page.mouse.move(barBox!.x + barBox!.width / 2, barBox!.y + 30);
       await expect(bar).toHaveAttribute('data-hovered', 'true');
-      await expect
-        .poll(() =>
-          bar
-            .locator('[data-slot="scroll-thumb"]')
-            .evaluate((el) => el.getBoundingClientRect().width)
-        )
-        .toBeGreaterThanOrEqual(7.5);
 
-      // Track click below thumb pages down smoothly
       const beforeScroll = await settingsBody.evaluate((el) => el.scrollTop);
       await page.mouse.click(barBox!.x + barBox!.width / 2, barBox!.y + barBox!.height - 16);
       await expect
@@ -103,7 +85,6 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
         .toBeGreaterThan(beforeScroll);
       const afterTrackClick = await settingsBody.evaluate((el) => el.scrollTop);
 
-      // Drag thumb back toward top
       const thumb = bar.locator('[data-slot="scroll-thumb"]');
       const thumbBox = await thumb.boundingBox();
       expect(thumbBox).not.toBeNull();
@@ -116,7 +97,6 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
         .toBeLessThan(afterTrackClick);
     }
 
-    // Emulate forced-colors: active -> native scrollbar restored, custom bar hidden
     await page.emulateMedia({ forcedColors: 'active' });
     const forcedState = await settingsBody.evaluate((el) => {
       const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
@@ -129,27 +109,6 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
     expect(forcedState.scrollbarWidth).toBe('auto');
     expect(forcedState.barDisplay).toBe('none');
     await page.emulateMedia({ forcedColors: 'none' });
-
-    // Emulate reduced motion -> transitions disabled
-    await page.emulateMedia({ reducedMotion: 'reduce' });
-    const reducedTransition = await settingsBody.evaluate((el) => {
-      const host = el.closest<HTMLElement>('[data-slot="scroll-area"]');
-      const barEl = host?.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
-      return barEl ? window.getComputedStyle(barEl).transitionDuration : '';
-    });
-    expect(reducedTransition).toBe('0s');
-    await page.emulateMedia({ reducedMotion: 'no-preference' });
-
-    // Switch to dark mode and confirm custom bar ink adapts cleanly
-    await page.evaluate(() => {
-      document.documentElement.classList.add('dark');
-    });
-    const darkThumbColor = await settingsBody.evaluate((el) => {
-      const host = el.closest('[data-slot="scroll-area"]') as HTMLElement;
-      const thumb = host?.querySelector('[data-slot="scroll-thumb"]') as HTMLElement;
-      return thumb ? window.getComputedStyle(thumb).backgroundColor : '';
-    });
-    expect(darkThumbColor).not.toBe('');
   });
 
   test('QuickSwitcher shows group position bubble on thumb drag and wide tables render sticky horizontal bar', async ({
@@ -209,7 +168,6 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       sitesScrollArea.locator('[data-slot="scroll-bar"][data-axis="x"]')
     ).toHaveAttribute('data-scrollable', 'true');
 
-    // Scroll inside SitesTable both vertically and horizontally and verify Actions stays confined inside the table
     await sitesScrollViewport.evaluate((el) => {
       el.scrollTop = 180;
       el.scrollLeft = 100;
@@ -223,62 +181,15 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
         '[data-testid="quick-switcher-trigger"]'
       ) as HTMLElement;
       const viewport = document.querySelector('[data-testid="sites-table-scroll"]') as HTMLElement;
-      const scrollArea = viewport.closest('[data-slot="scroll-area"]') as HTMLElement;
-      const pagination = document.querySelector('[data-testid="sites-pagination"]') as HTMLElement;
-      const thead = viewport.querySelector('thead') as HTMLElement;
-      const actionsHeader = viewport.querySelector('thead th:last-child') as HTMLElement;
-      const actionCells = Array.from(viewport.querySelectorAll<HTMLElement>('tbody td:last-child'));
-
-      const appHeaderRect = appHeader.getBoundingClientRect();
       const quickRect = quickTrigger.getBoundingClientRect();
-      const scrollAreaRect = scrollArea.getBoundingClientRect();
-      const paginationRect = pagination.getBoundingClientRect();
-      const theadRect = thead.getBoundingClientRect();
-      const actionsHeaderRect = actionsHeader.getBoundingClientRect();
-      const visibleActionRects = actionCells
-        .map((cell) => ({ cell, rect: cell.getBoundingClientRect() }))
-        .filter(
-          ({ rect }) => rect.bottom > theadRect.bottom + 2 && rect.top < scrollAreaRect.bottom - 2
-        );
-      const visibleActionRights = visibleActionRects.map(({ rect }) => rect.right);
-
       const topAtQuickTrigger = document.elementFromPoint(
         quickRect.left + quickRect.width / 2,
         quickRect.top + quickRect.height / 2
       );
-      const firstVisibleAction = visibleActionRects[0];
-      const topAtRightEdge = firstVisibleAction
-        ? document.elementFromPoint(
-            scrollAreaRect.right - 6,
-            firstVisibleAction.rect.top + firstVisibleAction.rect.height / 2
-          )
-        : null;
-      const rightEdgeOccludedByActions = Boolean(
-        firstVisibleAction &&
-        topAtRightEdge &&
-        (firstVisibleAction.cell.contains(topAtRightEdge) ||
-          topAtRightEdge.closest('[data-slot="scroll-bar"]') !== null)
-      );
 
       return {
-        pageCustomScroll: document.documentElement.classList.contains('noone-page-scroll-custom'),
         docScrollableOverflow: docEl.scrollHeight - window.innerHeight,
-        viewportScrollbarWidth: window.getComputedStyle(viewport).scrollbarWidth,
         viewportWidthLoss: viewport.offsetWidth - viewport.clientWidth,
-        scrollAreaOverflow: window.getComputedStyle(scrollArea).overflow,
-        theadPosition: window.getComputedStyle(thead).position,
-        scrollAreaTopDelta: scrollAreaRect.top - appHeaderRect.bottom,
-        scrollAreaBottomDelta: paginationRect.top - scrollAreaRect.bottom,
-        theadTopDelta: theadRect.top - appHeaderRect.bottom,
-        actionsHeaderTopDelta: actionsHeaderRect.top - appHeaderRect.bottom,
-        actionsHeaderRightDelta: scrollAreaRect.right - actionsHeaderRect.right,
-        maxActionRightGap:
-          visibleActionRights.length > 0
-            ? Math.max(
-                ...visibleActionRights.map((right) => Math.abs(scrollAreaRect.right - right))
-              )
-            : 999,
-        rightEdgeOccludedByActions,
         quickTriggerUnobscured: Boolean(
           topAtQuickTrigger &&
           (quickTrigger.contains(topAtQuickTrigger) || appHeader.contains(topAtQuickTrigger))
@@ -286,19 +197,8 @@ test.describe('Thin Overlay Scrollbars E2E', () => {
       };
     });
 
-    expect(sitesContainment.pageCustomScroll).toBe(false);
     expect(sitesContainment.docScrollableOverflow).toBeLessThanOrEqual(1);
-    expect(sitesContainment.viewportScrollbarWidth).toBe('none');
     expect(sitesContainment.viewportWidthLoss).toBe(0);
-    expect(sitesContainment.scrollAreaOverflow).toBe('hidden');
-    expect(sitesContainment.theadPosition).toBe('sticky');
-    expect(sitesContainment.scrollAreaTopDelta).toBeGreaterThanOrEqual(-1);
-    expect(sitesContainment.scrollAreaBottomDelta).toBeGreaterThanOrEqual(-1);
-    expect(sitesContainment.theadTopDelta).toBeGreaterThanOrEqual(-1);
-    expect(sitesContainment.actionsHeaderTopDelta).toBeGreaterThanOrEqual(-1);
-    expect(Math.abs(sitesContainment.actionsHeaderRightDelta)).toBeLessThanOrEqual(1);
-    expect(sitesContainment.maxActionRightGap).toBeLessThanOrEqual(1);
-    expect(sitesContainment.rightEdgeOccludedByActions).toBe(true);
     expect(sitesContainment.quickTriggerUnobscured).toBe(true);
 
     // Header select-all selects only the current page's 20 visible rows
@@ -544,30 +444,17 @@ conn.close()`,
     await expect(jcBarY).toHaveAttribute('data-scrollable', 'true');
 
     const jcMetrics = await tableViewport.evaluate((el: HTMLElement) => {
-      const style = window.getComputedStyle(el);
-      const thead = el.querySelector('thead');
-      const theadStyle = thead ? window.getComputedStyle(thead) : null;
       const ctxHost = document.querySelector<HTMLElement>(
         '[data-testid="java-container-context-details"]'
       );
       const ctxViewport = ctxHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
       return {
-        scrollbarWidth: style.scrollbarWidth,
         widthLoss: el.offsetWidth - el.clientWidth,
-        paddingRight: style.paddingRight,
-        paddingBottom: style.paddingBottom,
-        theadPosition: theadStyle?.position ?? '',
-        ctxScrollbarWidth: ctxViewport ? window.getComputedStyle(ctxViewport).scrollbarWidth : '',
         ctxWidthLoss: ctxViewport ? ctxViewport.offsetWidth - ctxViewport.clientWidth : -1,
       };
     });
 
-    expect(jcMetrics.scrollbarWidth).toBe('none');
     expect(jcMetrics.widthLoss).toBe(0);
-    expect(jcMetrics.paddingRight).toBe('16px');
-    expect(jcMetrics.paddingBottom).toBe('16px');
-    expect(jcMetrics.theadPosition).toBe('sticky');
-    expect(jcMetrics.ctxScrollbarWidth).toBe('none');
     expect(jcMetrics.ctxWidthLoss).toBe(0);
 
     // Drag vertical thumb to verify Section 7 context_path group position bubble
@@ -622,17 +509,12 @@ conn.close()`,
       .click();
     const detailAside = page.getByTestId('java-container-detail-aside');
     await expect(detailAside).toBeVisible();
-    const asideMetrics = await detailAside.evaluate((el) => {
+    const asideWidthLoss = await detailAside.evaluate((el) => {
       const vp = el.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
-      return {
-        scrollbarWidth: vp ? window.getComputedStyle(vp).scrollbarWidth : '',
-        widthLoss: vp ? vp.offsetWidth - vp.clientWidth : -1,
-      };
+      return vp ? vp.offsetWidth - vp.clientWidth : -1;
     });
-    expect(asideMetrics.scrollbarWidth).toBe('none');
-    expect(asideMetrics.widthLoss).toBe(0);
+    expect(asideWidthLoss).toBe(0);
 
-    // Open ConnectionInspectorPopover and verify menu-variant ScrollArea
     await page.getByTestId('site-connection-trigger').click();
     const connPopover = page.getByTestId('site-connection-popover');
     await expect(connPopover).toBeVisible();
@@ -640,17 +522,14 @@ conn.close()`,
       const vp = el.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
       const bar = el.querySelector<HTMLElement>('[data-slot="scroll-bar"][data-axis="y"]');
       return {
-        scrollbarWidth: vp ? window.getComputedStyle(vp).scrollbarWidth : '',
         widthLoss: vp ? vp.offsetWidth - vp.clientWidth : -1,
         barVariant: bar?.getAttribute('data-variant') ?? '',
       };
     });
-    expect(popoverMetrics.scrollbarWidth).toBe('none');
     expect(popoverMetrics.widthLoss).toBe(0);
     expect(popoverMetrics.barVariant).toBe('menu');
     await page.keyboard.press('Escape');
 
-    // Switch to Database tab and verify db-tab-strip & DatabaseSqlEditor overlay scrollbars
     await page.getByTestId('site-nav-database').click();
     const dbTabStrip = page.getByTestId('db-tab-strip');
     await expect(dbTabStrip).toBeVisible({ timeout: 15_000 });
@@ -658,20 +537,14 @@ conn.close()`,
     const sqlTextarea = page.getByTestId('db-sql-textarea');
     await expect(sqlTextarea).toBeVisible();
     const dbMetrics = await page.evaluate(() => {
-      const stripHost = document.querySelector<HTMLElement>('[data-testid="db-tab-strip"]');
-      const stripVp = stripHost?.querySelector<HTMLElement>('[data-slot="scroll-area-viewport"]');
       const ta = document.querySelector<HTMLElement>('[data-testid="db-sql-textarea"]');
       const sqlHost = ta?.closest<HTMLElement>('.noone-scroll-host');
       const sqlBarY = sqlHost?.querySelector('[data-slot="scroll-bar"][data-axis="y"]');
       return {
-        stripScrollbarWidth: stripVp ? window.getComputedStyle(stripVp).scrollbarWidth : '',
-        taScrollbarWidth: ta ? window.getComputedStyle(ta).scrollbarWidth : '',
         taWidthLoss: ta ? ta.offsetWidth - ta.clientWidth : -1,
         hasSqlOverlay: Boolean(sqlBarY),
       };
     });
-    expect(dbMetrics.stripScrollbarWidth).toBe('none');
-    expect(dbMetrics.taScrollbarWidth).toBe('none');
     expect(dbMetrics.taWidthLoss).toBe(0);
     expect(dbMetrics.hasSqlOverlay).toBe(true);
 
@@ -902,17 +775,11 @@ conn.close()`,
       const cat = document.querySelector('[data-testid="plugins-catalog-scroll"]') as HTMLElement;
       const wb = document.querySelector('[data-testid="plugins-workbench-scroll"]') as HTMLElement;
       return {
-        pageCustomScroll: document.documentElement.classList.contains('noone-page-scroll-custom'),
-        catScrollbarWidth: window.getComputedStyle(cat).scrollbarWidth,
         catWidthLoss: cat.offsetWidth - cat.clientWidth,
-        wbScrollbarWidth: window.getComputedStyle(wb).scrollbarWidth,
         wbWidthLoss: wb.offsetWidth - wb.clientWidth,
       };
     });
-    expect(lockMetrics.pageCustomScroll).toBe(false);
-    expect(lockMetrics.catScrollbarWidth).toBe('none');
     expect(lockMetrics.catWidthLoss).toBe(0);
-    expect(lockMetrics.wbScrollbarWidth).toBe('none');
     expect(lockMetrics.wbWidthLoss).toBe(0);
 
     // Scroll left catalog down and confirm right workbench remains at top

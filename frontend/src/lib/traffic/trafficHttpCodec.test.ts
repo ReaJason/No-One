@@ -7,7 +7,15 @@ import {
   parseRawHttpRequestToProfile,
   parseRawHttpResponseToProfile,
 } from './trafficHttpCodec.ts';
-import type { TrafficProfile } from '../../types.ts';
+import { isBodyCarrier, isEncodingAllowedForCarrier, TRAFFIC_ENCODINGS } from './trafficProfile.ts';
+import type {
+  TrafficCarrier,
+  TrafficCarrierType,
+  TrafficEncoding,
+  TrafficMatchRule,
+  TrafficProfile,
+  TrafficRequestSpec,
+} from '../../types.ts';
 
 const BUILTIN_FIXTURES: TrafficProfile[] = [
   {
@@ -444,4 +452,408 @@ test('formatRawHttpRequest reflects header, query, and cookie match rules even w
   assert.match(formatted, /^POST \/\?channel=sync HTTP\/1\.1/);
   assert.match(formatted, /^X-Nodejs-Qa: 1$/m);
   assert.match(formatted, /^Cookie: gate_ck=ok$/m);
+});
+
+interface DeterministicRng {
+  nextFloat: () => number;
+  int: (min: number, maxInclusive: number) => number;
+  bool: (trueProb?: number) => boolean;
+  pick: <T>(items: readonly T[]) => T;
+  token: (alphabet: string, minLen: number, maxLen: number) => string;
+}
+
+function createMulberry32(seed: number): DeterministicRng {
+  let state = seed >>> 0;
+  const nextFloat = (): number => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let z = state;
+    z = Math.imul(z ^ (z >>> 15), z | 1);
+    z ^= z + Math.imul(z ^ (z >>> 7), z | 61);
+    return ((z ^ (z >>> 14)) >>> 0) / 4294967296;
+  };
+  const int = (min: number, maxInclusive: number): number =>
+    min + Math.floor(nextFloat() * (maxInclusive - min + 1));
+  const bool = (trueProb = 0.5): boolean => nextFloat() < trueProb;
+  const pick = <T>(items: readonly T[]): T => items[int(0, items.length - 1)];
+  const token = (alphabet: string, minLen: number, maxLen: number): string => {
+    const len = int(minLen, maxLen);
+    let out = '';
+    for (let i = 0; i < len; i += 1) {
+      out += alphabet[int(0, alphabet.length - 1)];
+    }
+    return out;
+  };
+  return { nextFloat, int, bool, pick, token };
+}
+
+const IDENT_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789_';
+const VALUE_ALPHABET = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~:@/$%';
+const HTTP_REQ_CARRIERS: readonly TrafficCarrierType[] = [
+  'raw_body',
+  'template',
+  'form_field',
+  'multipart_field',
+  'header',
+  'cookie',
+  'query',
+];
+const HTTP_RESP_CARRIERS: readonly TrafficCarrierType[] = [
+  'raw_body',
+  'template',
+  'header',
+  'cookie',
+];
+const TEMPLATE_FACTORIES: ReadonlyArray<(tag: string) => string> = [
+  (tag) => `{"tag":"${tag}","nonce":"{{rand_hex:8-16}}","data":"{{payload}}"}`,
+  (tag) => `{"meta":{"ts":"{{timestamp_ms}}","id":"{{uuid}}"},"envelope":{"${tag}":"{{payload}}"}}`,
+  (tag) => `<envelope id="{{uuid}}" tag="${tag}"><blob>{{payload}}</blob></envelope>`,
+  (tag) => `prefix_${tag}={{rand_hex:12-24}}&frame={{payload}}&end=1`,
+];
+
+function allowedEncodingsFor(carrier: TrafficCarrierType): TrafficEncoding[] {
+  return TRAFFIC_ENCODINGS.filter((enc) => isEncodingAllowedForCarrier(carrier, enc));
+}
+
+function generateTrafficProfile(rng: DeterministicRng, idx: number): TrafficProfile {
+  const isWS = idx % 8 === 7;
+  const protocol = isWS ? 'ws' : 'http';
+  const reqCarrierType: TrafficCarrierType = isWS
+    ? idx % 16 === 7
+      ? 'raw_body'
+      : 'template'
+    : HTTP_REQ_CARRIERS[idx % HTTP_REQ_CARRIERS.length];
+
+  const method: TrafficRequestSpec['method'] = isWS
+    ? 'POST'
+    : isBodyCarrier(reqCarrierType)
+      ? rng.pick(['POST', 'PUT', 'PATCH'] as const)
+      : rng.pick(['GET', 'POST', 'PUT', 'PATCH'] as const);
+
+  const reqEncoding = rng.pick(allowedEncodingsFor(reqCarrierType));
+  const headers: Record<string, string> = {};
+  const headerPool = ['X-Api-Channel', 'X-Request-Id', 'X-Correlation', 'X-Tenant', 'User-Agent'];
+  const headerCount = rng.int(0, 3);
+  for (let i = 0; i < headerCount; i += 1) {
+    const name = headerPool[i];
+    headers[name] = rng.bool(0.35)
+      ? rng.pick(['{{uuid}}', '{{rand_hex:12-24}}', '{{timestamp_ms}}'])
+      : `val-${rng.token(VALUE_ALPHABET, 3, 12)}`;
+  }
+
+  const cookies: Record<string, string> = {};
+  const cookieCount = rng.int(0, 2);
+  for (let i = 0; i < cookieCount; i += 1) {
+    cookies[`ck_${i}_${rng.token(IDENT_ALPHABET, 2, 5)}`] = rng.token(
+      'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-:.',
+      3,
+      12
+    );
+  }
+
+  const queryParams: Record<string, string> = {};
+  const queryCount = rng.int(0, 2);
+  for (let i = 0; i < queryCount; i += 1) {
+    queryParams[`qp_${i}_${rng.token(IDENT_ALPHABET, 2, 5)}`] = rng.bool(0.3)
+      ? '{{rand_hex:8-16}}'
+      : rng.token('abcdefghijklmnopqrstuvwxyz0123456789 -_:/@', 2, 10);
+  }
+
+  let reqContentType: string | undefined;
+  let reqCarrier: TrafficCarrier;
+  switch (reqCarrierType) {
+    case 'raw_body':
+      reqContentType = rng.pick(['application/octet-stream', 'application/x-protobuf']);
+      reqCarrier = { type: 'raw_body' };
+      break;
+    case 'template': {
+      reqContentType = isWS
+        ? 'application/octet-stream'
+        : rng.pick(['application/json', 'application/xml', 'text/plain; charset=utf-8']);
+      const tpl = rng.pick(TEMPLATE_FACTORIES)(`req_${rng.token(IDENT_ALPHABET, 2, 6)}`);
+      reqCarrier = { type: 'template', template: tpl };
+      break;
+    }
+    case 'form_field': {
+      reqContentType = rng.pick([
+        'application/x-www-form-urlencoded',
+        'application/x-www-form-urlencoded; charset=utf-8',
+      ]);
+      const fieldName = `f_${rng.token(IDENT_ALPHABET, 2, 6)}`;
+      const extra: Record<string, string> = {};
+      const extraCount = rng.int(0, 2);
+      for (let i = 0; i < extraCount; i += 1) {
+        extra[`ef_${i}`] = rng.bool(0.4)
+          ? '{{timestamp_ms}}'
+          : `v ${rng.token(IDENT_ALPHABET, 2, 6)}`;
+      }
+      reqCarrier = {
+        type: 'form_field',
+        field_name: fieldName,
+        ...(Object.keys(extra).length > 0 ? { extra_fields: extra } : {}),
+      };
+      break;
+    }
+    case 'multipart_field': {
+      reqContentType = rng.bool(0.5)
+        ? 'multipart/form-data'
+        : `multipart/form-data; boundary=Bound_${rng.token(IDENT_ALPHABET, 4, 8)}`;
+      const fieldName = `mp_${rng.token(IDENT_ALPHABET, 2, 6)}`;
+      const extra: Record<string, string> = {};
+      if (rng.bool(0.6)) {
+        extra.meta = rng.bool(0.5) ? '{{rand_hex:12-24}}' : `note-${idx}`;
+      }
+      reqCarrier = {
+        type: 'multipart_field',
+        field_name: fieldName,
+        file_name: `${rng.token(IDENT_ALPHABET, 3, 6)}.bin`,
+        part_content_type: rng.pick(['application/octet-stream', 'image/png']),
+        ...(Object.keys(extra).length > 0 ? { extra_fields: extra } : {}),
+      };
+      break;
+    }
+    case 'header':
+      reqContentType = method === 'GET' ? undefined : rng.pick([undefined, 'application/json']);
+      reqCarrier = { type: 'header', field_name: `X-Carrier-${rng.token(IDENT_ALPHABET, 3, 7)}` };
+      break;
+    case 'cookie':
+      reqContentType = undefined;
+      reqCarrier = { type: 'cookie', field_name: `nn_c_${rng.token(IDENT_ALPHABET, 3, 7)}` };
+      break;
+    case 'query':
+      reqContentType = undefined;
+      reqCarrier = { type: 'query', field_name: `nn_q_${rng.token(IDENT_ALPHABET, 3, 7)}` };
+      break;
+  }
+
+  const match: TrafficMatchRule[] = [];
+  const defaultPath = isWS ? '/ws' : '/';
+  const customPath = rng.bool(0.55)
+    ? `${isWS ? '/ws' : '/api'}/${rng.token(IDENT_ALPHABET, 2, 6)}`
+    : defaultPath;
+  if (customPath !== defaultPath) {
+    match.push({ location: 'path', name: '', op: 'exact', value: customPath });
+  }
+  const firstHeader = Object.entries(headers)[0];
+  if (firstHeader && !firstHeader[1].includes('{{') && rng.bool(0.5)) {
+    match.push({ location: 'header', name: firstHeader[0], op: 'exact', value: firstHeader[1] });
+  }
+  const firstCookie = Object.entries(cookies)[0];
+  if (firstCookie && rng.bool(0.4)) {
+    match.push({ location: 'cookie', name: firstCookie[0], op: 'exact', value: firstCookie[1] });
+  }
+  if (
+    (reqCarrier.type === 'header' || reqCarrier.type === 'cookie' || reqCarrier.type === 'query') &&
+    reqCarrier.field_name &&
+    rng.bool(0.5)
+  ) {
+    match.push({ location: reqCarrier.type, name: reqCarrier.field_name, op: 'exists' });
+  }
+
+  const respCarrierType: TrafficCarrierType = isWS
+    ? rng.pick(['raw_body', 'template'] as const)
+    : HTTP_RESP_CARRIERS[Math.floor(idx / 2) % HTTP_RESP_CARRIERS.length];
+  const respEncoding = rng.pick(allowedEncodingsFor(respCarrierType));
+  let respCarrier: TrafficCarrier;
+  switch (respCarrierType) {
+    case 'raw_body':
+      respCarrier = { type: 'raw_body' };
+      break;
+    case 'template':
+      respCarrier = {
+        type: 'template',
+        template: rng.pick(TEMPLATE_FACTORIES)(`resp_${rng.token(IDENT_ALPHABET, 2, 6)}`),
+      };
+      break;
+    case 'header':
+      respCarrier = { type: 'header', field_name: `X-Ack-${rng.token(IDENT_ALPHABET, 3, 7)}` };
+      break;
+    case 'cookie':
+      respCarrier = { type: 'cookie', field_name: `nn_r_${rng.token(IDENT_ALPHABET, 3, 7)}` };
+      break;
+    default:
+      respCarrier = { type: 'raw_body' };
+  }
+
+  const respHeaders: Record<string, string> = {};
+  if (!isWS) {
+    const respHeaderCount = rng.int(0, 2);
+    const respPool = ['X-Edge-Node', 'X-Trace-Reply', 'Cache-Control'];
+    for (let i = 0; i < respHeaderCount; i += 1) {
+      const name = respPool[i];
+      respHeaders[name] =
+        name === 'Cache-Control' ? 'private, max-age=0' : `r-${rng.token(VALUE_ALPHABET, 3, 10)}`;
+    }
+  }
+
+  return {
+    id: `prop-profile-${idx}`,
+    name: `Generated Profile ${idx}`,
+    protocol,
+    builtin: false,
+    hash: `h-${idx}`,
+    request: {
+      method,
+      content_type: reqContentType,
+      match: match.length > 0 ? match : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
+      cookies: Object.keys(cookies).length > 0 ? cookies : undefined,
+      query_params: Object.keys(queryParams).length > 0 ? queryParams : undefined,
+      carrier: reqCarrier,
+      encoding: reqEncoding,
+    },
+    response: {
+      status_code: isWS ? 200 : rng.pick([200, 201, 202, 204]),
+      content_type: isWS
+        ? 'application/octet-stream'
+        : rng.pick(['application/json', 'application/octet-stream', 'text/plain; charset=utf-8']),
+      headers: Object.keys(respHeaders).length > 0 ? respHeaders : undefined,
+      carrier: respCarrier,
+      encoding: respEncoding,
+    },
+  };
+}
+
+test('property: 240 generated traffic profiles round-trip deterministically through raw HTTP request and response codecs', () => {
+  const rng = createMulberry32(0x20261202);
+  const sampleCount = 240;
+
+  for (let i = 0; i < sampleCount; i += 1) {
+    const profile = generateTrafficProfile(rng, i);
+
+    const rawReq = formatRawHttpRequest(profile);
+    const parsedReq = parseRawHttpRequestToProfile(rawReq, profile);
+    assert.equal(parsedReq.ok, true, `case ${i} request parse failed:\n${rawReq}`);
+    if (!parsedReq.ok) continue;
+
+    assert.equal(parsedReq.profile.protocol, profile.protocol, `case ${i} protocol`);
+    assert.equal(parsedReq.profile.request.method, profile.request.method, `case ${i} method`);
+    assert.equal(
+      parsedReq.profile.request.encoding,
+      profile.request.encoding,
+      `case ${i} req encoding`
+    );
+    assert.equal(
+      parsedReq.profile.request.carrier.type,
+      profile.request.carrier.type,
+      `case ${i} req carrier.type`
+    );
+    assert.equal(
+      parsedReq.profile.request.carrier.field_name,
+      profile.request.carrier.field_name,
+      `case ${i} req field_name`
+    );
+    if (profile.request.carrier.type === 'template') {
+      assert.equal(
+        parsedReq.profile.request.carrier.template,
+        profile.request.carrier.template,
+        `case ${i} req template`
+      );
+      assert.equal(typeof parsedReq.profile.request.carrier.left_anchor, 'string');
+      assert.equal(typeof parsedReq.profile.request.carrier.right_anchor, 'string');
+    }
+    if (
+      profile.request.carrier.type === 'form_field' ||
+      profile.request.carrier.type === 'multipart_field'
+    ) {
+      assert.deepEqual(
+        parsedReq.profile.request.carrier.extra_fields,
+        profile.request.carrier.extra_fields,
+        `case ${i} req extra_fields`
+      );
+    }
+    if (profile.request.carrier.type === 'multipart_field') {
+      assert.equal(
+        parsedReq.profile.request.carrier.file_name,
+        profile.request.carrier.file_name,
+        `case ${i} req file_name`
+      );
+      assert.equal(
+        parsedReq.profile.request.carrier.part_content_type,
+        profile.request.carrier.part_content_type,
+        `case ${i} req part_content_type`
+      );
+    }
+    assert.deepEqual(
+      parsedReq.profile.request.headers,
+      profile.request.headers,
+      `case ${i} req headers`
+    );
+    assert.deepEqual(
+      parsedReq.profile.request.cookies,
+      profile.request.cookies,
+      `case ${i} req cookies`
+    );
+    assert.deepEqual(
+      parsedReq.profile.request.query_params,
+      profile.request.query_params,
+      `case ${i} req query_params`
+    );
+    assert.deepEqual(
+      parsedReq.profile.request.match ?? [],
+      profile.request.match ?? [],
+      `case ${i} req match`
+    );
+
+    const reformattedReq = formatRawHttpRequest(parsedReq.profile);
+    assert.equal(reformattedReq, rawReq, `case ${i} request format idempotence`);
+    const reparsedReq = parseRawHttpRequestToProfile(reformattedReq, parsedReq.profile);
+    assert.equal(reparsedReq.ok, true, `case ${i} request second parse`);
+    if (reparsedReq.ok) {
+      assert.deepEqual(
+        reparsedReq.profile.request,
+        parsedReq.profile.request,
+        `case ${i} req fixed point`
+      );
+    }
+
+    const rawResp = formatRawHttpResponse(profile);
+    const parsedResp = parseRawHttpResponseToProfile(rawResp, profile);
+    assert.equal(parsedResp.ok, true, `case ${i} response parse failed:\n${rawResp}`);
+    if (!parsedResp.ok) continue;
+
+    assert.equal(
+      parsedResp.profile.response.status_code,
+      profile.response.status_code,
+      `case ${i} resp status_code`
+    );
+    assert.equal(
+      parsedResp.profile.response.encoding,
+      profile.response.encoding,
+      `case ${i} resp encoding`
+    );
+    assert.equal(
+      parsedResp.profile.response.carrier.type,
+      profile.response.carrier.type,
+      `case ${i} resp carrier.type`
+    );
+    assert.equal(
+      parsedResp.profile.response.carrier.field_name,
+      profile.response.carrier.field_name,
+      `case ${i} resp field_name`
+    );
+    if (profile.response.carrier.type === 'template') {
+      assert.equal(
+        parsedResp.profile.response.carrier.template,
+        profile.response.carrier.template,
+        `case ${i} resp template`
+      );
+    }
+    assert.deepEqual(
+      parsedResp.profile.response.headers,
+      profile.response.headers,
+      `case ${i} resp headers`
+    );
+
+    const reformattedResp = formatRawHttpResponse(parsedResp.profile);
+    assert.equal(reformattedResp, rawResp, `case ${i} response format idempotence`);
+    const reparsedResp = parseRawHttpResponseToProfile(reformattedResp, parsedResp.profile);
+    assert.equal(reparsedResp.ok, true, `case ${i} response second parse`);
+    if (reparsedResp.ok) {
+      assert.deepEqual(
+        reparsedResp.profile.response,
+        parsedResp.profile.response,
+        `case ${i} resp fixed point`
+      );
+    }
+  }
 });

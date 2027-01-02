@@ -62,12 +62,23 @@ func TestCheckAllowedRootsRejectsTraversalAndMixedSeparators(t *testing.T) {
 		t.Fatal("root '/' must still reject relative paths")
 	}
 
-	// Windows drive letter case normalization and prefix collision guard
+	// Windows drive letter case normalization, drive-relative rejection, and prefix collision guard
 	if err := CheckAllowedRoots(`c:\srv\app\sub\file.txt`, []string{`C:\srv\app`}); err != nil {
 		t.Fatalf("Windows lowercase drive unexpectedly rejected: %v", err)
 	}
 	if err := CheckAllowedRoots(`C:\srv\app2\file.txt`, []string{`C:\srv\app`}); err == nil {
 		t.Fatal("Windows prefix collision unexpectedly allowed")
+	}
+	for _, driveRel := range []string{`C:srv\app\file.txt`, `c:../secret`, `C:`} {
+		if err := CheckAllowedRoots(driveRel, []string{`C:\srv\app`, `C:\`}); err == nil {
+			t.Fatalf("Windows drive-relative path %q must be rejected", driveRel)
+		}
+	}
+	if err := CheckAllowedRoots(`\\Server\Share\app\file.txt`, []string{`\\server\share\app`}); err != nil {
+		t.Fatalf("Windows UNC path unexpectedly rejected: %v", err)
+	}
+	if err := CheckAllowedRoots(`\\server\share\app\..\..\extra\file.txt`, []string{`\\server\share`}); err == nil {
+		t.Fatal("Windows UNC cross-share traversal must be rejected")
 	}
 }
 
@@ -435,8 +446,8 @@ func TestFSClientPerChunkTimeoutAndMidRequestCancellation(t *testing.T) {
 		}
 	})
 
-	chunkDelay = 70 * time.Millisecond
-	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 180*time.Millisecond)
+	chunkDelay = 20 * time.Millisecond
+	client := NewClientWithTimeout(sess, []byte("fs-plugin"), "", 60*time.Millisecond)
 	payload := bytes.Repeat([]byte("a"), 4096)
 	up, err := client.UploadReaderContext(context.Background(), "/sandbox/large.bin", bytes.NewReader(payload), int64(len(payload)), true, 1024, nil, nil)
 	if err != nil {
@@ -2323,6 +2334,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	}
 
 	const firstBurstBytes = 512 * 1024
+	testDone := make(chan struct{})
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		serveTestDuplexHTTP(w, r, keys, epID, &channels, handleUnary,
@@ -2331,7 +2343,9 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 				if stallFirstChunk.Load() {
 					// Simulate an SSE-throttled proxy that delays the first chunk past probe threshold.
 					select {
-					case <-time.After(6 * time.Second):
+					case <-time.After(500 * time.Millisecond):
+					case <-testDone:
+						return
 					case <-r.Context().Done():
 						return
 					}
@@ -2356,6 +2370,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 		)
 	}))
 	defer srv.Close()
+	defer close(testDone)
 
 	mgr := session.NewManager()
 	defer mgr.Close()
@@ -2413,6 +2428,7 @@ func TestFSClientStreamDownloadStatOrderSlowProxyAndMidStreamFallback(t *testing
 	if _, err := sess.UpgradeTransport(ctx, handshake.TransportHTTPDuplex); err != nil {
 		t.Fatalf("re-UpgradeTransport: %v", err)
 	}
+	client.SetChunkTimeout(80 * time.Millisecond)
 	directBefore := directUnaryDownloads.Load()
 	muxBefore := muxUnaryDownloads.Load()
 	stallFirstChunk.Store(true)

@@ -345,6 +345,9 @@ func createTestDMG(t *testing.T, srcDir, dmgPath string) {
 }
 
 func TestMacOSDMGInstall(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	if runtime.GOOS != "darwin" {
 		t.Skip("DMG extraction test requires macOS hdiutil")
 	}

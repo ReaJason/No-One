@@ -49,7 +49,7 @@ build-bin *args:
 # 构建前端静态资源（TypeScript、Vite 与 500 kB chunk 体积预算）
 [group('build')]
 frontend-build:
-    pnpm --dir frontend build
+    if [ -x frontend/node_modules/.bin/tsc ] && [ -x frontend/node_modules/.bin/vite ]; then (cd frontend && ./node_modules/.bin/tsc -b && ./node_modules/.bin/vite build && if grep -q '"build".*check-chunk-size' package.json; then node scripts/check-chunk-size.mjs; fi); else pnpm --dir frontend build; fi
 
 # 重建嵌入式连接器与插件产物（需 JDK 8 + .NET 8 SDK）
 [group('build')]
@@ -91,21 +91,41 @@ build-linux *args:
 update-keygen:
     go run ./scripts/tools/packaging update-keygen
 
-# 运行全套快速护栏检查（Go/前端/E2E 格式检查 + Shell 语法检查 + 脚本单测 + Go 单测 + 矩阵分组隔离单测 + 前端单测 + 全模块 go vet + golangci-lint + oxlint + E2E 类型检查 + i18n 检查 + 前端类型检查与构建）
+# 按当前工作区变更（或指定路径列表）并行执行增量快速检查
 [group('check')]
-check: fmt-check frontend-fmt-check e2e-fmt-check shell-check script-test test check-integration-matrix frontend-test vet lint frontend-lint e2e-lint e2e-typecheck check-i18n frontend-build
+check-turn *files:
+    python3 -I scripts/check_turn.py "$@"
 
-# 运行完整本地检查（快速护栏检查 + Go 竞态检测）
+# 运行全套快速护栏检查（按四条均衡并行域管线执行 Go、前端静态、前端运行与构建、E2E 与脚本检查）
 [group('check')]
-check-full: check test-race
+[parallel]
+check: _check-go _check-fe-static _check-fe-runtime _check-e2e-scripts
+
+[private]
+_check-go: fmt-check lint test check-integration-matrix
+
+[private]
+_check-fe-static: frontend-fmt-check frontend-lint check-i18n
+
+[private]
+_check-fe-runtime: frontend-test frontend-build
+
+[private]
+_check-e2e-scripts: shell-check script-test e2e-fmt-check e2e-lint e2e-typecheck
+
+# 运行完整本地检查（快速护栏检查 + 外部工具链 Go 单测 + Go 竞态检测）
+[group('check')]
+check-full: check test-toolchains test-race
 
 [private]
 _golangci-lint-bin:
     #!/usr/bin/env bash
     set -euo pipefail
     bin="$(command -v golangci-lint || true)"
-    if [ -z "$bin" ] && [ -x "$(go env GOPATH)/bin/golangci-lint" ]; then
-        bin="$(go env GOPATH)/bin/golangci-lint"
+    if [ -z "$bin" ]; then
+        PATH="${PATH}:$(go env GOPATH)/bin"
+        export PATH
+        bin="$(command -v golangci-lint || true)"
     fi
     if [ -z "$bin" ]; then
         go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
@@ -115,18 +135,85 @@ _golangci-lint-bin:
     fi
     printf '%s\n' "$bin"
 
-# 检查 Go 代码格式（golangci-lint fmt：gofmt + goimports）
+# 检查 Go 代码格式（全量 gofmt 快速扫描 + 变更文件 golangci-lint fmt）
 [group('check')]
 fmt-check *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
-    targets=("$@")
-    if [ ${#targets[@]} -eq 0 ]; then
-        targets=(./...)
+    resolve_lint_bin() {
+        local b
+        b="$(command -v golangci-lint || true)"
+        if [ -z "$b" ]; then
+            PATH="${PATH}:$(go env GOPATH)/bin"
+            export PATH
+            b="$(command -v golangci-lint || true)"
+        fi
+        if [ -z "$b" ]; then
+            local go_ver
+            go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+            echo "未找到 golangci-lint，请先安装：" >&2
+            echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+            exit 1
+        fi
+        printf '%s\n' "$b"
+    }
+    run_lint_fmt_diff() {
+        local bin="$1"
+        shift
+        local tmp_err fmt_diff rc=0
+        tmp_err="$(mktemp)"
+        trap 'rm -f "$tmp_err"' RETURN
+        fmt_diff="$(CGO_ENABLED=0 "$bin" fmt --diff "$@" 2>"$tmp_err")" || rc=$?
+        if [ -s "$tmp_err" ]; then
+            cat "$tmp_err" >&2
+            exit 1
+        fi
+        if [ "$rc" -ne 0 ] || [ -n "$fmt_diff" ]; then
+            if [ -n "$fmt_diff" ]; then
+                echo "$fmt_diff"
+            fi
+            echo "以下 Go 文件未格式化（可执行 just fmt 修复）" >&2
+            exit 1
+        fi
+    }
+    if [ $# -eq 0 ]; then
+        unformatted="$(gofmt -l cmd internal scripts/tools tests)"
+        if [ -n "$unformatted" ]; then
+            echo "$unformatted"
+            echo "以下 Go 文件未格式化（可执行 just fmt 修复）" >&2
+            exit 1
+        fi
+        changed_go=()
+        while IFS= read -r f; do
+            if [ -n "$f" ] && [ -f "$f" ]; then
+                changed_go+=("$f")
+            fi
+        done < <({ git diff --name-only --diff-filter=ACMR HEAD -- '*.go'; git ls-files --others --exclude-standard -- '*.go'; } | sort -u)
+        if [ ${#changed_go[@]} -gt 0 ]; then
+            bin="$(resolve_lint_bin)"
+            run_lint_fmt_diff "$bin" "${changed_go[@]}"
+        fi
+    else
+        bin="$(resolve_lint_bin)"
+        run_lint_fmt_diff "$bin" "$@"
+    fi
+
+# 全量检查所有 Go 代码格式（golangci-lint fmt --diff ./...）
+[group('check')]
+fmt-check-all:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    PATH="${PATH}:$(go env GOPATH)/bin"
+    export PATH
+    bin="$(command -v golangci-lint || true)"
+    if [ -z "$bin" ]; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        echo "未找到 golangci-lint，请先安装：" >&2
+        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+        exit 1
     fi
     fmt_diff=""
-    if ! fmt_diff="$(CGO_ENABLED=0 "$bin" fmt --diff "${targets[@]}")"; then
+    if ! fmt_diff="$(CGO_ENABLED=0 "$bin" fmt --diff ./...)"; then
         if [ -n "$fmt_diff" ]; then
             echo "$fmt_diff"
         fi
@@ -144,7 +231,15 @@ fmt-check *args:
 fmt *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
+    PATH="${PATH}:$(go env GOPATH)/bin"
+    export PATH
+    bin="$(command -v golangci-lint || true)"
+    if [ -z "$bin" ]; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        echo "未找到 golangci-lint，请先安装：" >&2
+        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+        exit 1
+    fi
     if [ $# -eq 0 ]; then
         CGO_ENABLED=0 "$bin" fmt ./...
     else
@@ -159,7 +254,7 @@ shell-check:
 # 检查前端代码格式（oxfmt）
 [group('check')]
 frontend-fmt-check:
-    pnpm --dir frontend run fmt:check
+    if [ -x frontend/node_modules/.bin/oxfmt ]; then (cd frontend && ./node_modules/.bin/oxfmt --check .); else pnpm --dir frontend run fmt:check; fi
 
 # 格式化前端代码（oxfmt）
 [group('check')]
@@ -169,12 +264,12 @@ frontend-fmt:
 # 运行前端静态与类型感知检查（oxlint --type-aware）
 [group('check')]
 frontend-lint:
-    pnpm --dir frontend run lint
+    if [ -x frontend/node_modules/.bin/oxlint ]; then (cd frontend && ./node_modules/.bin/oxlint --type-aware --deny-warnings --report-unused-disable-directives .); else pnpm --dir frontend run lint; fi
 
 # 检查 E2E 代码格式（oxfmt）
 [group('check')]
 e2e-fmt-check:
-    pnpm --dir e2e run fmt:check
+    if [ -x e2e/node_modules/.bin/oxfmt ]; then (cd e2e && ./node_modules/.bin/oxfmt --check .); else pnpm --dir e2e run fmt:check; fi
 
 # 格式化 E2E 代码（oxfmt）
 [group('check')]
@@ -184,12 +279,12 @@ e2e-fmt:
 # 运行 E2E 静态与类型感知检查（oxlint --type-aware）
 [group('check')]
 e2e-lint:
-    pnpm --dir e2e run lint
+    if [ -x e2e/node_modules/.bin/oxlint ]; then (cd e2e && ./node_modules/.bin/oxlint --type-aware --deny-warnings --report-unused-disable-directives .); else pnpm --dir e2e run lint; fi
 
 # 运行 E2E TypeScript 类型检查
 [group('check')]
 e2e-typecheck:
-    pnpm --dir e2e run typecheck
+    if [ -x e2e/node_modules/.bin/tsc ]; then (cd e2e && ./node_modules/.bin/tsc --noEmit); else pnpm --dir e2e run typecheck; fi
 
 # 运行 Go 静态检查（默认全模块 CGO_ENABLED=0 go vet ./...，可传入自定义包路径）
 [group('check')]
@@ -199,17 +294,24 @@ vet *args:
 # 编译集成测试并运行无 Docker 依赖的矩阵分组、门禁与超时预算测试
 [group('check')]
 check-integration-matrix:
-    CGO_ENABLED=0 go test -count=1 -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$' ./tests/integration/...
+    CGO_ENABLED=0 go test -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$' ./tests/integration/...
 
-# 运行 Go 综合代码检查（golangci-lint，默认 ./...，可传入自定义参数）
+# 运行 Go 综合代码检查（golangci-lint，默认合并检查 ./... 与 ./tests/interop/...，可传入自定义参数）
 [group('check')]
 lint *args:
     #!/usr/bin/env bash
     set -euo pipefail
-    bin="$("{{just_executable()}}" --justfile "{{justfile()}}" --quiet _golangci-lint-bin)"
+    PATH="${PATH}:$(go env GOPATH)/bin"
+    export PATH
+    bin="$(command -v golangci-lint || true)"
+    if [ -z "$bin" ]; then
+        go_ver="$(awk '/^go / {print $2; exit}' go.mod)"
+        echo "未找到 golangci-lint，请先安装：" >&2
+        echo "  GOTOOLCHAIN=go${go_ver} go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0" >&2
+        exit 1
+    fi
     if [ $# -eq 0 ]; then
-        CGO_ENABLED=0 "$bin" run ./...
-        CGO_ENABLED=0 "$bin" run --build-tags=interop ./tests/interop/...
+        CGO_ENABLED=0 "$bin" run --build-tags=interop ./... ./tests/interop/...
     else
         CGO_ENABLED=0 "$bin" run "$@"
     fi
@@ -222,12 +324,12 @@ mygo-vet *args:
 # 运行前端 TypeScript 类型检查
 [group('check')]
 typecheck:
-    pnpm --dir frontend exec tsc -b
+    if [ -x frontend/node_modules/.bin/tsc ]; then (cd frontend && ./node_modules/.bin/tsc -b); else pnpm --dir frontend exec tsc -b; fi
 
 # 运行前端国际化文案检查
 [group('check')]
 check-i18n:
-    pnpm --dir frontend run check:i18n
+    if [ -d frontend/node_modules/.bin ]; then (cd frontend && node scripts/check-i18n.mjs); else pnpm --dir frontend run check:i18n; fi
 
 # 初始化 NoOne 的 desloppify 排除路径、无徽章输出与明文策略指令
 [group('check')]
@@ -323,17 +425,27 @@ desloppify-next *args:
 # 运行前端单元测试
 [group('test')]
 frontend-test:
-    pnpm --dir frontend test
+    if [ -d frontend/node_modules/.bin ]; then (cd frontend && node --test 'src/**/*.test.ts'); else pnpm --dir frontend test; fi
 
 # 运行分发与 CI 辅助 Python 脚本单元测试
 [group('test')]
 script-test:
     python3 -m unittest discover -s scripts/tests -p 'test_*.py' -v
 
-# 运行 Go 单元与架构护栏测试
+# 运行 Go 快速单元与架构护栏测试（默认 -short）
 [group('test')]
 test *args:
+    CGO_ENABLED=0 go test -short "$@" ./cmd/... ./internal/... ./scripts/tools/...
+
+# 运行全量 Go 单元测试（含外部运行时与系统工具链测试）
+[group('test')]
+test-toolchains *args:
     CGO_ENABLED=0 go test "$@" ./cmd/... ./internal/... ./scripts/tools/...
+
+# 运行双通道自主探索式 QA 代理与不变量巡检
+[group('test')]
+qa-explore *args:
+    python3 -I scripts/qa/run_exploratory_qa.py "$@"
 
 # 运行 Go 竞态检测测试
 [group('test')]

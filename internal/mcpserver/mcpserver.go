@@ -9,7 +9,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +19,7 @@ import (
 	"noone/internal/buildinfo"
 	"noone/internal/comm/handshake"
 	"noone/internal/httpdownload"
+	"noone/internal/netguard"
 	"noone/internal/store"
 )
 
@@ -103,12 +103,8 @@ func (s *Server) Start(addr string) (Status, error) {
 		}
 	}
 	s.configuredAddr = addr
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, err)
-	}
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q", host)
+	if err := netguard.ValidateLoopbackBindAddr(addr); err != nil {
+		return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback address %q: %w", addr, err)
 	}
 
 	ln, err := net.Listen("tcp", addr)
@@ -311,35 +307,12 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
-func isLoopbackHostname(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
 func isAllowedLoopbackHost(hostHeader string) bool {
-	h := strings.TrimSpace(hostHeader)
-	if h == "" {
-		return false
-	}
-	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
-		return isLoopbackHostname(parsedHost)
-	}
-	return isLoopbackHostname(strings.Trim(h, "[]"))
+	return netguard.IsLoopbackHostHeader(hostHeader)
 }
 
 func isAllowedLoopbackOrigin(origin string) bool {
-	u, err := url.Parse(origin)
-	if err != nil {
-		return false
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
-	}
-	return isLoopbackHostname(u.Hostname())
+	return netguard.IsLoopbackOrigin(origin)
 }
 
 type jsonRPCEnvelope struct {

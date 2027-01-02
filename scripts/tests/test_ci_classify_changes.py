@@ -13,31 +13,25 @@ SCRIPT = Path(__file__).resolve().parent.parent / "ci_classify_changes.py"
 REPO_ROOT = SCRIPT.parent.parent
 
 
+_CLASSIFIER_MODULE = None
+
+
 def load_classifier_module():
-    spec = importlib.util.spec_from_file_location("ci_classify_changes", SCRIPT)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
+    global _CLASSIFIER_MODULE
+    if _CLASSIFIER_MODULE is None:
+        spec = importlib.util.spec_from_file_location("ci_classify_changes", SCRIPT)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        _CLASSIFIER_MODULE = module
+    return _CLASSIFIER_MODULE
 
 
 def run_classifier(args: list[str], paths: list[str] | None = None) -> dict[str, str]:
-    with tempfile.NamedTemporaryFile("r+", encoding="utf-8", delete=True) as out_file:
-        proc = subprocess.run(
-            [sys.executable, "-I", str(SCRIPT), *args, "--github-output", out_file.name],
-            input="\n".join(paths or []),
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        out_file.seek(0)
-        parsed: dict[str, str] = {}
-        for line in out_file.read().splitlines():
-            key, val = line.split("=", 1)
-            parsed[key] = val
-        assert proc.returncode == 0
-        return parsed
+    classifier = load_classifier_module()
+    _, _, outputs = classifier.evaluate_cli(args, list(paths or []))
+    return dict(outputs)
 
 
 class TestCIClassifyChanges(unittest.TestCase):
@@ -48,6 +42,8 @@ class TestCIClassifyChanges(unittest.TestCase):
         )
         self.assertEqual(out["docs_only"], "true")
         self.assertEqual(out["code"], "false")
+        self.assertEqual(out["backend_code"], "false")
+        self.assertEqual(out["frontend_code"], "false")
         self.assertEqual(out["javagen"], "false")
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
@@ -62,6 +58,8 @@ class TestCIClassifyChanges(unittest.TestCase):
         )
         self.assertEqual(out["docs_only"], "true")
         self.assertEqual(out["code"], "false")
+        self.assertEqual(out["backend_code"], "false")
+        self.assertEqual(out["frontend_code"], "false")
         self.assertEqual(out["javagen"], "false")
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
@@ -69,18 +67,20 @@ class TestCIClassifyChanges(unittest.TestCase):
         self.assertEqual(json.loads(out["e2e_projects"]), [])
         self.assertEqual(json.loads(out["e2e_headless_matrix"]), [])
 
-    def test_test_workflow_frontend_only_runs_fast_linux_tier(self):
+    def test_test_workflow_frontend_only_skips_go_matrix(self):
         out = run_classifier(
             ["--workflow", "test", "--event-name", "pull_request"],
             ["frontend/src/App.tsx", "frontend/src/i18n/zh.ts"],
         )
         self.assertEqual(out["docs_only"], "false")
         self.assertEqual(out["code"], "true")
+        self.assertEqual(out["backend_code"], "false")
+        self.assertEqual(out["frontend_code"], "true")
         self.assertEqual(out["desktop_cross_os"], "false")
         self.assertEqual(out["javagen"], "false")
         self.assertEqual(out["xorg_screenshot"], "false")
         self.assertEqual(out["fuzz"], "false")
-        self.assertEqual(len(json.loads(out["go_matrix"])), 2)
+        self.assertEqual(json.loads(out["go_matrix"]), [])
         self.assertEqual(json.loads(out["e2e_projects"]), ["chromium", "webkit"])
         self.assertEqual(
             json.loads(out["e2e_headless_matrix"]),
@@ -90,6 +90,35 @@ class TestCIClassifyChanges(unittest.TestCase):
                 {"project": "webkit", "shard": 2, "shard_total": 2},
             ],
         )
+
+    def test_test_workflow_fuzz_triggered_on_parser_crypto_security_packages(self):
+        for fuzz_path in (
+            "internal/comm/ntlv/codec.go",
+            "internal/pathguard/pathguard.go",
+            "internal/netguard/netguard.go",
+            "internal/fsmanager/fsmanager.go",
+            "internal/httpdownload/path.go",
+            "internal/dbmanager/sqltext.go",
+            "internal/diag/diag.go",
+            "internal/httprepeater/repeater.go",
+            "internal/javaclass/rename.go",
+            "internal/app/site_share.go",
+        ):
+            out = run_classifier(
+                ["--workflow", "test", "--event-name", "pull_request"],
+                [fuzz_path],
+            )
+            self.assertEqual(out["backend_code"], "true", fuzz_path)
+            self.assertEqual(out["frontend_code"], "false", fuzz_path)
+            self.assertEqual(out["fuzz"], "true", fuzz_path)
+
+        non_fuzz = run_classifier(
+            ["--workflow", "test", "--event-name", "pull_request"],
+            ["internal/webapi/routes.go"],
+        )
+        self.assertEqual(non_fuzz["backend_code"], "true")
+        self.assertEqual(non_fuzz["frontend_code"], "false")
+        self.assertEqual(non_fuzz["fuzz"], "false")
 
     def test_test_workflow_desktop_shell_and_screenshot_triggers_cross_os_and_xorg(self):
         out = run_classifier(
@@ -579,8 +608,11 @@ class TestCIClassifyChanges(unittest.TestCase):
         )
         self.assertEqual(test_out["docs_only"], "false")
         self.assertEqual(test_out["code"], "true")
+        self.assertEqual(test_out["backend_code"], "false")
+        self.assertEqual(test_out["frontend_code"], "true")
         self.assertEqual(test_out["javagen"], "true")
         self.assertEqual(test_out["desktop_cross_os"], "false")
+        self.assertEqual(json.loads(test_out["go_matrix"]), [])
         self.assertEqual(json.loads(test_out["e2e_projects"]), ["chromium"])
         self.assertEqual(
             json.loads(test_out["e2e_headless_matrix"]),

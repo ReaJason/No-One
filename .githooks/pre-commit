@@ -6,10 +6,25 @@ cd "$repo_root"
 
 go_files=()
 sh_files=()
+frontend_full_paths=()
+frontend_rel_files=()
+e2e_full_paths=()
+e2e_rel_files=()
 run_frontend_fmt=0
 run_e2e_fmt=0
 run_script_tests=0
 shebang_re='^#![[:space:]]*(/.*)?(/bin/|/env[[:space:]]+(-S[[:space:]]+)?)(ba)?sh([[:space:]]|$)'
+
+is_oxfmt_ext() {
+    case "$1" in
+        *.ts|*.tsx|*.js|*.jsx|*.mjs|*.cjs|*.json|*.css|*.html|*.md|*.yml|*.yaml)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
 
 while IFS= read -r -d '' path; do
     index_mode=""
@@ -42,9 +57,17 @@ while IFS= read -r -d '' path; do
     case "$path" in
         frontend/*)
             run_frontend_fmt=1
+            frontend_full_paths+=("$path")
+            if is_oxfmt_ext "$path"; then
+                frontend_rel_files+=("${path#frontend/}")
+            fi
             ;;
         e2e/*)
             run_e2e_fmt=1
+            e2e_full_paths+=("$path")
+            if is_oxfmt_ext "$path"; then
+                e2e_rel_files+=("${path#e2e/}")
+            fi
             ;;
         scripts/*|justfile)
             run_script_tests=1
@@ -73,30 +96,37 @@ if [ "${#go_files[@]}" -gt 0 ]; then
 
     tmp_dir="$(mktemp -d)"
     trap 'rm -rf "$tmp_dir"' EXIT
-    staged_file="$tmp_dir/staged.go"
-    formatted_file="$tmp_dir/formatted.go"
-    err_file="$tmp_dir/golangci-lint-fmt.err"
-    unformatted_go_files=()
-    fmt_parse_failed=0
-
+    staged_root="$tmp_dir/staged"
+    mkdir -p "$staged_root"
+    if [ -f "$repo_root/go.mod" ]; then
+        cp "$repo_root/go.mod" "$staged_root/go.mod"
+    fi
     for go_file in "${go_files[@]}"; do
-        git show ":$go_file" >"$staged_file"
-        if ! CGO_ENABLED=0 "$golangci_lint_bin" fmt --config "$repo_root/.golangci.yml" --stdin <"$staged_file" >"$formatted_file" 2>"$err_file" || [ -s "$err_file" ]; then
-            echo "pre-commit: golangci-lint fmt failed to process staged file: $go_file" >&2
-            cat "$err_file" >&2
-            fmt_parse_failed=1
-        elif ! cmp -s "$staged_file" "$formatted_file"; then
-            unformatted_go_files+=("$go_file")
-        fi
+        mkdir -p "$staged_root/$(dirname "$go_file")"
+        git show ":$go_file" >"$staged_root/$go_file"
     done
 
-    if [ "${#unformatted_go_files[@]}" -gt 0 ]; then
-        echo "pre-commit: unformatted Go files detected:" >&2
-        printf '%s\n' "${unformatted_go_files[@]}" >&2
-        echo "Fix with: just fmt" >&2
+    diff_file="$tmp_dir/golangci-lint-fmt.diff"
+    err_file="$tmp_dir/golangci-lint-fmt.err"
+    fmt_rc=0
+    (
+        cd "$staged_root" &&
+            CGO_ENABLED=0 "$golangci_lint_bin" fmt --config "$repo_root/.golangci.yml" --diff "${go_files[@]}"
+    ) >"$diff_file" 2>"$err_file" || fmt_rc=$?
+
+    if [ -s "$err_file" ]; then
+        echo "pre-commit: golangci-lint fmt failed to process staged Go files:" >&2
+        cat "$err_file" >&2
+        if [ -s "$diff_file" ]; then
+            cat "$diff_file" >&2
+            echo "Fix with: just fmt" >&2
+        fi
         exit 1
     fi
-    if [ "$fmt_parse_failed" -ne 0 ]; then
+    if [ "$fmt_rc" -ne 0 ] || [ -s "$diff_file" ]; then
+        echo "pre-commit: unformatted Go files detected:" >&2
+        cat "$diff_file" >&2
+        echo "Fix with: just fmt" >&2
         exit 1
     fi
 fi
@@ -111,27 +141,55 @@ if [ "${#sh_files[@]}" -gt 0 ]; then
     done
 fi
 
-if [ "$run_frontend_fmt" -eq 1 ]; then
-    if ! command -v pnpm >/dev/null 2>&1; then
-        echo "pre-commit: pnpm not found in PATH; install pnpm before committing frontend changes." >&2
-        exit 1
-    fi
-    if ! pnpm --dir frontend run fmt:check; then
-        echo "pre-commit: frontend formatting check failed." >&2
-        echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
-        exit 1
+if [ "$run_frontend_fmt" -eq 1 ] && [ "${#frontend_rel_files[@]}" -gt 0 ]; then
+    if [ -x frontend/node_modules/.bin/oxfmt ] && git diff --quiet -- "${frontend_full_paths[@]}"; then
+        if ! (cd frontend && ./node_modules/.bin/oxfmt --check "${frontend_rel_files[@]}"); then
+            echo "pre-commit: frontend formatting check failed." >&2
+            echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
+            exit 1
+        fi
+    elif [ -x frontend/node_modules/.bin/oxfmt ]; then
+        if ! (cd frontend && ./node_modules/.bin/oxfmt --check .); then
+            echo "pre-commit: frontend formatting check failed." >&2
+            echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
+            exit 1
+        fi
+    else
+        if ! command -v pnpm >/dev/null 2>&1; then
+            echo "pre-commit: pnpm not found in PATH; install pnpm before committing frontend changes." >&2
+            exit 1
+        fi
+        if ! pnpm --dir frontend run fmt:check; then
+            echo "pre-commit: frontend formatting check failed." >&2
+            echo "Fix with: pnpm --dir frontend run fmt (or just frontend-fmt)" >&2
+            exit 1
+        fi
     fi
 fi
 
-if [ "$run_e2e_fmt" -eq 1 ]; then
-    if ! command -v pnpm >/dev/null 2>&1; then
-        echo "pre-commit: pnpm not found in PATH; install pnpm before committing e2e changes." >&2
-        exit 1
-    fi
-    if ! pnpm --dir e2e run fmt:check; then
-        echo "pre-commit: e2e formatting check failed." >&2
-        echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
-        exit 1
+if [ "$run_e2e_fmt" -eq 1 ] && [ "${#e2e_rel_files[@]}" -gt 0 ]; then
+    if [ -x e2e/node_modules/.bin/oxfmt ] && git diff --quiet -- "${e2e_full_paths[@]}"; then
+        if ! (cd e2e && ./node_modules/.bin/oxfmt --check "${e2e_rel_files[@]}"); then
+            echo "pre-commit: e2e formatting check failed." >&2
+            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            exit 1
+        fi
+    elif [ -x e2e/node_modules/.bin/oxfmt ]; then
+        if ! (cd e2e && ./node_modules/.bin/oxfmt --check .); then
+            echo "pre-commit: e2e formatting check failed." >&2
+            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            exit 1
+        fi
+    else
+        if ! command -v pnpm >/dev/null 2>&1; then
+            echo "pre-commit: pnpm not found in PATH; install pnpm before committing e2e changes." >&2
+            exit 1
+        fi
+        if ! pnpm --dir e2e run fmt:check; then
+            echo "pre-commit: e2e formatting check failed." >&2
+            echo "Fix with: pnpm --dir e2e run fmt (or just e2e-fmt)" >&2
+            exit 1
+        fi
     fi
 fi
 

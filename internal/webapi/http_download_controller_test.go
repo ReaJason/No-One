@@ -18,6 +18,8 @@ func TestHTTPDownloadControllerConcurrencyAndPathExclusion(t *testing.T) {
 	h := srv.Handler()
 	entered := make(chan string, 4)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
 	var mu sync.Mutex
 	started := map[string]bool{}
 	blocked := 0
@@ -43,6 +45,7 @@ func TestHTTPDownloadControllerConcurrencyAndPathExclusion(t *testing.T) {
 		}
 		return httpDownloadStatePluginResult(state)
 	})
+	t.Cleanup(closeRelease)
 
 	startFirst := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
 		"url": "http://artifacts.internal/pkg.bin", "dest_path": "/sandbox/dir/file.bin",
@@ -110,7 +113,7 @@ func TestHTTPDownloadControllerConcurrencyAndPathExclusion(t *testing.T) {
 		t.Fatalf("delete active task = %d body=%s", del.Code, del.Body.String())
 	}
 
-	close(release)
+	closeRelease()
 	completed := waitHTTPDownloadSummary(t, h, token, siteID, func(summary httpdownload.TaskSummary) bool {
 		return summary.Completed == 3 && summary.Active == 0 && summary.Total == 3
 	})
@@ -267,6 +270,8 @@ func TestHTTPDownloadCustomTaskIDQueuedCancelProbeLocationAndRestartRequired(t *
 	h := srv.Handler()
 	entered := make(chan string, 4)
 	release := make(chan struct{})
+	var releaseOnce sync.Once
+	closeRelease := func() { releaseOnce.Do(func() { close(release) }) }
 	var mu sync.Mutex
 	queuedCancelCalls := 0
 	failResumeOnce := true
@@ -339,6 +344,7 @@ func TestHTTPDownloadCustomTaskIDQueuedCancelProbeLocationAndRestartRequired(t *
 			return httpDownloadErrorPluginResult(httpdownload.CodeInvalidArgument, "unexpected action", false), nil
 		}
 	})
+	t.Cleanup(closeRelease)
 
 	// 1. Probe with follow_redirects=0 preserves Location metadata on 3xx error.
 	probeRec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads/probe", map[string]any{
@@ -426,7 +432,7 @@ func TestHTTPDownloadCustomTaskIDQueuedCancelProbeLocationAndRestartRequired(t *
 	if calls != 0 {
 		t.Fatalf("canceling queued task sent %d remote RPCs, want 0", calls)
 	}
-	close(release)
+	closeRelease()
 	waitHTTPDownloadStatus(t, h, token, siteID, "slot_a", httpdownload.StatusCompleted)
 	waitHTTPDownloadStatus(t, h, token, siteID, "slot_b", httpdownload.StatusCompleted)
 }
@@ -438,6 +444,8 @@ func TestHTTPDownloadConcurrentCompletionAndImmediateCloseRemovesWorkspaceDir(t 
 	h := srv.Handler()
 	entered := make(chan string, 2)
 	release := make(chan struct{})
+	var closeReleaseOnce sync.Once
+	closeRelease := func() { closeReleaseOnce.Do(func() { close(release) }) }
 
 	siteID := newHTTPDownloadTestSite(t, svc, "nodejs", "20.0.0", func(_ context.Context, args map[string]string) (map[string]string, error) {
 		taskID := args["task_id"]
@@ -448,6 +456,7 @@ func TestHTTPDownloadConcurrentCompletionAndImmediateCloseRemovesWorkspaceDir(t 
 			BytesDownloaded: 16, TotalBytes: 16, TotalBytesKnown: true, NextOffset: 16, HTTPStatus: 200,
 		})
 	})
+	t.Cleanup(closeRelease)
 
 	for _, id := range []string{"close_a", "close_b"} {
 		rec := doAuthedJSON(t, h, token, http.MethodPost, "/api/sites/"+siteID+"/http-downloads", map[string]any{
@@ -464,7 +473,7 @@ func TestHTTPDownloadConcurrentCompletionAndImmediateCloseRemovesWorkspaceDir(t 
 			t.Fatal("downloads did not enter plugin")
 		}
 	}
-	close(release)
+	closeRelease()
 	waitHTTPDownloadStatus(t, h, token, siteID, "close_a", httpdownload.StatusCompleted)
 	waitHTTPDownloadStatus(t, h, token, siteID, "close_b", httpdownload.StatusCompleted)
 

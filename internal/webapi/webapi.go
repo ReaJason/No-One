@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io/fs"
-	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 
 	"noone/internal/app"
 	"noone/internal/mcpserver"
+	"noone/internal/netguard"
 )
 
 const (
@@ -114,29 +114,11 @@ type Server struct {
 }
 
 func parseLoopbackAddrPort(addr string) int {
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
-	if err != nil {
-		return 0
-	}
-	if !strings.EqualFold(host, "localhost") {
-		ip := net.ParseIP(strings.Trim(host, "[]"))
-		if ip == nil || !ip.IsLoopback() {
-			return 0
-		}
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return 0
-	}
-	return port
+	return netguard.LoopbackAddrPort(addr)
 }
 
 func parseLoopbackURLPort(raw string) int {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || u.Host == "" {
-		return 0
-	}
-	return parseLoopbackAddrPort(u.Host)
+	return netguard.LoopbackURLPort(raw)
 }
 
 func New(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS, staticDir string) *Server {
@@ -237,50 +219,15 @@ func (s *Server) effectiveAPIURL(r *http.Request) string {
 }
 
 func devOriginMatches(origin, devOrigin string) bool {
-	if strings.TrimSpace(devOrigin) == "" {
-		return false
-	}
-	if strings.TrimSpace(origin) == "" {
-		return true
-	}
-	ou, err := url.Parse(strings.TrimSpace(origin))
-	if err != nil || ou.Scheme != "http" || !isLoopbackOrigin(origin) {
-		return false
-	}
-	du, err := url.Parse(strings.TrimSpace(devOrigin))
-	if err != nil || du.Scheme != "http" {
-		return false
-	}
-	return ou.Port() == du.Port()
+	return netguard.MatchesLoopbackDevOrigin(origin, devOrigin)
 }
 
 func isLoopbackHostHeader(hostHdr string) bool {
-	h := strings.TrimSpace(hostHdr)
-	if h == "" {
-		return false
-	}
-	host, _, err := net.SplitHostPort(h)
-	if err != nil {
-		host = strings.Trim(h, "[]")
-	}
-	if strings.EqualFold(host, "localhost") {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return netguard.IsLoopbackHostHeader(hostHdr)
 }
 
 func isLoopbackOrigin(origin string) bool {
-	u, err := url.Parse(strings.TrimSpace(origin))
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
-		return false
-	}
-	h := strings.ToLower(u.Hostname())
-	if h == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
+	return netguard.IsLoopbackOrigin(origin)
 }
 
 func (s *Server) validSession(r *http.Request) bool {

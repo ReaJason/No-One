@@ -363,7 +363,12 @@ func TestWorkflowGateScriptsBehavior(t *testing.T) {
 					keys = append(keys, k)
 				}
 				slices.Sort(keys)
-				env := append([]string(nil), os.Environ()...)
+				var env []string
+				for _, kv := range os.Environ() {
+					if !strings.HasPrefix(kv, "BASH_ENV=") {
+						env = append(env, kv)
+					}
+				}
 				for _, k := range keys {
 					env = append(env, fmt.Sprintf("%s=%s", k, vals[k]))
 				}
@@ -781,7 +786,14 @@ func TestPreCommitHookUsesGolangciLintFmt(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("bash", filepath.Join(repoDir, ".githooks", "pre-commit"))
 		cmd.Dir = repoDir
-		cmd.Env = append(os.Environ(), "PATH="+filepath.Dir(golangciBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		var baseEnv []string
+		for _, kv := range os.Environ() {
+			if !strings.HasPrefix(kv, "BASH_ENV=") {
+				baseEnv = append(baseEnv, kv)
+			}
+		}
+		baseEnv = append(baseEnv, "PATH="+filepath.Dir(golangciBin)+string(os.PathListSeparator)+os.Getenv("PATH"))
+		cmd.Env = baseEnv
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -1259,7 +1271,13 @@ func TestReleaseWorkflowVerifyCIGuardrail(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ghOutput := filepath.Join(t.TempDir(), "github_output")
 			cmd := exec.Command("bash", "-c", script)
-			cmd.Env = append(os.Environ(),
+			var baseEnv []string
+			for _, kv := range os.Environ() {
+				if !strings.HasPrefix(kv, "BASH_ENV=") && !strings.HasPrefix(kv, "PATH=") {
+					baseEnv = append(baseEnv, kv)
+				}
+			}
+			baseEnv = append(baseEnv,
 				"PATH="+mockBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"GITHUB_REPOSITORY=ReaJason/No-One",
 				"TARGET_SHA=deadbeef",
@@ -1267,6 +1285,7 @@ func TestReleaseWorkflowVerifyCIGuardrail(t *testing.T) {
 				"GITHUB_OUTPUT="+ghOutput,
 				"MOCK_GH_RESPONSE="+tc.payload,
 			)
+			cmd.Env = baseEnv
 			out, err := cmd.CombinedOutput()
 			if tc.wantErr {
 				if err == nil {

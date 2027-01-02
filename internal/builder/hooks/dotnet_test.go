@@ -11,6 +11,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -56,6 +57,95 @@ type dotnetMuxHost struct {
 	baseURL string
 	grpcURL string
 	stderr  *syncBuffer
+}
+
+type dotnetHookRestoreEntry struct {
+	once   sync.Once
+	objDir string
+	err    error
+}
+
+var (
+	dotnetHookRestoreMu      sync.Mutex
+	dotnetHookRestoreRoot    string
+	dotnetHookRestoreRootErr error
+	dotnetHookRestoreEntries = map[string]*dotnetHookRestoreEntry{}
+)
+
+func ensureDotNetHookRestoredObj(dotnetBin, sdk string) (string, error) {
+	dotnetHookRestoreMu.Lock()
+	if dotnetHookRestoreRoot == "" && dotnetHookRestoreRootErr == nil {
+		dotnetHookRestoreRoot, dotnetHookRestoreRootErr = os.MkdirTemp("", "noone-dotnet-hook-restore-*")
+	}
+	rootDir := dotnetHookRestoreRoot
+	rootErr := dotnetHookRestoreRootErr
+	entry := dotnetHookRestoreEntries[sdk]
+	if entry == nil {
+		entry = &dotnetHookRestoreEntry{}
+		dotnetHookRestoreEntries[sdk] = entry
+	}
+	dotnetHookRestoreMu.Unlock()
+	if rootErr != nil {
+		return "", rootErr
+	}
+
+	entry.once.Do(func() {
+		tmplDir := filepath.Join(rootDir, strings.ReplaceAll(sdk, ".", "_"))
+		if mkErr := os.MkdirAll(tmplDir, 0o700); mkErr != nil {
+			entry.err = mkErr
+			return
+		}
+		projPath := filepath.Join(tmplDir, "Harness.csproj")
+		xml := `<Project Sdk="` + sdk + `">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+</Project>
+`
+		if wErr := os.WriteFile(projPath, []byte(xml), 0o600); wErr != nil {
+			entry.err = wErr
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		out, rErr := exec.CommandContext(ctx, dotnetBin, "restore", "--nologo", "-v", "quiet", projPath).CombinedOutput()
+		if rErr != nil {
+			entry.err = fmt.Errorf("dotnet restore (%s) failed: %w\n%s", sdk, rErr, out)
+			return
+		}
+		entry.objDir = filepath.Join(tmplDir, "obj")
+	})
+	return entry.objDir, entry.err
+}
+
+func seedDotNetHookRestoredObj(t *testing.T, dotnetBin, sdk, dstDir string) {
+	t.Helper()
+	srcObj, err := ensureDotNetHookRestoredObj(dotnetBin, sdk)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstObj := filepath.Join(dstDir, "obj")
+	if err := os.MkdirAll(dstObj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(srcObj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, rErr := os.ReadFile(filepath.Join(srcObj, entry.Name()))
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		if wErr := os.WriteFile(filepath.Join(dstObj, entry.Name()), data, 0o600); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
 }
 
 func TestDotNetTargetVersionValidationMatrix(t *testing.T) {
@@ -471,9 +561,10 @@ public static class Program
 			t.Fatal(err)
 		}
 	}
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk.Web", tmpDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+	if output, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("isolation harness build failed: %v\n%s", buildErr, output)
 	}
 	output, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll"), casesPath, connAPath, connBPath).CombinedOutput()
@@ -539,9 +630,10 @@ func TestDotNetGeneratedIisAshxHTTPDuplexRuntime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk", tmpDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("generated ASHX build failed: %v\n%s", err, output)
 	}
 	muxPath := filepath.Join(tmpDir, "NoOneMuxEngine.dll")
@@ -742,9 +834,10 @@ public static class Net45WsHarness
 			t.Fatal(err)
 		}
 	}
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk.Web", tmpDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
+	if output, err := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); err != nil {
 		t.Fatalf("net45 ASHX WS harness build failed: %v\n%s", err, output)
 	}
 	connPath := filepath.Join(tmpDir, "NoOneConnector.dll")
@@ -1104,7 +1197,8 @@ await app.WaitForShutdownAsync();
 			t.Fatal(err)
 		}
 	}
-	build := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj"))
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk.Web", tmpDir)
+	build := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj"))
 	if output, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("dotnet build failed: %v\n%s", err, output)
 	}
@@ -1382,9 +1476,10 @@ public static class TryProcessAshxHarness
 			t.Fatal(err)
 		}
 	}
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk", tmpDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("build TryProcessAshxHarness failed: %v\n%s", buildErr, out)
 	}
 	muxPath := filepath.Join(tmpDir, "NoOneMuxEngine.dll")
@@ -1509,9 +1604,10 @@ public static class Program
 			t.Fatal(err)
 		}
 	}
+	seedDotNetHookRestoredObj(t, dotnetBin, "Microsoft.NET.Sdk.Web", tmpDir)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
-	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
+	if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(tmpDir, "Harness.csproj")).CombinedOutput(); buildErr != nil {
 		t.Fatalf("build root-services harness failed: %v\n%s", buildErr, out)
 	}
 	out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(tmpDir, "bin", "Debug", "net8.0", "Harness.dll")).CombinedOutput()

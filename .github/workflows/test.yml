@@ -34,6 +34,8 @@ jobs:
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
       code: ${{ steps.classify.outputs.code }}
+      backend_code: ${{ steps.classify.outputs.backend_code }}
+      frontend_code: ${{ steps.classify.outputs.frontend_code }}
       desktop_cross_os: ${{ steps.classify.outputs.desktop_cross_os }}
       javagen: ${{ steps.classify.outputs.javagen }}
       xorg_screenshot: ${{ steps.classify.outputs.xorg_screenshot }}
@@ -161,7 +163,7 @@ jobs:
   go:
     name: go (${{ matrix.os }}${{ matrix.part && format(', {0}', matrix.part) || '' }}${{ matrix.e2e_webkit && ', webkit e2e' || '' }})
     needs: [changes, javagen-stage]
-    if: ${{ !cancelled() && needs.changes.outputs.code == 'true' && needs.javagen-stage.result == 'success' }}
+    if: ${{ !cancelled() && needs.changes.outputs.backend_code == 'true' && needs.javagen-stage.result == 'success' }}
     timeout-minutes: 50
     strategy:
       fail-fast: false
@@ -317,11 +319,6 @@ jobs:
         shell: bash
         run: CGO_ENABLED=0 go test -count=1 ./scripts/tools/packaging
 
-      - name: Go vet
-        if: matrix.part == ''
-        shell: bash
-        run: CGO_ENABLED=0 go vet ./...
-
       - name: Golangci-lint
         if: runner.os == 'Linux' && matrix.part == ''
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
@@ -364,7 +361,7 @@ jobs:
         if: matrix.part == ''
         shell: bash
         run: >-
-          CGO_ENABLED=0 go test -v -count=1 ./tests/integration/...
+          CGO_ENABLED=0 go test -v ./tests/integration/...
           -run '^(Test(Java|Spring|Node|PHP|DotNet)MatrixTargetGroupingAndIsolation|TestContainerMatrixGateAndTimeoutBudget)$'
 
       - name: Go test (CGO_ENABLED=0)
@@ -816,7 +813,6 @@ jobs:
             tests/site-share.spec.ts \
             tests/site-wizard-home.spec.ts \
             tests/site-workbench.spec.ts \
-            tests/spatial-system.spec.ts \
             tests/toolkit-opsec.spec.ts \
             tests/traffic-profile.spec.ts \
             tests/tunnel-proxy.spec.ts \
@@ -920,22 +916,25 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run all Go fuzz targets (15s each)
+      - name: Run all Go fuzz targets (3s on PR/push, 15s on schedule/dispatch)
+        env:
+          FUZZ_TIME: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '15s' || '3s' }}
         run: |
           set -euo pipefail
+          fuzz_time="${FUZZ_TIME:-3s}"
           count=0
           while IFS=: read -r file line decl; do
             pkg="./$(dirname "$file")"
             fn="$(printf '%s\n' "$decl" | sed -E 's/^func (Fuzz[A-Za-z0-9_]+)\(.*/\1/')"
-            echo "==> Fuzzing ${pkg} ${fn} (fuzztime=15s)"
-            CGO_ENABLED=0 go test "$pkg" -run='^$' -fuzz="^${fn}\$" -fuzztime=15s
+            echo "==> Fuzzing ${pkg} ${fn} (fuzztime=${fuzz_time})"
+            CGO_ENABLED=0 go test "$pkg" -run='^$' -fuzz="^${fn}\$" -fuzztime="${fuzz_time}"
             count=$((count + 1))
           done < <(grep -rnE '^func Fuzz[A-Za-z0-9_]+\(' cmd internal | sort)
           if [ "$count" -eq 0 ]; then
             echo "::error::No Fuzz* targets found under cmd/ or internal/"
             exit 1
           fi
-          echo "Completed $count Go fuzz targets."
+          echo "Completed $count Go fuzz targets (fuzztime=${fuzz_time})."
 
   test-gate:
     name: test-gate

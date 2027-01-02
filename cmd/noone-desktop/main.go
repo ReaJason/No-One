@@ -24,6 +24,7 @@ import (
 	"noone/internal/applog"
 	"noone/internal/buildinfo"
 	"noone/internal/mcpserver"
+	"noone/internal/netguard"
 	"noone/internal/uiassets"
 	"noone/internal/update"
 	"noone/internal/webapi"
@@ -39,22 +40,18 @@ type desktopRunConfig struct {
 }
 
 func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return netguard.IsLoopbackHost(host)
 }
 
 func frontendDevURL(raw string) (string, error) {
 	if raw == "" {
 		return "", nil
 	}
-	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "http" || !isLoopbackHost(u.Hostname()) {
+	normalized, err := netguard.ValidateLoopbackHTTPURL(raw)
+	if err != nil {
 		return "", fmt.Errorf("development frontend must be a loopback HTTP URL")
 	}
-	return strings.TrimRight(u.String(), "/"), nil
+	return normalized, nil
 }
 
 func devBrowserDebugURL(uiBaseURL, sessionToken string) string {
@@ -183,8 +180,7 @@ func run() error {
 		}
 	}
 
-	host, _, err := net.SplitHostPort(listenAddr)
-	if err != nil || !isLoopbackHost(host) {
+	if err := netguard.ValidateLoopbackBindAddr(listenAddr); err != nil {
 		return fmt.Errorf("refusing to bind Desktop API to non-loopback address %q (must be 127.0.0.1, localhost, or ::1)", listenAddr)
 	}
 
