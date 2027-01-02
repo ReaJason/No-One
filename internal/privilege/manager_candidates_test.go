@@ -2,6 +2,7 @@ package privilege
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -152,5 +153,49 @@ func TestUnsupportedLinuxPrivilegeViewZeroesDiagnosticBuild(t *testing.T) {
 	}
 	if view.DiagnosticBuild != 0 {
 		t.Fatalf("DiagnosticBuild = %d, want 0 on unsupported Linux target", view.DiagnosticBuild)
+	}
+}
+
+func TestLinuxExistingRootPrivilegeView(t *testing.T) {
+	manager := NewManager(staticPrivBackend{
+		target: TargetContext{
+			SiteRuntime:   "java",
+			Profile:       assets.TargetProfile{OSFamily: assets.OSLinux},
+			ExistingRoot:  true,
+			IdentityLabel: "root",
+			WindowsBuild:  58,
+		},
+	}, nil)
+
+	view, err := manager.Status(t.Context(), "site-linux-root")
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if view.Status != StatusElevated {
+		t.Fatalf("Status = %q, want %q", view.Status, StatusElevated)
+	}
+	if view.ExecutorKind != ExecutorExistingRoot {
+		t.Fatalf("ExecutorKind = %q, want %q", view.ExecutorKind, ExecutorExistingRoot)
+	}
+	if view.Identity != "root" {
+		t.Fatalf("Identity = %q, want %q", view.Identity, "root")
+	}
+	if view.DiagnosticBuild != 0 {
+		t.Fatalf("DiagnosticBuild = %d, want 0 on Linux existing_root", view.DiagnosticBuild)
+	}
+	if len(view.Candidates) != 0 {
+		t.Fatalf("Candidates = %d, want 0 on Linux existing_root", len(view.Candidates))
+	}
+
+	if _, err := manager.Elevate(t.Context(), "site-linux-root", ElevateRequest{}); err == nil {
+		t.Fatalf("Elevate succeeded on existing_root, want error")
+	} else if pe, ok := errors.AsType[*Error](err); !ok || pe.Code != CodeAlreadyElevated {
+		t.Fatalf("Elevate err = %v, want %q", err, CodeAlreadyElevated)
+	}
+
+	if _, err := manager.Unelevate(t.Context(), "site-linux-root"); err == nil {
+		t.Fatalf("Unelevate succeeded on existing_root, want error")
+	} else if pe, ok := errors.AsType[*Error](err); !ok || pe.Code != CodeCannotUnelevateExistingRoot {
+		t.Fatalf("Unelevate err = %v, want %q", err, CodeCannotUnelevateExistingRoot)
 	}
 }

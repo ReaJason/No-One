@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, classifyError, formatErrorMessage, type AppError } from '@/api';
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
+import { isAppErrorValue, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import { EmptyState } from '@/components/empty/EmptyState';
 import {
@@ -167,7 +169,7 @@ export const JavaInspectorView: React.FC<Props> = ({
   const [activeView, setActiveView] = useState<JavaInspectorPrimaryView>(() =>
     normalizeJavaInspectorView(initialPanel)
   );
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<InlineErrorValue>(null);
 
   const [activeEnvelope, setActiveEnvelope] = useState<JavaInspectorEnvelope | null>(null);
   const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(null);
@@ -535,7 +537,7 @@ export const JavaInspectorView: React.FC<Props> = ({
       } catch (err) {
         if (reqSeqRef.current[channel] !== nextSeq) return null;
         if (!options?.silentError) {
-          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+          setErrorBanner(classifyError(err, locale, { context: 'java_inspector' }));
         }
         scheduleHistoryRefresh();
         onCacheSummaryChange?.();
@@ -676,7 +678,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         2400
       );
     } catch (err) {
-      setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+      setErrorBanner(classifyError(err, locale, { context: 'java_inspector' }));
     }
   }, [clsDecompile, locale, selectedClass?.class_name, t]);
 
@@ -802,7 +804,16 @@ export const JavaInspectorView: React.FC<Props> = ({
             auto_stub: true,
           });
           if (compileRes.status !== 'ok' || !compileRes.data) {
-            setErrorBanner(compileRes.error_message || compileRes.error_code || 'Compile failed');
+            setErrorBanner(
+              classifyError(
+                {
+                  code: compileRes.error_code || 'compile_failed',
+                  message: compileRes.error_message || 'Compile failed',
+                  context: 'java_inspector',
+                },
+                locale
+              )
+            );
             return false;
           }
           const matchedClass =
@@ -828,7 +839,16 @@ export const JavaInspectorView: React.FC<Props> = ({
           class_bytes_b64: classBytesB64,
         });
         if (env.status !== 'ok') {
-          setErrorBanner(env.error_message || env.error_code || 'HotSwap failed');
+          setErrorBanner(
+            classifyError(
+              {
+                code: env.error_code || 'plugin_exec_failed',
+                message: env.error_message || 'HotSwap failed',
+                context: 'java_inspector',
+              },
+              locale
+            )
+          );
           return false;
         }
         const nowMs = Date.now();
@@ -849,7 +869,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         void handleDecompileClass(undefined, 'memory');
         return true;
       } catch (err) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(classifyError(err, locale, { context: 'java_inspector' }));
         return false;
       } finally {
         setHotswapping(false);
@@ -927,7 +947,7 @@ export const JavaInspectorView: React.FC<Props> = ({
         );
       }
     } catch (err) {
-      setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+      setErrorBanner(classifyError(err, locale, { context: 'java_inspector' }));
     } finally {
       setDownloadingClass(false);
     }
@@ -1554,25 +1574,38 @@ export const JavaInspectorView: React.FC<Props> = ({
         onToggleHistory={() => setHistoryOpen((prev) => !prev)}
       />
 
-      {errorBanner && (
-        <div
-          role="alert"
-          data-testid="ji-error-banner"
-          className="flex shrink-0 items-start justify-between gap-2 rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-fg"
-        >
-          <span className="min-w-0 flex-1 font-mono break-all">{errorBanner}</span>
-          <Button
-            type="button"
-            size="xs"
-            variant="ghost"
-            aria-label={t('ji.dismiss_error')}
-            onClick={() => setErrorBanner(null)}
-            className="shrink-0"
-          >
-            {t('ji.dismiss_error')}
-          </Button>
-        </div>
-      )}
+      {errorBanner &&
+        (() => {
+          const structured: AppError | null = isAppErrorValue(errorBanner) ? errorBanner : null;
+          return (
+            <div
+              role="alert"
+              data-testid="ji-error-banner"
+              className="flex shrink-0 items-start justify-between gap-2 rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-fg"
+            >
+              <div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
+                <span>
+                  {structured
+                    ? formatErrorMessage(structured, locale, { includeDetail: true })
+                    : typeof errorBanner === 'string'
+                      ? errorBanner
+                      : ''}
+                </span>
+                {structured?.technicalDetail && <ErrorDetailsDisclosure error={structured} />}
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                aria-label={t('ji.dismiss_error')}
+                onClick={() => setErrorBanner(null)}
+                className="shrink-0"
+              >
+                {t('ji.dismiss_error')}
+              </Button>
+            </div>
+          );
+        })()}
 
       {/* Body split: active primary view + collapsible right History & Logs drawer */}
       <div className="flex min-h-0 flex-1 gap-3 overflow-hidden">

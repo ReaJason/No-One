@@ -6,8 +6,10 @@ import {
   hasParentTraversalSegment,
   isAbsoluteRemotePath,
   isPathOutsideDirectory,
+  isWindowsPath,
   normalizeRemotePathPreview,
 } from '@/components/file-manager/pathUtils';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import {
   ARCHIVE_PREFLIGHT_MESSAGE_KEYS,
@@ -57,7 +59,7 @@ interface Props {
 
   mkdirModal: boolean;
   onMkdirModalChange: (open: boolean) => void;
-  mkdirError?: string;
+  mkdirError?: InlineErrorValue;
   mkdirPath: string;
   onMkdirPathChange: (val: string) => void;
   mkdirCreateParents: boolean;
@@ -66,7 +68,7 @@ interface Props {
 
   renameTarget: FsEntry | null;
   onCloseRename: () => void;
-  renameError?: string;
+  renameError?: InlineErrorValue;
   renameNewPath: string;
   onRenameNewPathChange: (val: string) => void;
   renameOverwrite: boolean;
@@ -75,7 +77,7 @@ interface Props {
 
   copyTarget: FsEntry | null;
   onCloseCopy: () => void;
-  copyError?: string;
+  copyError?: InlineErrorValue;
   copyNewPath: string;
   onCopyNewPathChange: (val: string) => void;
   copyOverwrite: boolean;
@@ -88,7 +90,7 @@ interface Props {
 
   newFileModal: boolean;
   onNewFileModalChange: (open: boolean) => void;
-  newFileError?: string;
+  newFileError?: InlineErrorValue;
   newFilePath: string;
   onNewFilePathChange: (val: string) => void;
   newFileContent: string;
@@ -106,7 +108,7 @@ interface Props {
 
   deleteTarget: FsEntry | null;
   onCloseDeleteTarget: () => void;
-  deleteError?: string;
+  deleteError?: InlineErrorValue;
   deleteRecursive: boolean;
   onDeleteRecursiveChange: (val: boolean) => void;
   onConfirmDelete: () => void;
@@ -120,7 +122,7 @@ interface Props {
 
   archiveTargets: FsEntry[];
   onCloseArchive: () => void;
-  archiveError?: string;
+  archiveError?: InlineErrorValue;
   archiveOutput: string;
   onArchiveOutputChange: (val: string) => void;
   archiveLevel: number;
@@ -287,12 +289,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.new_folder')}</DialogTitle>
           </DialogHeader>
-          {mkdirError && (
-            <Alert variant="destructive" data-testid="fs-mkdir-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{mkdirError}</AlertDescription>
-            </Alert>
-          )}
+          {mkdirError && <InlineErrorAlert error={mkdirError} data-testid="fs-mkdir-error" />}
           <form onSubmit={onMkdirSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -398,12 +395,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.rename_move')}</DialogTitle>
           </DialogHeader>
-          {renameError && (
-            <Alert variant="destructive" data-testid="fs-rename-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{renameError}</AlertDescription>
-            </Alert>
-          )}
+          {renameError && <InlineErrorAlert error={renameError} data-testid="fs-rename-error" />}
           <form onSubmit={onRenameSubmit} className="flex flex-col gap-4">
             <FieldGroup>
               <Field>
@@ -454,12 +446,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.copy_title')}</DialogTitle>
           </DialogHeader>
-          {copyError && (
-            <Alert variant="destructive" data-testid="fs-copy-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{copyError}</AlertDescription>
-            </Alert>
-          )}
+          {copyError && <InlineErrorAlert error={copyError} data-testid="fs-copy-error" />}
           <form onSubmit={onCopySubmit} className="flex flex-col gap-4">
             <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
               <div className="font-medium text-foreground">{t('fm.copy_source')}</div>
@@ -543,10 +530,11 @@ export const FileManagerDialogs: React.FC<Props> = ({
             <DialogTitle>{t('fm.new_file')}</DialogTitle>
           </DialogHeader>
           {newFileError && (
-            <Alert variant="destructive" className="shrink-0" data-testid="fs-new-file-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{newFileError}</AlertDescription>
-            </Alert>
+            <InlineErrorAlert
+              error={newFileError}
+              className="shrink-0"
+              data-testid="fs-new-file-error"
+            />
           )}
           <form onSubmit={onCreateFileSubmit} className="flex min-h-0 flex-1 flex-col gap-4">
             <FieldGroup className="min-h-0 flex-1">
@@ -720,12 +708,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
               {t('fm.delete_desc', { path: deleteTarget?.path || '' })}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          {deleteError && (
-            <Alert variant="destructive" data-testid="fs-delete-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{deleteError}</AlertDescription>
-            </Alert>
-          )}
+          {deleteError && <InlineErrorAlert error={deleteError} data-testid="fs-delete-error" />}
           {deleteTarget?.type === 'dir' && (
             <Field orientation="horizontal">
               <Checkbox
@@ -825,12 +808,7 @@ export const FileManagerDialogs: React.FC<Props> = ({
           <DialogHeader>
             <DialogTitle>{t('fm.archive_title')}</DialogTitle>
           </DialogHeader>
-          {archiveError && (
-            <Alert variant="destructive" data-testid="fs-archive-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{archiveError}</AlertDescription>
-            </Alert>
-          )}
+          {archiveError && <InlineErrorAlert error={archiveError} data-testid="fs-archive-error" />}
           <form onSubmit={onArchiveSubmit} className="flex flex-col gap-4">
             <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
               <div className="font-medium text-foreground">
@@ -854,7 +832,11 @@ export const FileManagerDialogs: React.FC<Props> = ({
                   data-testid="fs-archive-output"
                   value={archiveOutput}
                   onChange={(e) => onArchiveOutputChange(e.target.value)}
-                  placeholder="/tmp/archive.zip"
+                  placeholder={
+                    isWindowsPath(resolvedPath)
+                      ? t('fm.archive_output_ph_windows')
+                      : t('fm.archive_output_ph')
+                  }
                   required
                 />
               </Field>

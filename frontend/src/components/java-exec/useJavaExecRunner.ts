@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import { usePendingAction } from '@/hooks/usePendingAction';
 import type { TranslateFn, useI18n } from '@/lib/i18n';
 import type { JavaExecUiParentMode, SnippetHandoffArtifact } from '@/lib/java/javaExecHelpers';
@@ -165,7 +165,7 @@ export function useJavaExecRunner({
       return env.status === 'ok' ? (env.data ?? null) : null;
     } catch (err) {
       if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
       return null;
     } finally {
@@ -233,7 +233,7 @@ export function useJavaExecRunner({
       void loadHistory(historyFilter);
     } catch (err) {
       if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current) {
@@ -295,7 +295,7 @@ export function useJavaExecRunner({
       void loadHistory(historyFilter);
     } catch (err) {
       if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current) {
@@ -377,7 +377,7 @@ export function useJavaExecRunner({
         void loadHistory(historyFilter);
       } catch (err) {
         if (mountedRef.current) {
-          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+          setErrorBanner(formatErrorHint(err, locale, { context: 'java_exec' }));
         }
       }
     });
@@ -411,7 +411,7 @@ export function useJavaExecRunner({
           className || artifact.classes.length === 1 ? `${simple}.class` : `${simple}.jar`;
         await api.downloadJavaExecArtifact(siteId, artifact.artifactId, fallback, className);
       } catch (err) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     },
     [locale, setErrorBanner, siteId]

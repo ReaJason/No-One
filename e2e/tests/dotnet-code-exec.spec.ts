@@ -232,8 +232,10 @@ namespace BundleDemo {
 
     await page.getByTestId('dotnet-snippet-run-btn').click();
     const errorBanner = page.getByTestId('dotnet-exec-error-banner');
-    await expect(errorBanner).toContainText('compiler_unavailable', { timeout: DOTNET_TIMEOUT });
-    await errorBanner.locator('button').click();
+    await expect(errorBanner).toBeVisible({ timeout: DOTNET_TIMEOUT });
+    await errorBanner.getByTestId('connection-error-details').getByRole('button').first().click();
+    await expect(errorBanner).toContainText('compiler_unavailable');
+    await errorBanner.getByRole('button', { name: /Dismiss|关闭/i }).click();
     await expect(errorBanner).toHaveCount(0);
 
     const roslynPackPath = resolveRoslynPackPath();

@@ -8,7 +8,7 @@ import {
   Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
 import {
   JavaExecCodePanel,
@@ -341,7 +341,7 @@ export const JavaExecView: React.FC<Props> = ({
     } catch (err) {
       dispatchUi({
         type: 'SET_SCRIPT_ERROR',
-        error: formatErrorMessage(classifyError(err, locale), locale),
+        error: formatErrorHint(err, locale, { context: 'java_exec' }),
       });
     }
   };

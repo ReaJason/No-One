@@ -281,8 +281,11 @@ export const PortScanView: React.FC<Props> = ({
       setCidrHistoryReport(null);
       if (isCidrEntry) {
         setResult(null);
-        setErrorRaw(entry.error_message || 'port_scan_failed');
-        setCidrActionErrorRaw(entry.error_message || 'port_scan_failed');
+        const historyErr = entry.error_message
+          ? { code: 'scan_failed', message: entry.error_message, context: 'portscan' as const }
+          : { code: 'scan_failed', message: '', context: 'portscan' as const };
+        setErrorRaw(historyErr);
+        setCidrActionErrorRaw(historyErr);
         return;
       }
       setCidrActionErrorRaw(null);
@@ -291,7 +294,11 @@ export const PortScanView: React.FC<Props> = ({
         setErrorRaw(null);
       } else {
         setResult(null);
-        setErrorRaw(entry.error_message || 'port_scan_failed');
+        setErrorRaw(
+          entry.error_message
+            ? { code: 'scan_failed', message: entry.error_message, context: 'portscan' as const }
+            : { code: 'scan_failed', message: '', context: 'portscan' as const }
+        );
       }
     },
     [setCidrActionErrorRaw]

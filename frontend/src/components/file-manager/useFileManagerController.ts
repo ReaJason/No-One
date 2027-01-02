@@ -89,6 +89,7 @@ export function useFileManagerController(
     setViewerMaximized: tree.setViewerMaximized,
     setInlineNoticeError,
     loadDir: nav.loadDir,
+    locale,
     t,
   });
 
@@ -110,6 +111,7 @@ export function useFileManagerController(
     setInlineNoticeError,
     loadDir: nav.loadDir,
     onDeletedPaths: nav.markPathsDeleted,
+    locale,
     t,
   });
 
@@ -301,6 +303,8 @@ export function useFileManagerController(
     setAttrTarget: dialogs.setAttrTarget,
     attrMode: dialogs.attrMode,
     setAttrMode: dialogs.setAttrMode,
+    attrWindowsReadOnly: dialogs.attrWindowsReadOnly,
+    setAttrWindowsReadOnly: dialogs.setAttrWindowsReadOnly,
     attrMtime: dialogs.attrMtime,
     setAttrMtime: dialogs.setAttrMtime,
     attrAtime: dialogs.attrAtime,

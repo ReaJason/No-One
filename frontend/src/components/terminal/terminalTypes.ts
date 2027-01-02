@@ -1,3 +1,4 @@
+import type { AppError } from '@/api';
 import type {
   CmdExecBackend,
   CmdExecEncoding,
@@ -19,6 +20,7 @@ export interface TerminalTranscriptEntry {
   response?: CmdExecResponse;
   error?: string;
   errorCode?: string;
+  errorInfo?: AppError;
   privilege?: CommandPrivilege;
   aborted?: boolean;
 }
