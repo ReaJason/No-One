@@ -135,23 +135,40 @@ for await (const line of rl) {
 	}
 	defer func() {
 		_ = stdinPipe.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
 		_ = cmd.Wait()
 	}()
 
-	writer := bufio.NewWriterSize(stdinPipe, 256*1024)
+	encodedLines := make([][]byte, len(batch))
 	for i, item := range batch {
 		encoded, mErr := json.Marshal(item)
 		if mErr != nil {
 			t.Fatalf("marshal item %d: %v", i, mErr)
 		}
-		if _, wErr := writer.Write(append(encoded, '\n')); wErr != nil {
-			t.Fatalf("write item %d: %v (stderr=%s)", i, wErr, stderr.String())
+		encodedLines[i] = append(encoded, '\n')
+	}
+
+	// Write stdin concurrently while draining stdout to prevent Win32 4 KiB pipe buffer deadlocks.
+	writeErrCh := make(chan error, 1)
+	go func() {
+		writer := bufio.NewWriterSize(stdinPipe, 64*1024)
+		for i, line := range encodedLines {
+			if _, wErr := writer.Write(line); wErr != nil {
+				_ = stdinPipe.Close()
+				writeErrCh <- fmt.Errorf("write item %d: %w", i, wErr)
+				return
+			}
 		}
-	}
-	if err := writer.Flush(); err != nil {
-		t.Fatalf("flush stdin: %v (stderr=%s)", err, stderr.String())
-	}
-	_ = stdinPipe.Close()
+		if fErr := writer.Flush(); fErr != nil {
+			_ = stdinPipe.Close()
+			writeErrCh <- fmt.Errorf("flush stdin: %w", fErr)
+			return
+		}
+		_ = stdinPipe.Close()
+		writeErrCh <- nil
+	}()
 
 	reader := bufio.NewReaderSize(stdoutPipe, 256*1024)
 	results := make([]tsRepeaterBatchResp, 0, len(batch))
@@ -168,6 +185,9 @@ for await (const line of rl) {
 			t.Fatalf("unmarshal response %d (%s): %v", i, string(line), uErr)
 		}
 		results = append(results, resp)
+	}
+	if wErr := <-writeErrCh; wErr != nil {
+		t.Fatalf("%v (stderr=%s)", wErr, stderr.String())
 	}
 	return results
 }

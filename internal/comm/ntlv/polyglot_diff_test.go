@@ -16,11 +16,12 @@ import (
 )
 
 type polyglotCodecWorker struct {
-	name   string
-	cmd    *exec.Cmd
-	stdin  *bufio.Writer
-	stdout *bufio.Reader
-	stderr *bytes.Buffer
+	name      string
+	cmd       *exec.Cmd
+	stdinPipe io.WriteCloser
+	stdin     *bufio.Writer
+	stdout    *bufio.Reader
+	stderr    *bytes.Buffer
 }
 
 func startNodeNTLVWorker(t *testing.T, connectorPath string) *polyglotCodecWorker {
@@ -109,14 +110,18 @@ func spawnPolyglotWorker(t *testing.T, name, bin string, args ...string) *polygl
 		t.Fatalf("%s Start: %v", name, err)
 	}
 	w := &polyglotCodecWorker{
-		name:   name,
-		cmd:    cmd,
-		stdin:  bufio.NewWriterSize(stdinPipe, 256*1024),
-		stdout: bufio.NewReaderSize(stdoutPipe, 256*1024),
-		stderr: &stderr,
+		name:      name,
+		cmd:       cmd,
+		stdinPipe: stdinPipe,
+		stdin:     bufio.NewWriterSize(stdinPipe, 64*1024),
+		stdout:    bufio.NewReaderSize(stdoutPipe, 256*1024),
+		stderr:    &stderr,
 	}
 	t.Cleanup(func() {
 		_ = stdinPipe.Close()
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
 		_ = cmd.Wait()
 	})
 	return w
@@ -124,14 +129,29 @@ func spawnPolyglotWorker(t *testing.T, name, bin string, args ...string) *polygl
 
 func (w *polyglotCodecWorker) roundTripBatch(t *testing.T, frames [][]byte) [][]byte {
 	t.Helper()
-	for i, frame := range frames {
-		if _, err := w.stdin.WriteString(hex.EncodeToString(frame) + "\n"); err != nil {
-			t.Fatalf("%s write frame %d: %v (stderr=%s)", w.name, i, err, w.stderr.String())
+	// Write stdin concurrently while reading stdout so Win32 4 KiB pipes cannot deadlock.
+	writeErrCh := make(chan error, 1)
+	go func() {
+		for i, frame := range frames {
+			if _, err := w.stdin.WriteString(hex.EncodeToString(frame)); err != nil {
+				_ = w.stdinPipe.Close()
+				writeErrCh <- fmt.Errorf("%s write frame %d: %w", w.name, i, err)
+				return
+			}
+			if err := w.stdin.WriteByte('\n'); err != nil {
+				_ = w.stdinPipe.Close()
+				writeErrCh <- fmt.Errorf("%s write newline %d: %w", w.name, i, err)
+				return
+			}
 		}
-	}
-	if err := w.stdin.Flush(); err != nil {
-		t.Fatalf("%s flush batch: %v (stderr=%s)", w.name, err, w.stderr.String())
-	}
+		if err := w.stdin.Flush(); err != nil {
+			_ = w.stdinPipe.Close()
+			writeErrCh <- fmt.Errorf("%s flush batch: %w", w.name, err)
+			return
+		}
+		_ = w.stdinPipe.Close()
+		writeErrCh <- nil
+	}()
 
 	results := make([][]byte, len(frames))
 	for i := range frames {
@@ -151,6 +171,9 @@ func (w *polyglotCodecWorker) roundTripBatch(t *testing.T, frames [][]byte) [][]
 			t.Fatalf("%s invalid hex at frame %d (%q): %v", w.name, i, line, decErr)
 		}
 		results[i] = decoded
+	}
+	if wErr := <-writeErrCh; wErr != nil {
+		t.Fatalf("%v (stderr=%s)", wErr, w.stderr.String())
 	}
 	return results
 }
