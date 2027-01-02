@@ -210,6 +210,9 @@ func (s *Service) AuthenticateMCPPrincipal(ctx context.Context, bearerToken stri
 			return nil, errors.New("mcp token is disabled")
 		}
 		if IsMCPTimestampExpired(matchedTok.ExpiresAt, now) {
+			cleanCtx := detachedContext(ctx)
+			s.cleanupTokenAndChildren(cleanCtx, matchedTok.ID)
+			_, _ = s.CleanupTunnelProxiesForOwnerToken(cleanCtx, matchedTok.ID)
 			return nil, errors.New("mcp token has expired")
 		}
 		seen := map[string]bool{matchedTok.ID: true}
@@ -228,6 +231,9 @@ func (s *Service) AuthenticateMCPPrincipal(ctx context.Context, bearerToken stri
 				return nil, errors.New("parent mcp token is disabled")
 			}
 			if IsMCPTimestampExpired(parent.ExpiresAt, now) {
+				cleanCtx := detachedContext(ctx)
+				s.cleanupTokenAndChildren(cleanCtx, parent.ID)
+				_, _ = s.CleanupTunnelProxiesForOwnerToken(cleanCtx, matchedTok.ID)
 				return nil, errors.New("parent mcp token has expired")
 			}
 			curParent = parent.ParentTokenID

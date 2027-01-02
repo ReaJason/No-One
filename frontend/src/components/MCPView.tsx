@@ -734,6 +734,12 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     required_scope: 'priv:read',
   },
   {
+    name: 'tunnel_proxy_manage',
+    description: '',
+    category: 'tunnel',
+    required_scope: 'tunnel:manage',
+  },
+  {
     name: 'reverse_tunnel_manage',
     description: '',
     category: 'tunnel',

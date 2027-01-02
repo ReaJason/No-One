@@ -57,6 +57,12 @@ export const HIGH_RISK_ACTIONS = new Set([
   'plugin.exec',
   'privilege.elevate',
   'privilege.unelevate',
+  'tunnel_proxy.create',
+  'tunnel_proxy.update',
+  'tunnel_proxy.delete',
+  'tunnel_proxy.start',
+  'tunnel_proxy.stop',
+  'mcp.tunnel_proxy_manage',
 ]);
 
 export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }> = [
@@ -70,6 +76,7 @@ export const ACTION_CATEGORY_OPTIONS: Array<{ value: string; labelKey: I18nKey }
   { value: 'mcp_site_perm.*', labelKey: 'local.action_cat_mcp_perm' },
   { value: 'plugin.*', labelKey: 'local.action_cat_plugin' },
   { value: 'privilege.*', labelKey: 'local.action_cat_privilege' },
+  { value: 'tunnel_proxy.*', labelKey: 'local.action_cat_tunnel_proxy' },
   { value: 'traffic_profile.*', labelKey: 'local.action_cat_traffic' },
   { value: 'workspace.*', labelKey: 'local.action_cat_workspace' },
   { value: 'net.http_download*', labelKey: 'local.action_cat_http_download' },
@@ -132,6 +139,11 @@ const KNOWN_SPECIFIC_ACTIONS = [
   'privilege.status',
   'privilege.elevate',
   'privilege.unelevate',
+  'tunnel_proxy.create',
+  'tunnel_proxy.update',
+  'tunnel_proxy.delete',
+  'tunnel_proxy.start',
+  'tunnel_proxy.stop',
   'workspace.export_db',
   'activity.export',
   'settings.opsec.update',

@@ -347,6 +347,7 @@ var toolOperations = map[string]string{
 	"execute_native_pe":               OperationJavaCodeExecNativePay,
 	"java_exec_native_bof":            OperationJavaExecNativeBOF,
 	"linux_priv_audit":                OperationLinuxPrivAudit,
+	"tunnel_proxy_manage":             OperationTunnelProxyManage,
 	"reverse_tunnel_manage":           OperationReverseTunnel,
 	"inspect_java_instrumentation":    OperationJavaCodeExecRead,
 	"manage_java_instrumentation":     OperationJavaCodeExecInstrument,

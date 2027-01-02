@@ -505,6 +505,7 @@ export interface TunnelSettings {
   global_max_streams: number;
   auto_upgrade_site_proxy: boolean;
   drain_timeout_ms: number;
+  allowed_listen_hosts?: string[];
 }
 
 export type TunnelPolicyMode = 'allow_all' | 'allowlist' | 'denylist';
@@ -525,11 +526,18 @@ export interface TunnelProxyInput {
   connect_timeout_ms: number;
   idle_timeout_ms: number;
   max_concurrent_streams: number;
+  proxy_username?: string;
+  proxy_password?: string;
+  generate_auth?: boolean;
 }
 
 export interface TunnelProxyConfig extends TunnelProxyInput {
   id: string;
   bound_port?: number;
+  listen_addr?: string;
+  socks5_url?: string;
+  http_proxy_url?: string;
+  owner_token_id?: string;
   running: boolean;
   active_streams?: number;
   total_dials?: number;

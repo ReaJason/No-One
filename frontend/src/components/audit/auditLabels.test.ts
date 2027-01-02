@@ -82,6 +82,10 @@ test('formats phase-3 PTY, Linux audit, native BOF, and reverse tunnel actions i
     'MCP · Manage Reverse Tunnel'
   );
   assert.equal(formatAuditActionLabel('mcp.reverse_tunnel_manage', tZh), 'MCP · 管理反向隧道');
+  assert.equal(formatAuditActionLabel('tunnel_proxy.create', tEn), 'Create Tunnel Proxy');
+  assert.equal(formatAuditActionLabel('tunnel_proxy.create', tZh), '创建隧道代理');
+  assert.equal(formatAuditActionLabel('mcp.tunnel_proxy_manage', tEn), 'MCP · Manage Tunnel Proxy');
+  assert.equal(formatAuditActionLabel('mcp.tunnel_proxy_manage', tZh), 'MCP · 管理隧道代理');
 });
 
 test('HIGH_RISK_ACTIONS excludes read-only inspection/preflight suffixes, aligns with KNOWN_SPECIFIC_ACTIONS, and has localized EN/ZH labels', () => {

@@ -4,6 +4,7 @@ import test from 'node:test';
 import { ApiError } from '../errors.ts';
 import {
   computeSiteProxyChain,
+  canonicalizeTunnelBridgeIp,
   extractHopUpgradeConflict,
   extractSiteInUseConflict,
   filterSiteProxyCandidates,
@@ -11,11 +12,14 @@ import {
   formatListenAddress,
   getDotNetTargetVersionConfig,
   isValidLoopbackListenHost,
+  isValidTunnelListenHost,
   msToSecondsDraft,
   normalizeDotNetTargetVersion,
+  parseAllowedListenHostsInput,
   resolveSiteProxyMode,
   secondsToMs,
   validateIntegerRange,
+  validateTunnelProxyCredentialsDraft,
 } from './siteProxy.ts';
 import type { Site } from '../../types.ts';
 
@@ -136,6 +140,43 @@ test('isValidLoopbackListenHost accepts only literal 127.0.0.1 and ::1', () => {
   assert.equal(isValidLoopbackListenHost('192.168.1.5'), false);
   assert.equal(formatListenAddress('127.0.0.1', 1080), '127.0.0.1:1080');
   assert.equal(formatListenAddress('::1', 1080), '[::1]:1080');
+});
+
+test('parseAllowedListenHostsInput, isValidTunnelListenHost, and credential validation enforce bridge IP rules', () => {
+  assert.equal(canonicalizeTunnelBridgeIp('172.17.0.1'), '172.17.0.1');
+  assert.equal(canonicalizeTunnelBridgeIp('FD00:0000::1'), 'fd00::1');
+  assert.equal(canonicalizeTunnelBridgeIp('0.0.0.0'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('255.255.255.255'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('224.0.0.1'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('::'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('ff02::1'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('fe80::1%en0'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('::ffff:172.17.0.1'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('host.docker.internal'), null);
+  assert.equal(canonicalizeTunnelBridgeIp('172.17.0.0/16'), null);
+
+  assert.deepEqual(parseAllowedListenHostsInput(' 172.17.0.1, 127.0.0.1, FD00::1, 172.17.0.1 '), {
+    valid: true,
+    hosts: ['172.17.0.1', 'fd00::1'],
+  });
+  assert.deepEqual(parseAllowedListenHostsInput('172.17.0.1, host.docker.internal'), {
+    valid: false,
+    hosts: [],
+    invalidEntry: 'host.docker.internal',
+  });
+
+  assert.equal(isValidTunnelListenHost('127.0.0.1', []), true);
+  assert.equal(isValidTunnelListenHost('::1', []), true);
+  assert.equal(isValidTunnelListenHost('172.17.0.1', []), false);
+  assert.equal(isValidTunnelListenHost('172.17.0.1', ['172.17.0.1']), true);
+  assert.equal(isValidTunnelListenHost('FD00::1', ['fd00::1']), true);
+  assert.equal(isValidTunnelListenHost('0.0.0.0', ['172.17.0.1']), false);
+
+  assert.equal(validateTunnelProxyCredentialsDraft('', ''), true);
+  assert.equal(validateTunnelProxyCredentialsDraft('noone_user', 'secret123'), true);
+  assert.equal(validateTunnelProxyCredentialsDraft('noone_user', ''), false);
+  assert.equal(validateTunnelProxyCredentialsDraft('', 'secret123'), false);
+  assert.equal(validateTunnelProxyCredentialsDraft('bad:user', 'secret123'), false);
 });
 
 test('extractHopUpgradeConflict and extractSiteInUseConflict parse 409 details', () => {

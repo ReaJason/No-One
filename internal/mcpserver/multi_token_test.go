@@ -251,6 +251,7 @@ func TestWorkerTokenWithoutCredentialScopesNeverLeaksPSK(t *testing.T) {
 		"list_snapshots",
 		"get_snapshot",
 		"mcp_subtoken_manage",
+		"tunnel_proxy_manage",
 		"reverse_tunnel_manage",
 		"file_read",
 		"collect_snapshot",

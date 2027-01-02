@@ -366,6 +366,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"downgrade_site_transport": {args: map[string]any{"site_id": siteID}, wantError: true},
 		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
 		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
+		"tunnel_proxy_manage":      {args: map[string]any{"action": "create", "name": "probe", "outlet_site_id": siteID}, wantError: true},
 		"reverse_tunnel_manage":    {args: map[string]any{"action": "create", "name": "probe", "site_id": siteID, "remote_bind_port": 0, "local_target_host": "127.0.0.1", "local_target_port": 8080}, wantError: true},
 		"mcp_subtoken_manage":      {args: map[string]any{"action": "create", "name": "contract-sub", "allowed_site_ids": []string{siteID}, "ttl_seconds": 60}},
 	}

@@ -102,6 +102,7 @@ func (s *Server) toolsForOpsec(opsecEnabled bool) []ToolSpec {
 	specs = append(specs, s.cmdExecTools()...)
 	specs = append(specs, s.privilegeTools()...)
 	specs = append(specs, s.linuxPrivAuditTools()...)
+	specs = append(specs, s.tunnelProxyTools()...)
 	specs = append(specs, s.reverseTunnelTools()...)
 	specs = append(specs, s.mcpAdminTools()...)
 	specs = append(specs, s.pluginManageTools()...)

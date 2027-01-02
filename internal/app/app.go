@@ -1097,6 +1097,9 @@ func Open(opts Options) (*Service, error) {
 	}
 	svc.tunnels = tunnelMgr
 	svc.tunnelProxies = tunnelproxy.NewManager(tunnelMgr)
+	svc.RegisterTokenCleanupHook(func(ctx context.Context, tokenID string) {
+		_, _ = svc.CleanupTunnelProxiesForOwnerToken(ctx, tokenID)
+	})
 	svc.reverseTunnels = tunnelproxy.NewReverseManager(tunnelMgr, svc.isProtectedControlPlanePort)
 	hostAdapter := &serviceHostAdapter{svc: svc}
 	svc.privileges = privilege.NewManager(&privilegeBackend{svc: svc}, st)

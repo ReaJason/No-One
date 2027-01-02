@@ -1544,6 +1544,18 @@ func (s *Service) prepareTunnelProxyConfig(ctx context.Context, id string, in Tu
 	return cfg, nil
 }
 
+func (s *Service) GetTunnelProxy(ctx context.Context, id string) (*TunnelProxyView, error) {
+	cfg, err := s.store.GetTunnelProxy(ctx, strings.TrimSpace(id))
+	if err != nil {
+		return nil, err
+	}
+	if cfg == nil {
+		return nil, store.ErrNotFound
+	}
+	view := s.mergeTunnelProxyView(*cfg)
+	return &view, nil
+}
+
 func (s *Service) ListTunnelProxies(ctx context.Context) ([]TunnelProxyView, error) {
 	items, err := s.store.ListTunnelProxies(ctx)
 	if err != nil {
