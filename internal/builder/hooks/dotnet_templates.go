@@ -449,8 +449,12 @@ for (int b = 0, p = 0; b < blocks; b++, p += 16, counter++) {
 Copy(nonce, 0, ctr, p, 12);
 PutBE(ctr, p + 12, unchecked((int)counter));
 }
-SymmetricAlgorithm alg;
-try { alg = new AesCryptoServiceProvider(); } catch { alg = new RijndaelManaged(); }
+SymmetricAlgorithm alg = null;
+try {
+alg = CryptoConfig.CreateFromName("System.Security.Cryptography.AesCryptoServiceProvider") as SymmetricAlgorithm;
+if (alg == null) { Type t = Type.GetType("System.Security.Cryptography.AesCryptoServiceProvider, System.Core, Version=3.5.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089"); if (t != null) alg = Activator.CreateInstance(t) as SymmetricAlgorithm; }
+} catch { }
+if (alg == null) alg = new RijndaelManaged();
 using (alg) {
 alg.KeySize = 128; alg.BlockSize = 128; alg.Mode = CipherMode.ECB; alg.Padding = PaddingMode.None; alg.Key = key;
 using (ICryptoTransform enc = alg.CreateEncryptor()) {

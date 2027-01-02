@@ -151,7 +151,7 @@ func TestDotNetGeneratedBootstrapSourceContract(t *testing.T) {
 			if len(generated.Content) > 24576 {
 				t.Fatalf("generated stub bytes=%d, limit=24576", len(generated.Content))
 			}
-			for _, forbidden := range []string{"ConnectorB64", "class NoOneConnector", "ChaCha20", "X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep", "nnep2/"} {
+			for _, forbidden := range []string{"ConnectorB64", "class NoOneConnector", "ChaCha20", "X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep", "nnep2/", "new AesCryptoServiceProvider"} {
 				if strings.Contains(generated.Content, forbidden) {
 					t.Errorf("generated stub contains forbidden symbol %q", forbidden)
 				}
