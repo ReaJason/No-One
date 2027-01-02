@@ -373,6 +373,8 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodPost, Path: "/api/reverse-tunnels/{id}/stop", Category: "tunnel", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"reverse_tunnel.stop"}, Handler: siteActorHandler("reverse_tunnel", s.app.StopReverseTunnel)},
 
 		{Method: http.MethodGet, Path: "/api/mcp/status", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleMCPStatus},
+		{Method: http.MethodGet, Path: "/api/mcp/settings", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: s.handleGetMCPSettings},
+		{Method: http.MethodPut, Path: "/api/mcp/settings", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"settings.mcp_network.update"}, Handler: s.handleUpdateMCPSettings},
 		{Method: http.MethodPost, Path: "/api/mcp/start", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp.start"}, Handler: s.handleMCPStart},
 		{Method: http.MethodPost, Path: "/api/mcp/stop", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp.stop"}, Handler: s.handleMCPStop},
 		{Method: http.MethodGet, Path: "/api/mcp/key", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: ctxGetHandler("key", s.app.GetMCPConfig)},

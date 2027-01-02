@@ -6,6 +6,7 @@ import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { FailedState } from '@/components/empty/FailedState';
 import { MCPControlPlaneCard } from '@/components/mcp/MCPControlPlaneCard';
+import { DEFAULT_MCP_NETWORK_SETTINGS } from '@/components/mcp/mcpNetworkHelpers';
 import { MCPSiteAuthorizationsSection } from '@/components/mcp/MCPSiteAuthorizationsSection';
 import { MCPSitePermissionDialogs } from '@/components/mcp/MCPSitePermissionDialogs';
 import { MCPToolsCatalogSection } from '@/components/mcp/MCPToolsCatalogSection';
@@ -23,6 +24,7 @@ import { buildGroupPathMap } from '@/lib/site/siteGroups';
 import { utcIsoToLocalDatetimeInput } from '@/lib/time';
 import type {
   MCPKeyConfig,
+  MCPNetworkSettings,
   MCPSitePermission,
   MCPStatus,
   MCPToolInfo,
@@ -41,14 +43,17 @@ interface Props {
 type MCPBusyAction =
   | 'none'
   | 'toggle-server'
+  | 'save-mcp-settings'
   | 'rotate-key'
   | 'toggle-key'
   | 'save-perm'
   | 'revoke-perm';
 
-function resolveListenAddr(st?: MCPStatus): string {
+function resolveListenAddr(st?: MCPStatus, netCfg?: MCPNetworkSettings): string {
   if (st?.running && st.address) return st.address;
   if (st?.configured_addr) return st.configured_addr;
+  if (netCfg?.listen_addr) return netCfg.listen_addr;
+  if (st?.network_settings?.listen_addr) return st.network_settings.listen_addr;
   if (st?.address) return st.address;
   return '127.0.0.1:18765';
 }
@@ -680,6 +685,9 @@ export const MCPView: React.FC<Props> = ({
       }
   );
   const [listenAddr, setListenAddr] = useState(() => resolveListenAddr(initialStatus));
+  const [networkSettings, setNetworkSettings] = useState<MCPNetworkSettings>(
+    () => initialStatus?.network_settings ?? DEFAULT_MCP_NETWORK_SETTINGS
+  );
   const [keyConfig, setKeyConfig] = useState<MCPKeyConfig>({
     configured: false,
     status: 'disabled',
@@ -717,17 +725,20 @@ export const MCPView: React.FC<Props> = ({
         api.mcpStatus(),
         api.getMCPKey(),
         api.listMCPPermissions(),
+        api.getMCPSettings(),
       ];
       if (refreshSites && onRefreshSites) {
         tasks.push(onRefreshSites());
       }
-      const [st, keyRes, permRes] = (await Promise.all(tasks)) as [
+      const [st, keyRes, permRes, netSettings] = (await Promise.all(tasks)) as [
         MCPStatus,
         { key: MCPKeyConfig },
         { permissions: MCPSitePermission[] },
+        MCPNetworkSettings,
       ];
       setStatus(st);
-      setListenAddr(resolveListenAddr(st));
+      setNetworkSettings(netSettings ?? st.network_settings ?? DEFAULT_MCP_NETWORK_SETTINGS);
+      setListenAddr(resolveListenAddr(st, netSettings));
       setKeyConfig(keyRes.key);
       const map: Record<string, MCPSitePermission> = {};
       for (const p of permRes.permissions || []) {
@@ -761,6 +772,9 @@ export const MCPView: React.FC<Props> = ({
       } else {
         const st = await api.mcpStart(listenAddr);
         setStatus(st);
+        if (st.network_settings) {
+          setNetworkSettings(st.network_settings);
+        }
         pushToast(t('mcp.toast_started', { url: st.url }), 'success');
       }
       if (onRefreshSites) {
@@ -768,6 +782,27 @@ export const MCPView: React.FC<Props> = ({
       }
     } catch (err) {
       pushToast(formatErrorHint(err), 'error');
+    } finally {
+      setBusyAction('none');
+    }
+  }
+
+  async function handleUpdateNetworkSettings(
+    next: MCPNetworkSettings
+  ): Promise<MCPNetworkSettings> {
+    setBusyAction('save-mcp-settings');
+    try {
+      const saved = await api.updateMCPSettings(next);
+      setNetworkSettings(saved);
+      setStatus((prev) => ({
+        ...prev,
+        network_settings: saved,
+        ...(!prev.running ? { configured_addr: saved.listen_addr } : {}),
+      }));
+      if (!status.running) {
+        setListenAddr(saved.listen_addr);
+      }
+      return saved;
     } finally {
       setBusyAction('none');
     }
@@ -1027,6 +1062,9 @@ export const MCPView: React.FC<Props> = ({
         keyBusy={busyAction === 'rotate-key' || busyAction === 'toggle-key'}
         showRotateSpinner={spinnerAction === 'rotate-key'}
         onToggleServer={() => void handleToggleServer()}
+        networkSettings={networkSettings}
+        savingNetworkSettings={busyAction === 'save-mcp-settings'}
+        onUpdateNetworkSettings={handleUpdateNetworkSettings}
         onRotateKeyAction={() => {
           if (keyConfig.configured) {
             setKeyActionConfirm('rotate');

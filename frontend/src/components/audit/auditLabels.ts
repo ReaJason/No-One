@@ -109,6 +109,7 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'workspace.export_db': 'local.action.workspace.export_db',
   'activity.export': 'local.action.activity.export',
   'settings.opsec.update': 'local.action.settings.opsec.update',
+  'settings.mcp_network.update': 'local.action.settings.mcp_network.update',
 };
 
 const MCP_ACTION_ALIAS_KEYS: Readonly<Record<string, I18nKey>> = {

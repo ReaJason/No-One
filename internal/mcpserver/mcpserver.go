@@ -27,10 +27,11 @@ type ctxKeyReqID struct{}
 type ctxKeyHTTPReqCtx struct{}
 
 type Status struct {
-	Running        bool   `json:"running"`
-	Address        string `json:"address"`
-	URL            string `json:"url"`
-	ConfiguredAddr string `json:"configured_addr"`
+	Running         bool                     `json:"running"`
+	Address         string                   `json:"address"`
+	URL             string                   `json:"url"`
+	ConfiguredAddr  string                   `json:"configured_addr"`
+	NetworkSettings store.MCPNetworkSettings `json:"network_settings"`
 }
 
 type Server struct {
@@ -42,12 +43,62 @@ type Server struct {
 	done           chan struct{}
 	addr           string
 	configuredAddr string
+	netCfg         store.MCPNetworkSettings
 	running        bool
 	stopping       bool
 }
 
+func cloneNetworkSettings(cfg store.MCPNetworkSettings) store.MCPNetworkSettings {
+	out := cfg
+	if strings.TrimSpace(out.ListenAddr) == "" {
+		out.ListenAddr = "127.0.0.1:18765"
+	}
+	if out.AllowedHosts == nil {
+		out.AllowedHosts = []string{}
+	} else {
+		out.AllowedHosts = append([]string(nil), out.AllowedHosts...)
+	}
+	if out.AllowedOrigins == nil {
+		out.AllowedOrigins = []string{}
+	} else {
+		out.AllowedOrigins = append([]string(nil), out.AllowedOrigins...)
+	}
+	return out
+}
+
 func New(appSvc *app.Service) *Server {
-	return &Server{app: appSvc, configuredAddr: "127.0.0.1:18765"}
+	netCfg := store.DefaultMCPNetworkSettings()
+	if appSvc != nil {
+		if loaded, err := appSvc.GetMCPNetworkSettings(context.Background()); err == nil {
+			netCfg = cloneNetworkSettings(loaded)
+		}
+	}
+	return &Server{
+		app:    appSvc,
+		netCfg: netCfg,
+	}
+}
+
+func (s *Server) SetNetworkSettings(cfg store.MCPNetworkSettings) {
+	s.mu.Lock()
+	s.netCfg = cloneNetworkSettings(cfg)
+	s.mu.Unlock()
+}
+
+func (s *Server) NetworkSettings() store.MCPNetworkSettings {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return cloneNetworkSettings(s.netCfg)
+}
+
+func (s *Server) effectiveConfiguredAddrLocked() string {
+	if strings.TrimSpace(s.configuredAddr) != "" {
+		return s.configuredAddr
+	}
+	if strings.TrimSpace(s.netCfg.ListenAddr) != "" {
+		return s.netCfg.ListenAddr
+	}
+	return "127.0.0.1:18765"
 }
 
 func (s *Server) SetConfiguredAddr(addr string) {
@@ -62,14 +113,22 @@ func (s *Server) SetConfiguredAddr(addr string) {
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	cfgAddr := s.effectiveConfiguredAddrLocked()
+	netCfg := cloneNetworkSettings(s.netCfg)
 	if !s.running || s.stopping {
-		return Status{Running: false, Address: s.addr, ConfiguredAddr: s.configuredAddr}
+		return Status{
+			Running:         false,
+			Address:         s.addr,
+			ConfiguredAddr:  cfgAddr,
+			NetworkSettings: netCfg,
+		}
 	}
 	return Status{
-		Running:        true,
-		Address:        s.addr,
-		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-		ConfiguredAddr: s.configuredAddr,
+		Running:         true,
+		Address:         s.addr,
+		URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr:  cfgAddr,
+		NetworkSettings: netCfg,
 	}
 }
 
@@ -89,15 +148,24 @@ func (s *Server) Start(addr string) (Status, error) {
 	defer s.mu.Unlock()
 	if s.running {
 		return Status{
-			Running:        true,
-			Address:        s.addr,
-			URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-			ConfiguredAddr: s.configuredAddr,
+			Running:         true,
+			Address:         s.addr,
+			URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+			ConfiguredAddr:  s.effectiveConfiguredAddrLocked(),
+			NetworkSettings: cloneNetworkSettings(s.netCfg),
 		}, nil
 	}
+	if s.app != nil {
+		if loaded, found, err := s.app.LookupMCPNetworkSettings(context.Background()); err == nil && found {
+			s.netCfg = cloneNetworkSettings(loaded)
+		}
+	}
+	netCfg := cloneNetworkSettings(s.netCfg)
 	if strings.TrimSpace(addr) == "" {
 		if strings.TrimSpace(s.configuredAddr) != "" {
 			addr = s.configuredAddr
+		} else if strings.TrimSpace(netCfg.ListenAddr) != "" {
+			addr = netCfg.ListenAddr
 		} else {
 			addr = "127.0.0.1:18765"
 		}
@@ -107,8 +175,20 @@ func (s *Server) Start(addr string) (Status, error) {
 	if err != nil {
 		return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, err)
 	}
-	if host != "127.0.0.1" && host != "localhost" && host != "::1" {
-		return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q", host)
+	if !isLoopbackHostname(host) {
+		if !netCfg.AllowNonLoopbackBind {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q", host)
+		}
+		if isUnspecifiedBindHost(host) && !netCfg.AllowContainerHosts && len(netCfg.AllowedHosts) == 0 {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to wildcard non-loopback host %q without allowed_hosts or allow_container_hosts", host)
+		}
+		if s.app == nil {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q without an active MCP token", host)
+		}
+		hasToken, tokErr := s.app.HasActiveMCPToken(context.Background())
+		if tokErr != nil || !hasToken {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q without an active MCP token", host)
+		}
 	}
 
 	ln, err := net.Listen("tcp", addr)
@@ -144,10 +224,11 @@ func (s *Server) Start(addr string) (Status, error) {
 	}()
 
 	return Status{
-		Running:        true,
-		Address:        s.addr,
-		URL:            fmt.Sprintf("http://%s/mcp", s.addr),
-		ConfiguredAddr: s.configuredAddr,
+		Running:         true,
+		Address:         s.addr,
+		URL:             fmt.Sprintf("http://%s/mcp", s.addr),
+		ConfiguredAddr:  s.configuredAddr,
+		NetworkSettings: netCfg,
 	}, nil
 }
 
@@ -206,6 +287,10 @@ func (s *Server) Handler() http.Handler {
 			Stateless:                    true,
 			JSONResponse:                 jsonResponse,
 			PropagateRequestCancellation: true,
+			// Host and Origin allowlists are enforced and audited in Server.Handler()
+			// prior to SDK dispatch so authorized container bridge hosts (e.g. host.docker.internal
+			// forwarded over 127.0.0.1) are not double-blocked by the SDK's hardcoded localhost filter.
+			DisableLocalhostProtection: true,
 		})
 	}
 	type fullHandlers struct {
@@ -231,21 +316,29 @@ func (s *Server) Handler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqID := fmt.Sprintf("mcp_%d", time.Now().UnixNano())
-		opsecEnabled, opsecErr := s.app.OpsecEnabled(r.Context())
-		if opsecErr != nil {
-			opsecEnabled = true
+		opsecEnabled := true
+		if s.app != nil {
+			if enabled, opsecErr := s.app.OpsecEnabled(r.Context()); opsecErr == nil {
+				opsecEnabled = enabled
+			}
 		}
 		r = r.WithContext(context.WithValue(r.Context(), opsecEnabledContextKey{}, opsecEnabled))
 
-		if !isAllowedLoopbackHost(r.Host) {
-			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")
+		netCfg, boundHost := s.currentNetworkPolicy(r.Context())
+
+		if !isAllowedMCPHost(r.Host, netCfg, boundHost) {
+			if s.app != nil {
+				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.host", "", "", "host_denied")
+			}
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
 
 		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-			if !isAllowedLoopbackOrigin(origin) {
-				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.origin", "", "", "origin_denied")
+			if !isAllowedMCPOrigin(origin, netCfg) {
+				if s.app != nil {
+					s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.origin", "", "", "origin_denied")
+				}
 				http.Error(w, "forbidden origin", http.StatusForbidden)
 				return
 			}
@@ -253,12 +346,19 @@ func (s *Server) Handler() http.Handler {
 
 		authz := strings.TrimSpace(r.Header.Get("Authorization"))
 		if !strings.HasPrefix(authz, "Bearer ") {
-			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			if s.app != nil {
+				s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
+			}
 			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
 			http.Error(w, "missing bearer token", http.StatusUnauthorized)
 			return
 		}
 		token := strings.TrimSpace(strings.TrimPrefix(authz, "Bearer "))
+		if s.app == nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
+			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
+			return
+		}
 		if _, err := s.app.AuthenticateMCPToken(r.Context(), token); err != nil {
 			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
@@ -311,6 +411,29 @@ func (s *Server) Handler() http.Handler {
 	})
 }
 
+func (s *Server) currentNetworkPolicy(ctx context.Context) (store.MCPNetworkSettings, string) {
+	if s.app != nil {
+		if loaded, found, err := s.app.LookupMCPNetworkSettings(ctx); err == nil && found {
+			s.mu.Lock()
+			s.netCfg = cloneNetworkSettings(loaded)
+			s.mu.Unlock()
+		}
+	}
+	s.mu.Lock()
+	cfg := cloneNetworkSettings(s.netCfg)
+	addr := s.addr
+	if addr == "" {
+		addr = s.effectiveConfiguredAddrLocked()
+	}
+	s.mu.Unlock()
+
+	boundHost := ""
+	if h, _, err := net.SplitHostPort(strings.TrimSpace(addr)); err == nil {
+		boundHost = strings.Trim(strings.TrimSpace(h), "[]")
+	}
+	return cfg, boundHost
+}
+
 func isLoopbackHostname(host string) bool {
 	h := strings.ToLower(strings.TrimSpace(host))
 	if h == "localhost" {
@@ -320,26 +443,137 @@ func isLoopbackHostname(host string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
-func isAllowedLoopbackHost(hostHeader string) bool {
-	h := strings.TrimSpace(hostHeader)
-	if h == "" {
-		return false
+func isUnspecifiedBindHost(host string) bool {
+	h := strings.TrimSpace(host)
+	if h == "" || h == "0.0.0.0" || h == "::" {
+		return true
 	}
-	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
-		return isLoopbackHostname(parsedHost)
-	}
-	return isLoopbackHostname(strings.Trim(h, "[]"))
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsUnspecified()
 }
 
-func isAllowedLoopbackOrigin(origin string) bool {
-	u, err := url.Parse(origin)
+func isContainerBridgeHostname(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "host.docker.internal" || h == "host.containers.internal"
+}
+
+func parseHostHeaderHostname(hostHeader string) (string, bool) {
+	h := strings.TrimSpace(hostHeader)
+	if h == "" {
+		return "", false
+	}
+	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
+		cleaned := strings.ToLower(strings.TrimSpace(strings.Trim(parsedHost, "[]")))
+		return cleaned, cleaned != ""
+	}
+	if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
+		inner := strings.TrimSpace(h[1 : len(h)-1])
+		if ip := net.ParseIP(inner); ip != nil && ip.To4() == nil {
+			return strings.ToLower(inner), true
+		}
+		return "", false
+	}
+	if strings.Contains(h, ":") {
+		if ip := net.ParseIP(h); ip != nil {
+			return strings.ToLower(h), true
+		}
+		return "", false
+	}
+	return strings.ToLower(h), true
+}
+
+func isAllowedMCPHost(hostHeader string, netCfg store.MCPNetworkSettings, boundHost string) bool {
+	parsedHost, ok := parseHostHeaderHostname(hostHeader)
+	if !ok {
+		return false
+	}
+	if isLoopbackHostname(parsedHost) {
+		return true
+	}
+	if netCfg.AllowContainerHosts && isContainerBridgeHostname(parsedHost) {
+		return true
+	}
+	parsedIP := net.ParseIP(parsedHost)
+	for _, allowed := range netCfg.AllowedHosts {
+		cand := strings.ToLower(strings.Trim(strings.TrimSpace(allowed), "[]"))
+		if cand == "" {
+			continue
+		}
+		if strings.EqualFold(parsedHost, cand) {
+			return true
+		}
+		if parsedIP != nil {
+			if candIP := net.ParseIP(cand); candIP != nil && parsedIP.Equal(candIP) {
+				return true
+			}
+		}
+	}
+	if netCfg.AllowNonLoopbackBind && boundHost != "" {
+		bh := strings.Trim(strings.TrimSpace(boundHost), "[]")
+		if bhIP := net.ParseIP(bh); bhIP != nil && !bhIP.IsUnspecified() {
+			if parsedIP != nil && parsedIP.Equal(bhIP) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func normalizeOriginForMatch(origin string) (string, string, bool) {
+	trimmed := strings.TrimSpace(origin)
+	if trimmed == "" || strings.ContainsAny(trimmed, "?#*\\") {
+		return "", "", false
+	}
+	u, err := url.Parse(trimmed)
 	if err != nil {
+		return "", "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", "", false
+	}
+	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", "", false
+	}
+	if u.Path != "" && u.Path != "/" {
+		return "", "", false
+	}
+	hostname := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if u.Host == "" || hostname == "" {
+		return "", "", false
+	}
+	port := u.Port()
+	hostPart := hostname
+	if ip := net.ParseIP(hostname); ip != nil && strings.Contains(hostname, ":") {
+		hostPart = "[" + ip.String() + "]"
+	}
+	if port != "" {
+		if ip := net.ParseIP(hostname); ip != nil && strings.Contains(hostname, ":") {
+			hostPart = net.JoinHostPort(ip.String(), port)
+		} else {
+			hostPart = net.JoinHostPort(hostname, port)
+		}
+	}
+	return scheme + "://" + hostPart, hostname, true
+}
+
+func isAllowedMCPOrigin(origin string, netCfg store.MCPNetworkSettings) bool {
+	normOrigin, hostname, ok := normalizeOriginForMatch(origin)
+	if !ok {
 		return false
 	}
-	if u.Scheme != "http" && u.Scheme != "https" {
-		return false
+	if isLoopbackHostname(hostname) {
+		return true
 	}
-	return isLoopbackHostname(u.Hostname())
+	if netCfg.AllowContainerHosts && isContainerBridgeHostname(hostname) {
+		return true
+	}
+	for _, allowed := range netCfg.AllowedOrigins {
+		if normAllowed, _, okAllowed := normalizeOriginForMatch(allowed); okAllowed && normAllowed == normOrigin {
+			return true
+		}
+	}
+	return false
 }
 
 type jsonRPCEnvelope struct {

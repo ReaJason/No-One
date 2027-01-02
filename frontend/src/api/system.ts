@@ -33,6 +33,7 @@ import type {
   JavaNativeProbeRequest,
   JavaNativeShellcodeRequest,
   MCPKeyConfig,
+  MCPNetworkSettings,
   MCPSitePermission,
   MCPStatus,
   OpenWindowResult,
@@ -590,6 +591,22 @@ export function createSystemApi(t: ApiTransport) {
         }
       ),
     mcpStatus: () => t.req<MCPStatus>('/api/mcp/status'),
+    getMCPSettings: async (): Promise<MCPNetworkSettings> => {
+      const res = await t.req<MCPNetworkSettings | { settings: MCPNetworkSettings }>(
+        '/api/mcp/settings'
+      );
+      return 'settings' in res && res.settings ? res.settings : (res as MCPNetworkSettings);
+    },
+    updateMCPSettings: async (settings: MCPNetworkSettings): Promise<MCPNetworkSettings> => {
+      const res = await t.req<MCPNetworkSettings | { settings: MCPNetworkSettings }>(
+        '/api/mcp/settings',
+        {
+          method: 'PUT',
+          body: JSON.stringify(settings),
+        }
+      );
+      return 'settings' in res && res.settings ? res.settings : (res as MCPNetworkSettings);
+    },
     mcpStart: (address?: string) =>
       t.req<MCPStatus>('/api/mcp/start', {
         method: 'POST',
