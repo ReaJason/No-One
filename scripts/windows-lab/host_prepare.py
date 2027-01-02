@@ -93,16 +93,45 @@ Write-Output $marker
     return "NOONE_LAB_ASPNET8=yes" in normalize_output(stdout).splitlines()
 
 
+def host_can_reach_url(lab: RemoteLab, host: str, url: str) -> bool:
+    script = f"""
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+try {{
+    $req = [Net.WebRequest]::Create({ps_quote(url)})
+    $req.Method = 'HEAD'
+    $req.Timeout = 5000
+    $req.Proxy = $null
+    $resp = $req.GetResponse()
+    $resp.Close()
+    Write-Output 'NOONE_LAB_URL_OK=yes'
+}} catch {{
+    Write-Output 'NOONE_LAB_URL_OK=no'
+}}
+"""
+    try:
+        stdout, _ = lab.run_powershell(host, script, timeout=30)
+        return "NOONE_LAB_URL_OK=yes" in normalize_output(stdout).splitlines()
+    except LabError:
+        return False
+
+
 def provision_one(lab: RemoteLab, host: str, bundle_path: Path | None, skip_hosting_bundle: bool) -> dict:
     try:
         upload_scripts(lab, host, ["provision.ps1"])
         arguments = ["-InstallNetFx3"]
         if not skip_hosting_bundle and not host_has_aspnet_core_8(lab, host):
-            if bundle_path is None:
-                raise LabError("local hosting bundle is unavailable")
-            print(f"[provision] {host}: uploading ASP.NET Core Hosting Bundle {HOSTING_BUNDLE_VERSION}")
-            lab.upload_file(host, REMOTE_HOSTING_BUNDLE, bundle_path, timeout=900)
-            arguments.extend(["-HostingBundlePath", ps_quote(REMOTE_HOSTING_BUNDLE)])
+            if host_can_reach_url(lab, host, HOSTING_BUNDLE_URL):
+                print(
+                    f"[provision] {host}: downloading ASP.NET Core Hosting Bundle {HOSTING_BUNDLE_VERSION} directly on target host"
+                )
+            else:
+                if bundle_path is None:
+                    raise LabError("local hosting bundle is unavailable")
+                print(f"[provision] {host}: uploading ASP.NET Core Hosting Bundle {HOSTING_BUNDLE_VERSION}")
+                lab.upload_file(host, REMOTE_HOSTING_BUNDLE, bundle_path, timeout=900)
+                arguments.extend(["-HostingBundlePath", ps_quote(REMOTE_HOSTING_BUNDLE)])
+        elif skip_hosting_bundle:
+            arguments.append("-SkipHostingBundle")
         utc_now = datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
         arguments.extend(["-UtcNow", ps_quote(utc_now)])
         stdout, stderr = lab.run_ps1(host, "provision.ps1", arguments, timeout=1800)
@@ -192,7 +221,7 @@ def dotnet_has_aspnet_core_8(host_result: dict) -> bool:
     return False
 
 
-def site_specs(host_result: dict) -> tuple[list[dict], list[dict]]:
+def site_specs(host_result: dict, include_tier0: bool = False) -> tuple[list[dict], list[dict]]:
     specs: list[dict] = []
     unavailable: list[dict] = []
 
@@ -208,6 +237,8 @@ def site_specs(host_result: dict) -> tuple[list[dict], list[dict]]:
                 "hosting_model": "",
                 "business_path": "/business.txt",
                 "host_source": "",
+                "site_mode": "dotnet",
+                "enable_32bit": False,
             }
         )
     else:
@@ -229,6 +260,8 @@ def site_specs(host_result: dict) -> tuple[list[dict], list[dict]]:
                 "hosting_model": "",
                 "business_path": "/business.txt",
                 "host_source": "",
+                "site_mode": "dotnet",
+                "enable_32bit": False,
             }
         )
     else:
@@ -255,12 +288,59 @@ def site_specs(host_result: dict) -> tuple[list[dict], list[dict]]:
                     "hosting_model": model,
                     "business_path": "/business",
                     "host_source": REMOTE_HOST_DIR,
+                    "site_mode": "dotnet",
+                    "enable_32bit": False,
                 }
             )
     else:
         reason = "ASP.NET Core 8 runtime or AspNetCoreModuleV2 is unavailable"
         unavailable.append({"name": "aspnet-core-inprocess", "reason": reason})
         unavailable.append({"name": "aspnet-core-outofprocess", "reason": reason})
+
+    if include_tier0:
+        if feature_state(host_result, "Web-ASP") == "Installed":
+            for name, port, enable_32bit in (
+                ("iis-classic-asp-x64", 8085, False),
+                ("iis-classic-asp-x86", 8086, True),
+            ):
+                specs.append(
+                    {
+                        "name": name,
+                        "port": port,
+                        "profile": "standalone",
+                        "runtime": "asp",
+                        "managed_runtime_version": "none",
+                        "managed_runtime_requested": "No Managed Code",
+                        "hosting_model": "",
+                        "business_path": "/business.asp",
+                        "host_source": "",
+                        "site_mode": "asp",
+                        "enable_32bit": enable_32bit,
+                    }
+                )
+        else:
+            unavailable.append({"name": "iis-classic-asp-x64", "reason": "Web-ASP is not installed"})
+            unavailable.append({"name": "iis-classic-asp-x86", "reason": "Web-ASP is not installed"})
+
+        if feature_state(host_result, "Web-Asp-Net45") == "Installed":
+            specs.append(
+                {
+                    "name": "iis-webforms-ws-v4",
+                    "port": 8087,
+                    "profile": "iis-aspx",
+                    "runtime": "dotnet",
+                    "managed_runtime_version": "v4.0",
+                    "managed_runtime_requested": "v4.0",
+                    "hosting_model": "",
+                    "business_path": "/business.txt",
+                    "host_source": "",
+                    "site_mode": "dotnet-webforms",
+                    "enable_32bit": False,
+                }
+            )
+        else:
+            unavailable.append({"name": "iis-webforms-ws-v4", "reason": "Web-Asp-Net45 is not installed"})
+
     return specs, unavailable
 
 
@@ -336,6 +416,18 @@ def _deploy_aspnet_host(lab: RemoteLab, host: str, specs: list[dict], host_zip_r
         raise LabError(f"deploy-host.ps1 reported failure: {deploy_result}")
 
 
+def _default_endpoint_for_spec(host: str, spec: dict) -> str:
+    port = spec["port"]
+    profile = spec["profile"]
+    if spec["runtime"] == "asp":
+        return f"http://{host}:{port}/noone.asp"
+    if profile == "iis-ashx":
+        return f"http://{host}:{port}/noone.ashx"
+    if profile == "iis-aspx":
+        return f"http://{host}:{port}/noone.aspx"
+    return f"http://{host}:{port}{spec['business_path']}"
+
+
 def _build_site_entry(host: str, host_result: dict, spec: dict) -> dict:
     return {
         "id": f"{host.replace('.', '-')}-{spec['port']}-{spec['name']}",
@@ -346,16 +438,14 @@ def _build_site_entry(host: str, host_result: dict, spec: dict) -> dict:
         "os_build": int(host_result.get("os_build") or 0),
         "profile": spec["profile"],
         "runtime": spec["runtime"],
+        "site_mode": spec.get("site_mode", "dotnet"),
+        "enable_32bit": bool(spec.get("enable_32bit", False)),
         "managed_runtime_version": spec["managed_runtime_version"],
         "managed_runtime_requested": spec["managed_runtime_requested"],
         "hosting_model": spec["hosting_model"],
         "port": spec["port"],
         "business_url": f"http://{host}:{spec['port']}{spec['business_path']}",
-        "endpoint": (
-            f"http://{host}:{spec['port']}/noone.ashx"
-            if spec["profile"] == "iis-ashx"
-            else f"http://{host}:{spec['port']}{spec['business_path']}"
-        ),
+        "endpoint": _default_endpoint_for_spec(host, spec),
         "ready": False,
     }
 
@@ -368,7 +458,11 @@ def _create_single_site(lab: RemoteLab, host: str, host_result: dict, spec: dict
         str(spec["port"]),
         "-ManagedRuntimeVersion",
         ps_quote(spec["managed_runtime_version"]),
+        "-SiteMode",
+        ps_quote(spec.get("site_mode", "dotnet")),
     ]
+    if spec.get("enable_32bit"):
+        arguments.append("-Enable32Bit")
     if spec["hosting_model"]:
         arguments.extend(["-HostingModel", ps_quote(spec["hosting_model"])])
     if spec["host_source"]:
@@ -387,6 +481,7 @@ def _create_single_site(lab: RemoteLab, host: str, host_result: dict, spec: dict
         site_entry["managed_runtime_version"] = create_result.get("managed_runtime_version", "")
         site_entry["app_pool"] = create_result.get("app_pool", "")
         site_entry["physical_path"] = create_result.get("physical_path", "")
+        site_entry["sandbox_path"] = create_result.get("sandbox_path", "")
         wait_business_ready(site_entry["business_url"])
         site_entry["ready"] = True
         return site_entry, None
@@ -395,7 +490,7 @@ def _create_single_site(lab: RemoteLab, host: str, host_result: dict, spec: dict
         return site_entry, f"{spec['name']}: {exc}"
 
 
-def prepare_one_host(lab: RemoteLab, entry: dict, host_zip_ready: bool) -> dict:
+def prepare_one_host(lab: RemoteLab, entry: dict, host_zip_ready: bool, include_tier0: bool = False) -> dict:
     host = entry["host"]
     if not entry.get("ok"):
         return {
@@ -407,7 +502,7 @@ def prepare_one_host(lab: RemoteLab, entry: dict, host_zip_ready: bool) -> dict:
         }
 
     host_result = entry.get("result") or {}
-    specs, unavailable = site_specs(host_result)
+    specs, unavailable = site_specs(host_result, include_tier0=include_tier0)
     outcome = {
         "host": host,
         "ok": True,

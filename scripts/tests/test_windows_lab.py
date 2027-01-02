@@ -146,6 +146,70 @@ class TestWindowsLab(unittest.TestCase):
         self.assertEqual(empty_specs, [])
         self.assertEqual(len(empty_unavailable), 4)
 
+    def test_site_specs_tier0_extensions_and_baseline_filter(self):
+        tier0_host = {
+            "iis_features": {
+                "Web-Asp-Net45": "Installed",
+                "Web-Asp-Net": "Installed",
+                "Web-Net-Ext": "Installed",
+                "Web-ASP": "Installed",
+            },
+            "netfx3_state": "Enabled",
+            "ancm_v2_installed": True,
+            "dotnet_runtimes": ["Microsoft.AspNetCore.App 8.0.14 [C:\\Program Files\\dotnet\\shared]"],
+        }
+        specs, unavailable = host_prepare.site_specs(tier0_host, include_tier0=True)
+        self.assertEqual(
+            [s["name"] for s in specs],
+            [
+                "iis-ashx-v4",
+                "iis-ashx-v2",
+                "aspnet-core-inprocess",
+                "aspnet-core-outofprocess",
+                "iis-classic-asp-x64",
+                "iis-classic-asp-x86",
+                "iis-webforms-ws-v4",
+            ],
+        )
+        self.assertEqual(unavailable, [])
+        by_name = {s["name"]: s for s in specs}
+        self.assertEqual(by_name["iis-classic-asp-x64"]["runtime"], "asp")
+        self.assertFalse(by_name["iis-classic-asp-x64"]["enable_32bit"])
+        self.assertTrue(by_name["iis-classic-asp-x86"]["enable_32bit"])
+        self.assertEqual(by_name["iis-webforms-ws-v4"]["site_mode"], "dotnet-webforms")
+
+        missing_asp = dict(tier0_host)
+        missing_asp["iis_features"] = {
+            "Web-Asp-Net45": "Installed",
+            "Web-Asp-Net": "Installed",
+            "Web-Net-Ext": "Installed",
+            "Web-ASP": "Available",
+        }
+        partial_specs, partial_unavail = host_prepare.site_specs(missing_asp, include_tier0=True)
+        self.assertEqual(len(partial_specs), 5)
+        self.assertEqual(
+            [u["name"] for u in partial_unavail],
+            ["iis-classic-asp-x64", "iis-classic-asp-x86"],
+        )
+
+    def test_resolve_deploy_action_by_extension_and_site_profile(self):
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "asp", "profile": "standalone"}, "noone.asp"), ("deploy-asp", False))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "iis-aspx"}, "noone.aspx"), ("deploy-aspx", False))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "iis-aspx"}, "noone.asmx"), ("deploy-asmx", False))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "iis-ashx"}, "noone.ashx"), ("deploy-ashx", False))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "aspnet-core"}, "NoOneMiddleware.dll"), ("deploy-middleware", False))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "aspnet-core"}, "NoOneMiddleware.cs"), ("deploy-middleware", True))
+        self.assertEqual(lab_cli.resolve_deploy_action({"runtime": "dotnet", "profile": "iis-aspx"}, "MyFilter.cs"), ("deploy-appcode", False))
+
+    def test_tier0_cli_parser_flags(self):
+        parser = lab_cli.build_parser()
+        prep = parser.parse_args(["prepare", "--tier0"])
+        self.assertTrue(prep.tier0)
+        rst = parser.parse_args(["reset", "--tier0", "--target", "s1"])
+        self.assertEqual(rst.command, "reset")
+        self.assertTrue(rst.tier0)
+        self.assertEqual(rst.target, ["s1"])
+
     def test_filter_and_tunnel_manifest_sites(self):
         manifest = {
             "version": 1,

@@ -5,7 +5,9 @@ param(
     [ValidateSet('v2.0', 'v4.0', 'none')][string]$ManagedRuntimeVersion = 'v4.0',
     [ValidateSet('', 'InProcess', 'OutOfProcess')][string]$HostingModel = '',
     [string]$HostSource = '',
-    [string]$AspNetCoreEntry = 'NoOneIISPrivHost.dll'
+    [string]$AspNetCoreEntry = 'NoOneIISPrivHost.dll',
+    [switch]$Enable32Bit,
+    [ValidateSet('dotnet', 'asp', 'dotnet-webforms')][string]$SiteMode = 'dotnet'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -93,8 +95,80 @@ if ($HostSource -ne '') {
     Copy-Item -Path (Join-Path $sourceFull '*') -Destination $physicalPath -Recurse -Force
 }
 
-New-Item -ItemType Directory -Path (Join-Path $physicalPath 'logs') -Force | Out-Null
+$sandboxPath = Join-Path $physicalPath 'sandbox'
+New-Item -ItemType Directory -Path (Join-Path $physicalPath 'logs'), $sandboxPath, (Join-Path $sandboxPath 'unicode') -Force | Out-Null
 Set-Content -Path (Join-Path $physicalPath 'business.txt') -Value 'business_ok=true' -Encoding ASCII
+Set-Content -Path (Join-Path $sandboxPath 'hello.txt') -Value ('Hello from NoOne Windows lab (' + $Name + ')') -Encoding UTF8
+
+if ($SiteMode -eq 'asp') {
+    $aspBody = @'
+<%@ Language="JScript" %>
+<%
+Response.ContentType = "application/json; charset=utf-8";
+Response.Write('{"service":"NoOneLab-ClassicASP","business_ok":true,"runtime":"asp","method":"' + Request.ServerVariables("REQUEST_METHOD") + '"}');
+%>
+'@
+    Set-Content -Path (Join-Path $physicalPath 'business.asp') -Value $aspBody -Encoding ASCII
+} elseif ($SiteMode -eq 'dotnet-webforms') {
+    $appCodeDir = Join-Path $physicalPath 'App_Code'
+    New-Item -ItemType Directory -Path $appCodeDir -Force | Out-Null
+    $webformsConfig = @"
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <connectionStrings>
+    <add name="SqliteLab" connectionString="Data Source=$sandboxPath\noonelab.sqlite3" />
+    <add name="SqlServerSample" connectionString="Server=127.0.0.1;Database=noonelab;User Id=noone;Password=noone_mssql_pass;" providerName="System.Data.SqlClient" />
+  </connectionStrings>
+  <system.web>
+    <compilation debug="false" targetFramework="4.5" />
+    <httpRuntime targetFramework="4.5" maxRequestLength="10240" />
+    <webServices>
+      <protocols>
+        <add name="HttpSoap" />
+        <add name="HttpPost" />
+      </protocols>
+    </webServices>
+  </system.web>
+  <system.webServer>
+    <modules runAllManagedModulesForAllRequests="true" />
+  </system.webServer>
+</configuration>
+"@
+    Set-Content -Path (Join-Path $physicalPath 'web.config') -Value $webformsConfig -Encoding UTF8
+    $globalAsax = @'
+<%@ Application Language="C#" %>
+<%@ Import Namespace="System.Web.Routing" %>
+<script runat="server">
+void Application_Start(object sender, EventArgs e) {
+    RouteTable.Routes.Add("NoOneLabMvcHello", new Route("mvc/hello", new LabMvcRouteHandler()));
+}
+</script>
+'@
+    Set-Content -Path (Join-Path $physicalPath 'Global.asax') -Value $globalAsax -Encoding UTF8
+    $routeCode = @'
+using System.Web;
+using System.Web.Routing;
+
+public sealed class LabMvcRouteHandler : IRouteHandler
+{
+    public IHttpHandler GetHttpHandler(RequestContext requestContext)
+    {
+        return new LabMvcHttpHandler();
+    }
+}
+
+public sealed class LabMvcHttpHandler : IHttpHandler
+{
+    public bool IsReusable { get { return true; } }
+    public void ProcessRequest(HttpContext context)
+    {
+        context.Response.ContentType = "application/json; charset=utf-8";
+        context.Response.Write("{\"service\":\"NoOneLab-WebForms-MVC\",\"business_ok\":true,\"mvc\":true,\"method\":\"" + context.Request.HttpMethod + "\"}");
+    }
+}
+'@
+    Set-Content -Path (Join-Path $appCodeDir 'LabMvcRoutes.cs') -Value $routeCode -Encoding UTF8
+}
 
 if ($HostingModel -ne '') {
     $webConfig = Join-Path $physicalPath 'web.config'
@@ -135,14 +209,18 @@ if ($ManagedRuntimeVersion -ne 'none') {
     $clr = $ManagedRuntimeVersion
 }
 
+$enable32Arg = if ($Enable32Bit) { '/enable32BitAppOnWin64:true' } else { '/enable32BitAppOnWin64:false' }
 & $appcmd add apppool "/name:$poolName" "/managedRuntimeVersion:$clr" '/managedPipelineMode:Integrated' | Out-Null
 if ($LASTEXITCODE -ne 0) { throw ('failed to create application pool ' + $poolName) }
-& $appcmd set apppool "/apppool.name:$poolName" '/processModel.identityType:ApplicationPoolIdentity' '/enable32BitAppOnWin64:false' | Out-Null
+& $appcmd set apppool "/apppool.name:$poolName" '/processModel.identityType:ApplicationPoolIdentity' $enable32Arg | Out-Null
 if ($LASTEXITCODE -ne 0) { throw ('failed to configure application pool ' + $poolName) }
 & $appcmd add site "/name:$siteName" "/bindings:http/*:${Port}:" "/physicalPath:$physicalPath" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw ('failed to create site ' + $siteName) }
 & $appcmd set app "$siteName/" "/applicationPool:$poolName" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw ('failed to bind application pool for site ' + $siteName) }
+if ($SiteMode -eq 'asp') {
+    & $appcmd set config "$siteName/" /section:system.webServer/asp /enableParentPaths:true /scriptErrorSentToBrowser:true 2>$null | Out-Null
+}
 
 $poolAccount = 'IIS AppPool\' + $poolName
 & icacls.exe $physicalPath /inheritance:r /Q | Out-Null
@@ -158,6 +236,8 @@ foreach ($entry in @(
 }
 & icacls.exe (Join-Path $physicalPath 'logs') /grant:r ($poolAccount + ':(OI)(CI)M') /T /C /Q | Out-Null
 if ($LASTEXITCODE -ne 0) { throw 'failed to grant log directory ACL' }
+& icacls.exe $sandboxPath /grant:r ($poolAccount + ':(OI)(CI)M') /T /C /Q | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'failed to grant sandbox directory ACL' }
 
 & $appcmd start apppool "/apppool.name:$poolName" 2>$null | Out-Null
 & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
@@ -168,8 +248,11 @@ $result = [ordered]@{
     app_pool = $poolName
     port = $Port
     physical_path = $physicalPath
+    sandbox_path = $sandboxPath
     managed_runtime_version = if ($clr -eq '') { 'No Managed Code' } else { $clr }
     hosting_model = $HostingModel
+    site_mode = $SiteMode
+    enable_32bit = [bool]$Enable32Bit
 }
 Write-Output 'NOONE_LAB_RESULT_BEGIN'
 $result | ConvertTo-Json -Depth 5

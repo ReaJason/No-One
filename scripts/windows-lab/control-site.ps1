@@ -1,10 +1,11 @@
 param(
     [string]$Name = '',
     [Parameter(Mandatory = $true)]
-    [ValidateSet('status', 'recycle', 'start', 'stop', 'deploy-ashx', 'deploy-middleware', 'stop-spooler', 'start-spooler', 'spooler-status', 'appx-status', 'stop-appx', 'start-appx', 'crash-events')]
+    [ValidateSet('status', 'recycle', 'start', 'stop', 'deploy-ashx', 'deploy-aspx', 'deploy-asmx', 'deploy-asp', 'deploy-appcode', 'deploy-middleware', 'reset-site', 'stop-spooler', 'start-spooler', 'spooler-status', 'appx-status', 'stop-appx', 'start-appx', 'crash-events')]
     [string]$Action,
     [string]$Root = 'C:\noone-lab',
     [string]$Source = '',
+    [string]$DestName = '',
     [string]$Since = ''
 )
 
@@ -121,6 +122,48 @@ switch ($Action) {
         if ($LASTEXITCODE -ne 0) { throw ('failed to recycle app pool ' + $poolName) }
         & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
     }
+    'deploy-aspx' {
+        if ($sitePath -eq '' -or $Source -eq '') { throw 'site name and source are required' }
+        if (-not (Test-Path $Source)) { throw ('source file does not exist: ' + $Source) }
+        $dest = if ($DestName -ne '' -and $DestName -match '^[A-Za-z0-9._-]+\.aspx$') { $DestName } else { 'noone.aspx' }
+        & $appcmd stop apppool "/apppool.name:$poolName" 2>$null | Out-Null
+        Copy-IntoStoppedPool -SourceFile $Source -DestinationFile (Join-Path $sitePath $dest)
+        & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw ('failed to start app pool ' + $poolName) }
+        & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
+    }
+    'deploy-asmx' {
+        if ($sitePath -eq '' -or $Source -eq '') { throw 'site name and source are required' }
+        if (-not (Test-Path $Source)) { throw ('source file does not exist: ' + $Source) }
+        $dest = if ($DestName -ne '' -and $DestName -match '^[A-Za-z0-9._-]+\.asmx$') { $DestName } else { 'noone.asmx' }
+        & $appcmd stop apppool "/apppool.name:$poolName" 2>$null | Out-Null
+        Copy-IntoStoppedPool -SourceFile $Source -DestinationFile (Join-Path $sitePath $dest)
+        & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw ('failed to start app pool ' + $poolName) }
+        & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
+    }
+    'deploy-asp' {
+        if ($sitePath -eq '' -or $Source -eq '') { throw 'site name and source are required' }
+        if (-not (Test-Path $Source)) { throw ('source file does not exist: ' + $Source) }
+        $dest = if ($DestName -ne '' -and $DestName -match '^[A-Za-z0-9._-]+\.asp$') { $DestName } else { 'noone.asp' }
+        & $appcmd stop apppool "/apppool.name:$poolName" 2>$null | Out-Null
+        Copy-IntoStoppedPool -SourceFile $Source -DestinationFile (Join-Path $sitePath $dest)
+        & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw ('failed to start app pool ' + $poolName) }
+        & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
+    }
+    'deploy-appcode' {
+        if ($sitePath -eq '' -or $Source -eq '') { throw 'site name and source are required' }
+        if (-not (Test-Path $Source)) { throw ('source file does not exist: ' + $Source) }
+        $dest = if ($DestName -ne '' -and $DestName -match '^[A-Za-z0-9._-]+\.cs$') { $DestName } else { 'NoOneComponent.cs' }
+        $appCodeDir = Join-Path $sitePath 'App_Code'
+        New-Item -ItemType Directory -Path $appCodeDir -Force | Out-Null
+        & $appcmd stop apppool "/apppool.name:$poolName" 2>$null | Out-Null
+        Copy-IntoStoppedPool -SourceFile $Source -DestinationFile (Join-Path $appCodeDir $dest)
+        & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw ('failed to start app pool ' + $poolName) }
+        & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
+    }
     'deploy-middleware' {
         if ($sitePath -eq '' -or $Source -eq '') { throw 'site name and source are required' }
         if (-not (Test-Path $Source)) { throw ('source file does not exist: ' + $Source) }
@@ -128,6 +171,27 @@ switch ($Action) {
         Copy-IntoStoppedPool -SourceFile $Source -DestinationFile (Join-Path $sitePath 'NoOneMiddleware.dll')
         & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
         if ($LASTEXITCODE -ne 0) { throw ('failed to recycle app pool ' + $poolName) }
+        & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
+    }
+    'reset-site' {
+        if ($sitePath -eq '') { throw 'site name is required for reset-site' }
+        & $appcmd stop apppool "/apppool.name:$poolName" 2>$null | Out-Null
+        foreach ($pattern in @('*.ashx', '*.aspx', '*.asmx', '*.asp')) {
+            Get-ChildItem -LiteralPath $sitePath -Filter $pattern -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'business.asp' } | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        $mwDll = Join-Path $sitePath 'NoOneMiddleware.dll'
+        if (Test-Path -LiteralPath $mwDll) { Remove-Item -LiteralPath $mwDll -Force -ErrorAction SilentlyContinue }
+        $appCodeDir = Join-Path $sitePath 'App_Code'
+        if (Test-Path -LiteralPath $appCodeDir) {
+            Get-ChildItem -LiteralPath $appCodeDir -Filter '*.cs' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'LabMvcRoutes.cs' } | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
+        $sandboxDir = Join-Path $sitePath 'sandbox'
+        if (Test-Path -LiteralPath $sandboxDir) {
+            Get-ChildItem -LiteralPath $sandboxDir -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+            New-Item -ItemType Directory -Path (Join-Path $sandboxDir 'unicode') -Force | Out-Null
+            Set-Content -Path (Join-Path $sandboxDir 'hello.txt') -Value ('Hello from NoOne Windows lab (' + $Name + ')') -Encoding UTF8
+        }
+        & $appcmd start apppool "/apppool.name:$poolName" | Out-Null
         & $appcmd start site "/site.name:$siteName" 2>$null | Out-Null
     }
     'stop-spooler' {

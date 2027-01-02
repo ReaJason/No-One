@@ -84,6 +84,10 @@ class RemoteLab:
             "PubkeyAuthentication=no",
             "-o",
             "NumberOfPasswordPrompts=1",
+            "-o",
+            "RemoteCommand=none",
+            "-o",
+            "RequestTTY=no",
         ]
 
     def _ssh_command(

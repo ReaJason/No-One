@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 import uuid
 from pathlib import Path
 
@@ -58,6 +59,7 @@ from lab_manifest import (
     RESULT_END,
     SCRIPT_DIR,
     STATE_DIR,
+    TIER0_MANIFEST_PATH,
     UPLOAD_HASH_PREFIX,
     atomic_write_text,
     default_results_path,
@@ -115,6 +117,7 @@ __all__ = [
     "RemoteLab",
     "SCRIPT_DIR",
     "STATE_DIR",
+    "TIER0_MANIFEST_PATH",
     "UPLOAD_HASH_PREFIX",
     "allocate_loopback_port",
     "atomic_write_text",
@@ -125,7 +128,10 @@ __all__ = [
     "cmd_deploy",
     "cmd_prepare",
     "cmd_provision",
+    "cmd_reset",
     "cmd_run",
+    "compile_aspnet_middleware_cs",
+    "resolve_deploy_action",
     "default_results_path",
     "direct_http_get",
     "dotnet_has_aspnet_core_8",
@@ -224,8 +230,25 @@ def _select_provision_entries(report_path: Path, config: LabConfig, requested_ho
     return selected_entries
 
 
+def _baseline_privilege_manifest(manifest: dict) -> dict:
+    baseline_profiles = {"iis-ashx", "aspnet-core"}
+    filtered = json.loads(json.dumps(manifest))
+    filtered["sites"] = [
+        site
+        for site in filtered.get("sites") or []
+        if site.get("runtime") == "dotnet" and site.get("profile") in baseline_profiles
+    ]
+    by_host: dict[str, list[dict]] = {}
+    for site in filtered["sites"]:
+        by_host.setdefault(site["host"], []).append(site)
+    for host in filtered.get("hosts") or []:
+        host["sites"] = by_host.get(host["host"], [])
+    return filtered
+
+
 def cmd_prepare(args) -> int:
     provision_report_path = Path(args.provision_report).expanduser() if args.provision_report else PROVISION_REPORT_PATH
+    include_tier0 = bool(getattr(args, "tier0", False))
     config = load_config()
     selected_entries = _select_provision_entries(provision_report_path, config, args.host)
 
@@ -236,7 +259,7 @@ def cmd_prepare(args) -> int:
     outcomes = []
     with RemoteLab(config) as lab:
         with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(selected_entries))) as pool:
-            futures = [pool.submit(prepare_one_host, lab, entry, True) for entry in selected_entries]
+            futures = [pool.submit(prepare_one_host, lab, entry, True, include_tier0) for entry in selected_entries]
             for future in concurrent.futures.as_completed(futures):
                 outcome = future.result()
                 outcomes.append(outcome)
@@ -252,22 +275,96 @@ def cmd_prepare(args) -> int:
                     print(f"[prepare]   failed {site['id']}: {site.get('error', 'unknown')}")
 
     outcomes.sort(key=lambda item: item["host"])
-    manifest = build_manifest_from_outcomes(outcomes)
-    write_json(MANIFEST_PATH, manifest)
+    full_manifest = build_manifest_from_outcomes(outcomes)
+    baseline_manifest = _baseline_privilege_manifest(full_manifest) if include_tier0 else full_manifest
+    write_json(MANIFEST_PATH, baseline_manifest)
+    if include_tier0:
+        write_json(TIER0_MANIFEST_PATH, full_manifest)
+        print(f"[prepare] tier0 manifest: {TIER0_MANIFEST_PATH}")
     write_json(PREPARE_REPORT_PATH, {"hosts": outcomes, "manifest": str(MANIFEST_PATH)})
     print(f"[prepare] manifest: {MANIFEST_PATH}")
     print(f"[prepare] report: {PREPARE_REPORT_PATH}")
 
-    if not manifest["sites"]:
+    if not full_manifest["sites"]:
         print("[prepare] no ready IIS sites were created", file=sys.stderr)
         return 1
     failed_hosts = [outcome for outcome in outcomes if not outcome.get("ok") or outcome.get("errors")]
     return 1 if failed_hosts else 0
 
 
+def resolve_deploy_action(site: dict, filename: str) -> tuple[str, bool]:
+    ext = Path(filename).suffix.lower()
+    if ext == ".asp":
+        return "deploy-asp", False
+    if ext == ".aspx":
+        return "deploy-aspx", False
+    if ext == ".asmx":
+        return "deploy-asmx", False
+    if ext == ".ashx":
+        return "deploy-ashx", False
+    if ext == ".dll":
+        return "deploy-middleware", False
+    if ext == ".cs":
+        if site.get("profile") == "aspnet-core":
+            return "deploy-middleware", True
+        return "deploy-appcode", False
+    if site.get("runtime") == "asp":
+        return "deploy-asp", False
+    if site.get("profile") == "iis-ashx":
+        return "deploy-ashx", False
+    if site.get("profile") == "iis-aspx":
+        return "deploy-aspx", False
+    return "deploy-middleware", False
+
+
+def compile_aspnet_middleware_cs(cs_source: Path, out_dir: Path) -> Path:
+    proj = REPO_ROOT / "lab" / "hosts" / "dotnet-middleware" / "NoOneMiddleware.csproj"
+    if not proj.is_file():
+        raise LabError(f"middleware build project does not exist: {proj}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        [
+            "dotnet",
+            "build",
+            str(proj),
+            "-c",
+            "Release",
+            f"-p:MiddlewareSource={cs_source}",
+            "-o",
+            str(out_dir),
+            "--nologo",
+            "-v",
+            "quiet",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=str(REPO_ROOT),
+        timeout=180,
+    )
+    if proc.returncode != 0:
+        raise LabError(f"compile NoOneMiddleware.cs failed:\n{proc.stdout}\n{proc.stderr}")
+    built = out_dir / "NoOneMiddleware.dll"
+    if not built.is_file():
+        raise LabError(f"compiled middleware DLL missing: {built}")
+    return built
+
+
+def _load_manifest_for_target(target_id: str, manifest_override: str | None = None) -> tuple[dict, dict]:
+    if manifest_override:
+        manifest = read_json(Path(manifest_override).expanduser())
+        return manifest, find_site(manifest, target_id)
+    for candidate in (TIER0_MANIFEST_PATH, MANIFEST_PATH):
+        if candidate.is_file():
+            manifest = read_json(candidate)
+            try:
+                return manifest, find_site(manifest, target_id)
+            except LabError:
+                continue
+    raise LabError(f"target not found in Windows lab manifests: {target_id}")
+
+
 def cmd_deploy(args) -> int:
-    manifest = read_json(MANIFEST_PATH)
-    site = find_site(manifest, args.target)
+    _, site = _load_manifest_for_target(args.target, getattr(args, "manifest", None))
     source = Path(args.file).expanduser().resolve()
     if not source.is_file():
         raise LabError(f"deploy source does not exist: {source}")
@@ -275,43 +372,88 @@ def cmd_deploy(args) -> int:
     safe_name = re.sub(r"[^A-Za-z0-9._-]", "_", source.name)
     if not safe_name:
         raise LabError("deploy source has no usable filename")
-    remote_source = remote_path("uploads", uuid.uuid4().hex, safe_name)
-    action = "deploy-ashx" if site["profile"] == "iis-ashx" else "deploy-middleware"
+    action, needs_cs_compile = resolve_deploy_action(site, safe_name)
 
-    config = load_config()
-    with RemoteLab(config) as lab:
-        upload_scripts(lab, site["host"], ["control-site.ps1"])
-        lab.upload_bytes(site["host"], remote_source, source.read_bytes(), timeout=300)
-        stdout, stderr = lab.run_ps1(
-            site["host"],
-            "control-site.ps1",
-            [
+    with tempfile.TemporaryDirectory(prefix="noone-winlab-deploy-") as temp_dir:
+        upload_source = source
+        upload_name = safe_name
+        if needs_cs_compile:
+            upload_source = compile_aspnet_middleware_cs(source, Path(temp_dir) / "out")
+            upload_name = upload_source.name
+        remote_source = remote_path("uploads", uuid.uuid4().hex, upload_name)
+
+        config = load_config()
+        with RemoteLab(config) as lab:
+            upload_scripts(lab, site["host"], ["control-site.ps1"])
+            lab.upload_bytes(site["host"], remote_source, upload_source.read_bytes(), timeout=300)
+            ps_args = [
                 "-Name",
                 ps_quote(site["name"]),
                 "-Action",
                 ps_quote(action),
                 "-Source",
                 ps_quote(remote_source),
-            ],
-            timeout=300,
-        )
-        write_log(
-            f"{site['host']}-deploy-{site['name']}.log",
-            stdout + ("\n[stderr]\n" + stderr if stderr else ""),
-        )
-        result = parse_marked_json(stdout)
-        if not result.get("ok"):
-            raise LabError(f"site deployment failed: {result}")
-        wait_business_ready(site["business_url"], timeout=30)
+            ]
+            if action in ("deploy-asp", "deploy-aspx", "deploy-asmx", "deploy-appcode"):
+                ps_args.extend(["-DestName", ps_quote(safe_name)])
+            stdout, stderr = lab.run_ps1(site["host"], "control-site.ps1", ps_args, timeout=300)
+            write_log(
+                f"{site['host']}-deploy-{site['name']}.log",
+                stdout + ("\n[stderr]\n" + stderr if stderr else ""),
+            )
+            result = parse_marked_json(stdout)
+            if not result.get("ok"):
+                raise LabError(f"site deployment failed: {result}")
+            wait_business_ready(site["business_url"], timeout=30)
+            if action in ("deploy-ashx", "deploy-asp", "deploy-aspx", "deploy-asmx"):
+                deployed_name = "noone.ashx" if action == "deploy-ashx" else safe_name
+                warmup_url = urllib.parse.urljoin(site["business_url"], deployed_name)
+                status, body = direct_http_get(warmup_url, timeout=30.0)
+                if status >= 500:
+                    raise LabError(f"deployed endpoint warmup returned HTTP {status}: {body[:300]}")
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
 
+def cmd_reset(args) -> int:
+    manifest_path = TIER0_MANIFEST_PATH if getattr(args, "tier0", False) and TIER0_MANIFEST_PATH.is_file() else MANIFEST_PATH
+    if not manifest_path.is_file():
+        raise LabError(f"manifest does not exist: {manifest_path}")
+    manifest = read_json(manifest_path)
+    targets = filter_manifest_sites(manifest, args.target or []).get("sites") or []
+    if not targets:
+        raise LabError("manifest contains no sites to reset")
+    config = load_config()
+    results = []
+    with RemoteLab(config) as lab:
+        uploaded_hosts: set[str] = set()
+        for site in targets:
+            host = site["host"]
+            if host not in uploaded_hosts:
+                upload_scripts(lab, host, ["control-site.ps1"])
+                uploaded_hosts.add(host)
+            stdout, stderr = lab.run_ps1(
+                host,
+                "control-site.ps1",
+                ["-Name", ps_quote(site["name"]), "-Action", ps_quote("reset-site")],
+                timeout=120,
+            )
+            write_log(
+                f"{host}-reset-{site['name']}.log",
+                stdout + ("\n[stderr]\n" + stderr if stderr else ""),
+            )
+            parsed = parse_marked_json(stdout)
+            results.append({"site_id": site["id"], "result": parsed})
+            if not parsed.get("ok"):
+                raise LabError(f"site reset failed for {site['id']}: {parsed}")
+    print(json.dumps({"ok": True, "reset": results}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def cmd_control(args) -> int:
-    manifest = read_json(MANIFEST_PATH)
     site = None
     if args.target:
-        site = find_site(manifest, args.target)
+        _, site = _load_manifest_for_target(args.target)
         host = site["host"]
         site_name = site["name"]
     else:
@@ -418,12 +560,19 @@ def build_parser() -> argparse.ArgumentParser:
     prepare = subparsers.add_parser("prepare", help="publish host and create IIS sites")
     prepare.add_argument("--provision-report")
     prepare.add_argument("--host", action="append", help="limit site preparation to a configured host")
+    prepare.add_argument("--tier0", action="store_true", help="include Tier 0 Classic ASP and WebForms sites")
     prepare.set_defaults(func=cmd_prepare)
 
-    deploy = subparsers.add_parser("deploy", help="deploy generated handler or middleware to a lab site")
+    deploy = subparsers.add_parser("deploy", help="deploy generated handler, script, or middleware to a lab site")
     deploy.add_argument("--target", required=True)
     deploy.add_argument("--file", required=True)
+    deploy.add_argument("--manifest", help="optional explicit manifest JSON path")
     deploy.set_defaults(func=cmd_deploy)
+
+    reset = subparsers.add_parser("reset", help="remove deployed artifacts, restore sandboxes, and recycle app pools")
+    reset.add_argument("--tier0", action="store_true", help="reset sites listed in tier0-manifest.json")
+    reset.add_argument("--target", action="append", help="limit reset to specific manifest site IDs")
+    reset.set_defaults(func=cmd_reset)
 
     control = subparsers.add_parser("control", help="control a lab site, service, or query crash events")
     control.add_argument("--target")
@@ -437,6 +586,7 @@ def build_parser() -> argparse.ArgumentParser:
             "recycle",
             "start",
             "stop",
+            "reset-site",
             "stop-spooler",
             "start-spooler",
             "spooler-status",

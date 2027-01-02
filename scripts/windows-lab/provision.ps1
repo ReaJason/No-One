@@ -70,6 +70,7 @@ function Install-IisFeatures {
         'Web-Asp-Net45',
         'Web-ISAPI-Ext',
         'Web-ISAPI-Filter',
+        'Web-ASP',
         'Web-WebSockets',
         'Web-Mgmt-Tools'
     )) {
@@ -187,7 +188,7 @@ function Install-HostingBundleIfRequested {
 
 function Ensure-FirewallRule {
     & netsh.exe advfirewall firewall delete rule name=$firewallRule 2>$null | Out-Null
-    & netsh.exe advfirewall firewall add rule name=$firewallRule dir=in action=allow protocol=TCP localport=8081-8092 profile=any remoteip=localsubnet | Out-Null
+    & netsh.exe advfirewall firewall add rule name=$firewallRule dir=in action=allow protocol=TCP localport=8081-8092 profile=any remoteip=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,127.0.0.1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         Add-Error 'failed to create Windows Firewall rule for ports 8081-8092' -Fatal
     }
@@ -352,6 +353,7 @@ foreach ($name in @(
     'Web-Net-Ext45',
     'Web-ISAPI-Ext',
     'Web-ISAPI-Filter',
+    'Web-ASP',
     'Web-WebSockets',
     'Web-Mgmt-Tools'
 )) {
@@ -363,6 +365,22 @@ foreach ($name in @(
     } else {
         $featureState[$name] = 'Available'
     }
+}
+
+$odbcDriversX64 = @()
+$odbcKeyX64 = Get-ItemProperty 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers' -ErrorAction SilentlyContinue
+if ($null -ne $odbcKeyX64) {
+    $odbcDriversX64 = @($odbcKeyX64.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Value -eq 'Installed' } | ForEach-Object { $_.Name })
+}
+$odbcDriversX86 = @()
+$odbcKeyX86 = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\ODBC\ODBCINST.INI\ODBC Drivers' -ErrorAction SilentlyContinue
+if ($null -ne $odbcKeyX86) {
+    $odbcDriversX86 = @($odbcKeyX86.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' -and $_.Value -eq 'Installed' } | ForEach-Object { $_.Name })
+}
+$interactiveSessions = @()
+try {
+    $interactiveSessions = @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue | ForEach-Object { [int]$_.SessionId } | Sort-Object -Unique)
+} catch {
 }
 
 $result = [ordered]@{
@@ -378,6 +396,9 @@ $result = [ordered]@{
     netfx4_release = if ($null -ne $netfx4) { [int]$netfx4.Release } else { $null }
     netfx4_version = if ($null -ne $netfx4) { [string]$netfx4.Version } else { $null }
     iis_features = $featureState
+    odbc_drivers_x64 = @($odbcDriversX64)
+    odbc_drivers_x86 = @($odbcDriversX86)
+    interactive_sessions = @($interactiveSessions)
     hosting_bundle_exit_code = $HostingBundleExitCode
     dotnet_runtimes = @($runtimes)
     firewall_rule = $firewallRule
