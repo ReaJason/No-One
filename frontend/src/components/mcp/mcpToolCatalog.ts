@@ -106,6 +106,7 @@ export const MCP_TOOL_DESC_KEYS: Readonly<Record<string, I18nKey>> = {
   db_execute: 'mcp.tool.db_execute',
   linux_priv_audit: 'mcp.tool.linux_priv_audit',
   reverse_tunnel_manage: 'mcp.tool.reverse_tunnel_manage',
+  mcp_subtoken_manage: 'mcp.tool.mcp_subtoken_manage',
 };
 
 export function resolveMcpToolDescription(

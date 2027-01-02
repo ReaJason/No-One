@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"noone/internal/store"
@@ -22,6 +23,22 @@ func (s *Service) LookupMCPNetworkSettings(ctx context.Context) (store.MCPNetwor
 }
 
 func (s *Service) HasActiveMCPToken(ctx context.Context) (bool, error) {
+	now := time.Now().UTC()
+	tokens, err := s.store.ListMCPTokens(ctx)
+	if err != nil {
+		return false, err
+	}
+	if len(tokens) > 0 {
+		byID := make(map[string]store.MCPToken, len(tokens))
+		for _, tok := range tokens {
+			byID[tok.ID] = tok
+		}
+		for _, tok := range tokens {
+			if isStoredMCPTokenActive(tok, byID, now) {
+				return true, nil
+			}
+		}
+	}
 	cfg, err := s.GetMCPConfig(ctx)
 	if err != nil || cfg == nil {
 		return false, err
@@ -55,17 +72,26 @@ func (s *Service) UpdateMCPNetworkSettings(ctx context.Context, in store.MCPNetw
 	return norm, nil
 }
 
-func (s *Service) PersistMCPListenAddr(ctx context.Context, addr string) error {
-	trimmed := strings.TrimSpace(addr)
+func isPersistableMCPListenAddr(trimmed string) bool {
 	if trimmed == "" {
-		return nil
+		return false
 	}
 	_, portStr, err := net.SplitHostPort(trimmed)
 	if err != nil {
-		return nil
+		return false
 	}
 	port, err := parseStrictPort(portStr, true)
-	if err != nil || port == 0 {
+	return err == nil && port != 0
+}
+
+func tryNormalizeMCPNetworkSettings(in store.MCPNetworkSettings) (store.MCPNetworkSettings, bool) {
+	norm, err := validateAndNormalizeMCPNetworkSettings(in)
+	return norm, err == nil
+}
+
+func (s *Service) PersistMCPListenAddr(ctx context.Context, addr string) error {
+	trimmed := strings.TrimSpace(addr)
+	if !isPersistableMCPListenAddr(trimmed) {
 		return nil
 	}
 	cur, err := s.GetMCPNetworkSettings(ctx)
@@ -73,8 +99,8 @@ func (s *Service) PersistMCPListenAddr(ctx context.Context, addr string) error {
 		return err
 	}
 	cur.ListenAddr = trimmed
-	norm, err := validateAndNormalizeMCPNetworkSettings(cur)
-	if err != nil {
+	norm, ok := tryNormalizeMCPNetworkSettings(cur)
+	if !ok {
 		return nil
 	}
 	return s.store.SetMCPNetworkSettings(ctx, norm)
@@ -87,7 +113,7 @@ func validateAndNormalizeMCPNetworkSettings(in store.MCPNetworkSettings) (store.
 	rawAddr := strings.TrimSpace(in.ListenAddr)
 	host, portStr, err := net.SplitHostPort(rawAddr)
 	if err != nil {
-		return store.MCPNetworkSettings{}, fmt.Errorf("%w: invalid listen_addr %q: %v", ErrInvalidInput, in.ListenAddr, err)
+		return store.MCPNetworkSettings{}, fmt.Errorf("%w: invalid listen_addr %q: %w", ErrInvalidInput, in.ListenAddr, err)
 	}
 	host = strings.TrimSpace(host)
 	if host == "" {
@@ -250,7 +276,7 @@ func normalizeMCPAllowedOrigins(origins []string) ([]string, error) {
 		}
 		u, err := url.Parse(trimmed)
 		if err != nil {
-			return nil, fmt.Errorf("%w: invalid origin %q: %v", ErrInvalidInput, raw, err)
+			return nil, fmt.Errorf("%w: invalid origin %q: %w", ErrInvalidInput, raw, err)
 		}
 		scheme := strings.ToLower(u.Scheme)
 		if scheme != "http" && scheme != "https" {
@@ -267,7 +293,8 @@ func normalizeMCPAllowedOrigins(origins []string) ([]string, error) {
 		}
 
 		var normHostPort string
-		if strings.HasPrefix(u.Host, "[") {
+		switch {
+		case strings.HasPrefix(u.Host, "["):
 			if strings.HasSuffix(u.Host, "]") {
 				inner := u.Host[1 : len(u.Host)-1]
 				addr, parseErr := netip.ParseAddr(inner)
@@ -290,7 +317,7 @@ func normalizeMCPAllowedOrigins(origins []string) ([]string, error) {
 				}
 				normHostPort = net.JoinHostPort(addr.String(), strconv.Itoa(port))
 			}
-		} else if strings.Contains(u.Host, ":") {
+		case strings.Contains(u.Host, ":"):
 			sh, sp, splitErr := net.SplitHostPort(u.Host)
 			if splitErr != nil || sh == "" || strings.ContainsAny(sh, "[]") {
 				return nil, fmt.Errorf("%w: invalid host:port in origin %q", ErrInvalidInput, raw)
@@ -300,7 +327,7 @@ func normalizeMCPAllowedOrigins(origins []string) ([]string, error) {
 				return nil, fmt.Errorf("%w: invalid port in origin %q", ErrInvalidInput, raw)
 			}
 			normHostPort = net.JoinHostPort(strings.ToLower(sh), strconv.Itoa(port))
-		} else {
+		default:
 			if strings.ContainsAny(u.Host, "[]") {
 				return nil, fmt.Errorf("%w: invalid brackets in origin %q", ErrInvalidInput, raw)
 			}

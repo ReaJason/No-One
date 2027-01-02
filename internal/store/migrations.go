@@ -321,6 +321,7 @@ func (s *Store) runSubMigrations() error {
 		s.migrateHTTPDownloadTables,
 		s.migrateJavaScriptedPlugins,
 		s.migrateLinuxAuditHistoryTables,
+		s.migrateMCPTokensTable,
 	}
 	for _, step := range steps {
 		if err := step(); err != nil {

@@ -98,6 +98,14 @@ const AUDIT_ACTION_KEYS: Readonly<Record<string, I18nKey>> = {
   'mcp_key.rotate': 'local.action.mcp_key.rotate',
   'mcp_key.enable': 'local.action.mcp_key.enable',
   'mcp_key.disable': 'local.action.mcp_key.disable',
+  'mcp_token.create': 'local.action.mcp_token.create',
+  'mcp_token.update': 'local.action.mcp_token.update',
+  'mcp_token.enable': 'local.action.mcp_token.enable',
+  'mcp_token.disable': 'local.action.mcp_token.disable',
+  'mcp_token.rotate': 'local.action.mcp_token.rotate',
+  'mcp_token.revoke': 'local.action.mcp_token.revoke',
+  'mcp_subtoken.create': 'local.action.mcp_subtoken.create',
+  'mcp_subtoken.revoke': 'local.action.mcp_subtoken.revoke',
   'mcp_site_perm.update': 'local.action.mcp_site_perm.update',
   'mcp_site_perm.revoke': 'local.action.mcp_site_perm.revoke',
   'plugin.load': 'local.action.plugin.load',
@@ -152,6 +160,7 @@ const MCP_ACTION_ALIAS_KEYS: Readonly<Record<string, I18nKey>> = {
   'mcp.linux_priv_audit': 'local.action.linux.priv_audit',
   'mcp.java_exec_native_bof': 'local.action.java.code_exec.native_bof',
   'mcp.reverse_tunnel_manage': 'local.action.reverse_tunnel.manage',
+  'mcp.mcp_subtoken_manage': 'local.action.mcp_subtoken.manage',
 };
 
 export function formatAuditActorLabel(actorType: string, t: TranslateFn): string {

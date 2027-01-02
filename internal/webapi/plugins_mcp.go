@@ -144,3 +144,8 @@ func (s *Server) handleUpdateMCPKey(w http.ResponseWriter, r *http.Request) {
 	cfg, err := s.app.SetMCPKeyStatus(r.Context(), body.Status)
 	writeKeyedResult(w, http.StatusOK, "key", cfg, err)
 }
+
+func (s *Server) handleRotateMCPToken(w http.ResponseWriter, r *http.Request) {
+	tok, err := s.app.RotateMCPToken(r.Context(), r.PathValue("tokenId"))
+	writeKeyedResult(w, http.StatusOK, "token", tok, err)
+}

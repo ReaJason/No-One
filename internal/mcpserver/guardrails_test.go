@@ -72,7 +72,7 @@ func isServerReceiver(fn *ast.FuncDecl) bool {
 	return ok && ident.Name == "Server"
 }
 
-func collectDirectAuthCalls(body *ast.BlockStmt) []*ast.CallExpr {
+func collectDirectAuthCalls(body *ast.BlockStmt, methodName string) []*ast.CallExpr {
 	var calls []*ast.CallExpr
 	ast.Inspect(body, func(n ast.Node) bool {
 		c, ok := n.(*ast.CallExpr)
@@ -80,7 +80,7 @@ func collectDirectAuthCalls(body *ast.BlockStmt) []*ast.CallExpr {
 			return true
 		}
 		sel, ok := c.Fun.(*ast.SelectorExpr)
-		if ok && sel.Sel.Name == "authorizePluginTool" {
+		if ok && sel.Sel.Name == methodName {
 			calls = append(calls, c)
 		}
 		return true
@@ -90,6 +90,7 @@ func collectDirectAuthCalls(body *ast.BlockStmt) []*ast.CallExpr {
 
 func collectHelperAuthCalls(
 	body *ast.BlockStmt,
+	methodName string,
 	serverMethods map[string]*ast.BlockStmt,
 	pkgFuncs map[string]*ast.BlockStmt,
 ) []*ast.CallExpr {
@@ -103,12 +104,12 @@ func collectHelperAuthCalls(
 		switch fun := c.Fun.(type) {
 		case *ast.SelectorExpr:
 			name := fun.Sel.Name
-			if name == "authorizePluginTool" || visited["method:"+name] {
+			if name == methodName || visited["method:"+name] {
 				return true
 			}
 			if calleeBody, ok := serverMethods[name]; ok {
 				visited["method:"+name] = true
-				calls = append(calls, collectDirectAuthCalls(calleeBody)...)
+				calls = append(calls, collectDirectAuthCalls(calleeBody, methodName)...)
 			}
 		case *ast.Ident:
 			name := fun.Name
@@ -117,12 +118,41 @@ func collectHelperAuthCalls(
 			}
 			if calleeBody, ok := pkgFuncs[name]; ok {
 				visited["func:"+name] = true
-				calls = append(calls, collectDirectAuthCalls(calleeBody)...)
+				calls = append(calls, collectDirectAuthCalls(calleeBody, methodName)...)
 			}
 		}
 		return true
 	})
 	return calls
+}
+
+var scopeExprToValue = map[string]string{
+	"app.ScopeSiteRead":            app.ScopeSiteRead,
+	"app.ScopeSiteConnect":         app.ScopeSiteConnect,
+	"app.ScopeSiteManage":          app.ScopeSiteManage,
+	"app.ScopeSiteShare":           app.ScopeSiteShare,
+	"app.ScopeTrafficRead":         app.ScopeTrafficRead,
+	"app.ScopeTunnelManage":        app.ScopeTunnelManage,
+	"app.ScopeMCPTokenIssue":       app.ScopeMCPTokenIssue,
+	"app.ScopeDiagRead":            app.ScopeDiagRead,
+	"app.ScopePortScan":            app.ScopePortScan,
+	"app.ScopeProcNet":             app.ScopeProcNet,
+	"app.ScopeHTTPRepeater":        app.ScopeHTTPRepeater,
+	"app.ScopeContainerRead":       app.ScopeContainerRead,
+	"app.ScopeContainerManage":     app.ScopeContainerManage,
+	"app.ScopeCodeExecRead":        app.ScopeCodeExecRead,
+	"app.ScopeCodeExecManage":      app.ScopeCodeExecManage,
+	"app.ScopeNativeExecute":       app.ScopeNativeExecute,
+	"app.ScopeJavaInspectorRead":   app.ScopeJavaInspectorRead,
+	"app.ScopeJavaInspectorManage": app.ScopeJavaInspectorManage,
+	"app.ScopeFileRead":            app.ScopeFileRead,
+	"app.ScopeFileWrite":           app.ScopeFileWrite,
+	"app.ScopeCmdExec":             app.ScopeCmdExec,
+	"app.ScopePluginManage":        app.ScopePluginManage,
+	"app.ScopePrivRead":            app.ScopePrivRead,
+	"app.ScopePrivManage":          app.ScopePrivManage,
+	"app.ScopeDBRead":              app.ScopeDBRead,
+	"app.ScopeDBWrite":             app.ScopeDBWrite,
 }
 
 func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
@@ -212,10 +242,15 @@ func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
 				return true
 			}
 			scopeExpr := exprSource(t, fset, call.Args[3])
-			hasScope := scopeExpr != `""`
-
-			if (category == "file_read" || category == "file_write") && !hasScope {
-				t.Errorf("%s:%d tool %q in category %q must declare non-empty requiredScope", fileName, pos.Line, toolName, category)
+			resolvedScope, knownExpr := scopeExprToValue[scopeExpr]
+			if !knownExpr {
+				if lit, isLit := stringLiteral(call.Args[3]); isLit {
+					resolvedScope = lit
+				}
+			}
+			if scopeExpr == `""` || strings.TrimSpace(resolvedScope) == "" {
+				t.Errorf("%s:%d tool %q in category %q MUST declare a non-empty RequiredScope", fileName, pos.Line, toolName, category)
+				return true
 			}
 
 			handlerBody, ok := resolveHandlerBody(call.Args[5])
@@ -224,13 +259,44 @@ func TestPluginToolAuthorizationGuardrailStatic(t *testing.T) {
 				return true
 			}
 
-			directAuthCalls := collectDirectAuthCalls(handlerBody)
-			helperAuthCalls := collectHelperAuthCalls(handlerBody, serverMethods, pkgFuncs)
+			directAuthCalls := collectDirectAuthCalls(handlerBody, "authorizePluginTool")
+			helperAuthCalls := collectHelperAuthCalls(handlerBody, "authorizePluginTool", serverMethods, pkgFuncs)
+			directControlCalls := collectDirectAuthCalls(handlerBody, "authorizeControlTool")
+			helperControlCalls := collectHelperAuthCalls(handlerBody, "authorizeControlTool", serverMethods, pkgFuncs)
 
-			if !hasScope {
+			if app.IsMCPControlScope(resolvedScope) {
 				if len(directAuthCalls) > 0 || len(helperAuthCalls) > 0 {
-					t.Errorf("%s:%d tool %q declares empty requiredScope but calls authorizePluginTool", fileName, pos.Line, toolName)
+					t.Errorf("%s:%d control tool %q declares control scope %s (%s) but calls authorizePluginTool", fileName, pos.Line, toolName, scopeExpr, resolvedScope)
+					return true
 				}
+				controlCalls := append(append([]*ast.CallExpr(nil), directControlCalls...), helperControlCalls...)
+				if len(controlCalls) == 0 {
+					t.Errorf("%s:%d control tool %q declares requiredScope=%s and must call authorizeControlTool", fileName, pos.Line, toolName, scopeExpr)
+					return true
+				}
+				for _, authCall := range controlCalls {
+					if len(authCall.Args) != 6 {
+						t.Errorf("%s:%d control tool %q authorizeControlTool call has %d args, want 6", fileName, pos.Line, toolName, len(authCall.Args))
+						continue
+					}
+					gotName, ok := stringLiteral(authCall.Args[2])
+					if !ok || gotName != toolName {
+						t.Errorf("%s:%d control tool %q passes toolName=%q to authorizeControlTool, want %q", fileName, pos.Line, toolName, gotName, toolName)
+					}
+					gotScope := exprSource(t, fset, authCall.Args[4])
+					if gotScope != scopeExpr {
+						t.Errorf("%s:%d control tool %q passes requiredScope=%s to authorizeControlTool, want %s", fileName, pos.Line, toolName, gotScope, scopeExpr)
+					}
+				}
+				return true
+			}
+
+			if !app.IsMCPPluginScope(resolvedScope) {
+				t.Errorf("%s:%d tool %q declares unknown RequiredScope %s (%q)", fileName, pos.Line, toolName, scopeExpr, resolvedScope)
+				return true
+			}
+			if len(directControlCalls) > 0 || len(helperControlCalls) > 0 {
+				t.Errorf("%s:%d plugin tool %q declares plugin scope %s (%s) but calls authorizeControlTool", fileName, pos.Line, toolName, scopeExpr, resolvedScope)
 				return true
 			}
 
@@ -513,7 +579,7 @@ func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
 		t.Fatalf("SetMCPSitePermission(file:read): %v", err)
 	}
 	for _, spec := range specs {
-		if spec.RequiredScope != "" && spec.RequiredScope != app.ScopeFileRead {
+		if app.IsMCPPluginScope(spec.RequiredScope) && spec.RequiredScope != app.ScopeFileRead {
 			assertPluginDenied(t, spec, "authorization_required")
 		}
 	}
@@ -529,7 +595,7 @@ func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
 		t.Fatalf("SetMCPSitePermission(file:write): %v", err)
 	}
 	for _, spec := range specs {
-		if spec.RequiredScope != "" && spec.RequiredScope != app.ScopeFileWrite {
+		if app.IsMCPPluginScope(spec.RequiredScope) && spec.RequiredScope != app.ScopeFileWrite {
 			assertPluginDenied(t, spec, "authorization_required")
 		}
 	}
@@ -547,7 +613,7 @@ func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
 		t.Fatalf("SetMCPSitePermission(expired): %v", err)
 	}
 	for _, spec := range specs {
-		if spec.RequiredScope != "" {
+		if app.IsMCPPluginScope(spec.RequiredScope) {
 			assertPluginDenied(t, spec, "authorization_expired")
 		}
 	}
@@ -568,7 +634,7 @@ func TestPluginToolAuthorizationMatrixAndArchivedSiteGuardrail(t *testing.T) {
 		t.Fatalf("ArchiveSite: %v", err)
 	}
 	for _, spec := range specs {
-		if spec.RequiredScope != "" {
+		if app.IsMCPPluginScope(spec.RequiredScope) {
 			assertPluginDenied(t, spec, "site_archived")
 		}
 	}
@@ -897,6 +963,7 @@ func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
 	siteTools := map[string]map[string]any{
 		"get_site":                 {"site_id": missingID},
 		"update_site":              {"site_id": missingID, "name": "x"},
+		"confirm_deployment":       {"site_id": missingID, "traffic_profile_hash": "deadbeef"},
 		"export_site_share_links":  {"site_ids": []string{missingID}},
 		"download_script":          {"site_id": missingID},
 		"connect_site":             {"site_id": missingID},
@@ -922,7 +989,7 @@ func TestMCPUnknownSiteDeniesUniformlyGuardrail(t *testing.T) {
 
 	pluginArgs := pluginToolArgsForSite(missingID)
 	for _, spec := range mcpSrv.Tools() {
-		if spec.RequiredScope == "" {
+		if !app.IsMCPPluginScope(spec.RequiredScope) {
 			continue
 		}
 		args, ok := pluginArgs[spec.Name]

@@ -69,7 +69,7 @@ func waitForMCPStatus(t *testing.T, apiBase string) mcpStatusResp {
 
 func acquireDevSessionToken(t *testing.T, apiBase string) string {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodPost, apiBase+"/api/dev/session", nil)
+	req, err := http.NewRequest(http.MethodPost, apiBase+"/api/dev/session", http.NoBody)
 	if err != nil {
 		t.Fatalf("NewRequest dev session: %v", err)
 	}

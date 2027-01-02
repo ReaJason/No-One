@@ -13,9 +13,22 @@ import (
 )
 
 const (
-	SchemaVersion    = 20
+	SchemaVersion    = 21
 	DefaultGroupID   = "default"
 	DefaultGroupName = "Default"
+
+	PrimaryMCPTokenID   = "platform"
+	PrimaryMCPTokenName = "Primary Desktop Key"
+
+	MCPTokenStatusActive   = "active"
+	MCPTokenStatusDisabled = "disabled"
+
+	MCPGrantModeSitePolicy  = "site_policy"
+	MCPGrantModeTokenDirect = "token_direct"
+
+	MCPSiteScopeAll    = "all"
+	MCPSiteScopeGroups = "groups"
+	MCPSiteScopeSites  = "sites"
 
 	SiteStatusArchived          = "archived"
 	SiteStatusCredentialUnbound = "credential_unbound"
@@ -201,6 +214,29 @@ type MCPConfig struct {
 	CreatedAt  string  `json:"created_at,omitempty"`
 	RotatedAt  *string `json:"rotated_at,omitempty"`
 	LastUsedAt *string `json:"last_used_at,omitempty"`
+}
+
+type MCPToken struct {
+	ID                   string   `json:"id"`
+	Name                 string   `json:"name"`
+	ParentTokenID        *string  `json:"parent_token_id,omitempty"`
+	IsPrimary            bool     `json:"is_primary"`
+	Token                string   `json:"token,omitempty"`
+	TokenHash            string   `json:"-"`
+	Status               string   `json:"status"`     // active | disabled
+	GrantMode            string   `json:"grant_mode"` // site_policy | token_direct
+	SiteScope            string   `json:"site_scope"` // all | groups | sites
+	AllowedGroupIDs      []string `json:"allowed_group_ids"`
+	AllowedSiteIDs       []string `json:"allowed_site_ids"`
+	ControlScopes        []string `json:"control_scopes"`
+	PluginScopes         []string `json:"plugin_scopes"`
+	AllowedRoots         []string `json:"allowed_roots"`
+	DefaultGroupID       string   `json:"default_group_id,omitempty"`
+	AutoBindCreatedSites bool     `json:"auto_bind_created_sites"`
+	ExpiresAt            *string  `json:"expires_at,omitempty"`
+	CreatedAt            string   `json:"created_at"`
+	RotatedAt            *string  `json:"rotated_at,omitempty"`
+	LastUsedAt           *string  `json:"last_used_at,omitempty"`
 }
 
 type MCPSitePermission struct {

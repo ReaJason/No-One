@@ -5,6 +5,7 @@ import { McpServerIcon, RefreshIcon } from '@hugeicons/core-free-icons';
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import { FailedState } from '@/components/empty/FailedState';
+import { MCPClientTokensSection } from '@/components/mcp/MCPClientTokensSection';
 import { MCPControlPlaneCard } from '@/components/mcp/MCPControlPlaneCard';
 import { DEFAULT_MCP_NETWORK_SETTINGS } from '@/components/mcp/mcpNetworkHelpers';
 import { MCPSiteAuthorizationsSection } from '@/components/mcp/MCPSiteAuthorizationsSection';
@@ -23,13 +24,16 @@ import { type MCPScopeDefinition, buildScopePresets, groupPluginScopes } from '@
 import { buildGroupPathMap } from '@/lib/site/siteGroups';
 import { utcIsoToLocalDatetimeInput } from '@/lib/time';
 import type {
+  CreateMCPTokenPayload,
   MCPKeyConfig,
   MCPNetworkSettings,
   MCPSitePermission,
   MCPStatus,
+  MCPTokenRecord,
   MCPToolInfo,
   Site,
   SiteGroup,
+  UpdateMCPTokenPayload,
 } from '@/types';
 
 interface Props {
@@ -237,23 +241,91 @@ const PLUGIN_SCOPES: MCPScopeDefinition[] = [
 const MCP_SCOPE_GROUPS = groupPluginScopes(PLUGIN_SCOPES);
 const MCP_SCOPE_PRESETS = buildScopePresets(PLUGIN_SCOPES);
 
+const ALL_HIGH_RISK_MCP_SCOPES = new Set([
+  ...HIGH_RISK_SCOPES,
+  'site:manage',
+  'site:share',
+  'tunnel:manage',
+  'mcp:token_issue',
+]);
+
 const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
-  { name: 'list_sites', description: '', category: 'site_onboarding' },
-  { name: 'get_site', description: '', category: 'site_onboarding' },
-  { name: 'create_site', description: '', category: 'site_onboarding' },
-  { name: 'update_site', description: '', category: 'site_onboarding' },
-  { name: 'download_script', description: '', category: 'site_onboarding' },
-  { name: 'confirm_deployment', description: '', category: 'site_onboarding' },
-  { name: 'export_site_share_links', description: '', category: 'site_onboarding' },
-  { name: 'import_site_share_links', description: '', category: 'site_onboarding' },
-  { name: 'list_traffic_profiles', description: '', category: 'traffic_profile' },
-  { name: 'preview_traffic_profile', description: '', category: 'traffic_profile' },
-  { name: 'connect_site', description: '', category: 'diagnostics' },
-  { name: 'check_connection', description: '', category: 'diagnostics' },
-  { name: 'upgrade_site_transport', description: '', category: 'diagnostics' },
-  { name: 'downgrade_site_transport', description: '', category: 'diagnostics' },
-  { name: 'list_snapshots', description: '', category: 'diagnostics' },
-  { name: 'get_snapshot', description: '', category: 'diagnostics' },
+  { name: 'list_sites', description: '', category: 'site_onboarding', required_scope: 'site:read' },
+  { name: 'get_site', description: '', category: 'site_onboarding', required_scope: 'site:read' },
+  {
+    name: 'create_site',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:manage',
+  },
+  {
+    name: 'update_site',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:manage',
+  },
+  {
+    name: 'download_script',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:manage',
+  },
+  {
+    name: 'confirm_deployment',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:manage',
+  },
+  {
+    name: 'export_site_share_links',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:share',
+  },
+  {
+    name: 'import_site_share_links',
+    description: '',
+    category: 'site_onboarding',
+    required_scope: 'site:manage',
+  },
+  {
+    name: 'list_traffic_profiles',
+    description: '',
+    category: 'traffic_profile',
+    required_scope: 'traffic:read',
+  },
+  {
+    name: 'preview_traffic_profile',
+    description: '',
+    category: 'traffic_profile',
+    required_scope: 'traffic:read',
+  },
+  {
+    name: 'connect_site',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'site:connect',
+  },
+  {
+    name: 'check_connection',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'site:connect',
+  },
+  {
+    name: 'upgrade_site_transport',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'site:connect',
+  },
+  {
+    name: 'downgrade_site_transport',
+    description: '',
+    category: 'diagnostics',
+    required_scope: 'site:connect',
+  },
+  { name: 'list_snapshots', description: '', category: 'diagnostics', required_scope: 'site:read' },
+  { name: 'get_snapshot', description: '', category: 'diagnostics', required_scope: 'site:read' },
   {
     name: 'collect_snapshot',
     description: '',
@@ -665,6 +737,13 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
     name: 'reverse_tunnel_manage',
     description: '',
     category: 'tunnel',
+    required_scope: 'tunnel:manage',
+  },
+  {
+    name: 'mcp_subtoken_manage',
+    description: '',
+    category: 'mcp_admin',
+    required_scope: 'mcp:token_issue',
   },
 ];
 
@@ -699,6 +778,7 @@ export const MCPView: React.FC<Props> = ({
   const [keyActionConfirm, setKeyActionConfirm] = useState<'rotate' | 'disable' | null>(null);
   const [revokePermTarget, setRevokePermTarget] = useState<Site | null>(null);
   const [permissions, setPermissions] = useState<Record<string, MCPSitePermission>>({});
+  const [clientTokens, setClientTokens] = useState<MCPTokenRecord[]>([]);
 
   const [editingSite, setEditingSite] = useState<Site | null>(null);
   const [selectedScopes, setSelectedScopes] = useState<string[]>([]);
@@ -726,20 +806,23 @@ export const MCPView: React.FC<Props> = ({
         api.getMCPKey(),
         api.listMCPPermissions(),
         api.getMCPSettings(),
+        api.listMCPTokens(),
       ];
       if (refreshSites && onRefreshSites) {
         tasks.push(onRefreshSites());
       }
-      const [st, keyRes, permRes, netSettings] = (await Promise.all(tasks)) as [
+      const [st, keyRes, permRes, netSettings, tokensRes] = (await Promise.all(tasks)) as [
         MCPStatus,
         { key: MCPKeyConfig },
         { permissions: MCPSitePermission[] },
         MCPNetworkSettings,
+        { tokens: MCPTokenRecord[] },
       ];
       setStatus(st);
       setNetworkSettings(netSettings ?? st.network_settings ?? DEFAULT_MCP_NETWORK_SETTINGS);
       setListenAddr(resolveListenAddr(st, netSettings));
       setKeyConfig(keyRes.key);
+      setClientTokens(tokensRes?.tokens || []);
       const map: Record<string, MCPSitePermission> = {};
       for (const p of permRes.permissions || []) {
         map[p.site_id] = p;
@@ -817,6 +900,10 @@ export const MCPView: React.FC<Props> = ({
         ...res.key,
         token: res.key.token || res.token,
       });
+      if (api.listMCPTokens) {
+        const tokList = await api.listMCPTokens().catch(() => ({ tokens: [] }));
+        setClientTokens(tokList.tokens || []);
+      }
       setShowConfigTemplate(true);
       pushToast(
         hadKey ? t('mcp.toast_key_rotated') : t('mcp.toast_key_generated'),
@@ -836,6 +923,10 @@ export const MCPView: React.FC<Props> = ({
       const next = keyConfig.status === 'active' ? 'disabled' : 'active';
       const res = await api.setMCPKeyStatus(next);
       setKeyConfig(res.key);
+      if (api.listMCPTokens) {
+        const tokList = await api.listMCPTokens().catch(() => ({ tokens: [] }));
+        setClientTokens(tokList.tokens || []);
+      }
       pushToast(
         next === 'active' ? t('mcp.toast_key_enabled') : t('mcp.toast_key_disabled'),
         next === 'active' ? 'success' : 'info'
@@ -969,6 +1060,32 @@ export const MCPView: React.FC<Props> = ({
     }
   }
 
+  async function handleCreateClientToken(body: CreateMCPTokenPayload): Promise<MCPTokenRecord> {
+    const res = await api.createMCPToken(body);
+    await loadAll(false);
+    return res.token;
+  }
+
+  async function handleUpdateClientToken(
+    tokenId: string,
+    body: UpdateMCPTokenPayload
+  ): Promise<MCPTokenRecord> {
+    const res = await api.updateMCPToken(tokenId, body);
+    await loadAll(false);
+    return res.token;
+  }
+
+  async function handleRotateClientToken(tokenId: string): Promise<MCPTokenRecord> {
+    const res = await api.rotateMCPToken(tokenId);
+    await loadAll(false);
+    return res.token;
+  }
+
+  async function handleRevokeClientToken(tokenId: string): Promise<void> {
+    await api.revokeMCPToken(tokenId);
+    await loadAll(false);
+  }
+
   const activeTools = status.tools && status.tools.length > 0 ? status.tools : FALLBACK_MCP_TOOLS;
 
   const editingSiteGroupLabel = useMemo(() => {
@@ -1081,6 +1198,21 @@ export const MCPView: React.FC<Props> = ({
         }}
       />
 
+      {/* Named Client / Orchestrator Tokens & Attenuated Sub-Tokens */}
+      <MCPClientTokensSection
+        tokens={clientTokens}
+        sites={sites}
+        groups={groups}
+        status={status}
+        listenAddr={listenAddr}
+        networkSettings={networkSettings}
+        pluginScopes={PLUGIN_SCOPES}
+        onCreateToken={handleCreateClientToken}
+        onUpdateToken={handleUpdateClientToken}
+        onRotateToken={handleRotateClientToken}
+        onRevokeToken={handleRevokeClientToken}
+      />
+
       {/* Per-Site Plugin Authorizations Workbench */}
       <MCPSiteAuthorizationsSection
         sites={sites}
@@ -1099,7 +1231,7 @@ export const MCPView: React.FC<Props> = ({
       <MCPToolsCatalogSection
         tools={activeTools}
         fallbackTools={FALLBACK_MCP_TOOLS}
-        highRiskScopes={HIGH_RISK_SCOPES}
+        highRiskScopes={ALL_HIGH_RISK_MCP_SCOPES}
       />
 
       {/* Authorization & Confirmation Dialogs */}

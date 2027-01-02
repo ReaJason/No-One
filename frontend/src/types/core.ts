@@ -48,6 +48,61 @@ export interface IssuedMCPKey {
   token: string;
 }
 
+export type MCPGrantMode = 'site_policy' | 'token_direct';
+export type MCPSiteScope = 'all' | 'groups' | 'sites';
+
+export interface MCPTokenRecord {
+  id: string;
+  name: string;
+  parent_token_id?: string | null;
+  is_primary: boolean;
+  token?: string;
+  status: 'active' | 'disabled';
+  grant_mode: MCPGrantMode;
+  site_scope: MCPSiteScope;
+  allowed_group_ids: string[];
+  allowed_site_ids: string[];
+  control_scopes: string[];
+  plugin_scopes: string[];
+  allowed_roots: string[];
+  default_group_id?: string;
+  auto_bind_created_sites: boolean;
+  expires_at?: string | null;
+  created_at: string;
+  rotated_at?: string | null;
+  last_used_at?: string | null;
+}
+
+export interface CreateMCPTokenPayload {
+  name: string;
+  grant_mode?: MCPGrantMode;
+  site_scope?: MCPSiteScope;
+  allowed_group_ids?: string[];
+  allowed_site_ids?: string[];
+  control_scopes?: string[];
+  plugin_scopes?: string[];
+  allowed_roots?: string[];
+  default_group_id?: string;
+  auto_bind_created_sites?: boolean;
+  expires_at?: string | null;
+}
+
+export interface UpdateMCPTokenPayload {
+  name?: string;
+  status?: 'active' | 'disabled';
+  grant_mode?: MCPGrantMode;
+  site_scope?: MCPSiteScope;
+  allowed_group_ids?: string[];
+  allowed_site_ids?: string[];
+  control_scopes?: string[];
+  plugin_scopes?: string[];
+  allowed_roots?: string[];
+  default_group_id?: string;
+  auto_bind_created_sites?: boolean;
+  expires_at?: string | null;
+  clear_expires_at?: boolean;
+}
+
 export interface MCPSitePermission {
   site_id: string;
   scopes: string[];

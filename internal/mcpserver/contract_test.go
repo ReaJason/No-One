@@ -57,9 +57,16 @@ func TestToolRegistryIntegrity(t *testing.T) {
 		"database":            true,
 		"java_code_exec":      true,
 		"tunnel":              true,
+		"mcp_admin":           true,
 	}
 	validScopes := map[string]bool{
-		"":                           true,
+		app.ScopeSiteRead:            true,
+		app.ScopeSiteConnect:         true,
+		app.ScopeSiteManage:          true,
+		app.ScopeSiteShare:           true,
+		app.ScopeTrafficRead:         true,
+		app.ScopeTunnelManage:        true,
+		app.ScopeMCPTokenIssue:       true,
 		app.ScopeDiagRead:            true,
 		app.ScopePortScan:            true,
 		app.ScopeProcNet:             true,
@@ -118,10 +125,10 @@ func TestToolRegistryIntegrity(t *testing.T) {
 				}
 			}
 		}
-		if spec.RequiredScope != "" {
+		if app.IsMCPPluginScope(spec.RequiredScope) || len(spec.AuditActions) > 0 {
 			denyAction := "mcp." + spec.Name
 			if !slices.Contains(spec.AuditActions, denyAction) {
-				t.Errorf("plugin tool %q must declare deny audit action %q in AuditActions=%v", spec.Name, denyAction, spec.AuditActions)
+				t.Errorf("tool %q must declare deny audit action %q in AuditActions=%v", spec.Name, denyAction, spec.AuditActions)
 			}
 		}
 	}
@@ -360,6 +367,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 		"list_snapshots":           {args: map[string]any{"site_id": siteID}},
 		"get_snapshot":             {args: map[string]any{"site_id": siteID}, wantError: true},
 		"reverse_tunnel_manage":    {args: map[string]any{"action": "create", "name": "probe", "site_id": siteID, "remote_bind_port": 0, "local_target_host": "127.0.0.1", "local_target_port": 8080}, wantError: true},
+		"mcp_subtoken_manage":      {args: map[string]any{"action": "create", "name": "contract-sub", "allowed_site_ids": []string{siteID}, "ttl_seconds": 60}},
 	}
 
 	for name, probe := range baseProbes {
@@ -464,7 +472,7 @@ func TestMCPToolsContractListSchemaAndExecution(t *testing.T) {
 	}
 
 	for _, spec := range specs {
-		if spec.RequiredScope == "" {
+		if !app.IsMCPPluginScope(spec.RequiredScope) {
 			continue
 		}
 		args, ok := pluginArgs[spec.Name]

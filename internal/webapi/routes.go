@@ -380,6 +380,17 @@ func (s *Server) Routes() []RouteSpec {
 		{Method: http.MethodGet, Path: "/api/mcp/key", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: ctxGetHandler("key", s.app.GetMCPConfig)},
 		{Method: http.MethodPost, Path: "/api/mcp/key/rotate", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_key.generate", "mcp_key.rotate"}, Handler: ctxGetHandler("", s.app.RotateMCPKey)},
 		{Method: http.MethodPatch, Path: "/api/mcp/key", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_key.enable", "mcp_key.disable"}, Handler: s.handleUpdateMCPKey},
+		{Method: http.MethodGet, Path: "/api/mcp/tokens", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: ctxGetHandler("tokens", s.app.ListMCPTokens)},
+		{Method: http.MethodPost, Path: "/api/mcp/tokens", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_token.create"}, Handler: jsonHandler(decodeStandard, http.StatusCreated, "token", "", func(ctx context.Context, _ *http.Request, in app.CreateMCPTokenInput) (*store.MCPToken, error) {
+			return s.app.CreateMCPToken(ctx, in)
+		})},
+		{Method: http.MethodPatch, Path: "/api/mcp/tokens/{tokenId}", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_token.update", "mcp_token.enable", "mcp_token.disable"}, Handler: jsonHandler(decodeStandard, http.StatusOK, "token", "", func(ctx context.Context, r *http.Request, in app.UpdateMCPTokenInput) (*store.MCPToken, error) {
+			return s.app.UpdateMCPToken(ctx, r.PathValue("tokenId"), in)
+		})},
+		{Method: http.MethodPost, Path: "/api/mcp/tokens/{tokenId}/rotate", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_token.rotate"}, Handler: s.handleRotateMCPToken},
+		{Method: http.MethodDelete, Path: "/api/mcp/tokens/{tokenId}", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_token.revoke"}, Handler: voidHandler(map[string]any{"ok": true, "revoked": true}, func(ctx context.Context, r *http.Request) error {
+			return s.app.RevokeMCPToken(ctx, r.PathValue("tokenId"))
+		})},
 		{Method: http.MethodGet, Path: "/api/mcp/permissions", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditNone, Handler: ctxGetHandler("permissions", s.app.ListMCPSitePermissions)},
 		{Method: http.MethodPut, Path: "/api/mcp/permissions/{siteId}", Category: "mcp", Auth: RouteAuthSession, Audit: RouteAuditRecorded, AuditActions: []string{"mcp_site_perm.update", "mcp_site_perm.revoke"}, Handler: jsonHandler(decodeStandard, http.StatusOK, "permission", "", func(ctx context.Context, r *http.Request, in app.MCPSitePermissionInput) (*store.MCPSitePermission, error) {
 			return s.app.SetMCPSitePermission(ctx, r.PathValue("siteId"), in)

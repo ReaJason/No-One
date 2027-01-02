@@ -501,6 +501,10 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/mcp/start":                                             {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
 		"PUT /api/mcp/settings":                                           {http.MethodPut, "/api/mcp/settings", `{"listen_addr":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/mcp/key":                                              {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
+		"POST /api/mcp/tokens":                                            {http.MethodPost, "/api/mcp/tokens", `{`, "application/json", http.StatusBadRequest, "invalid_input"},
+		"PATCH /api/mcp/tokens/{tokenId}":                                 {http.MethodPatch, "/api/mcp/tokens/missing-tok", `{"status":"disabled"}`, "application/json", http.StatusNotFound, "not_found"},
+		"POST /api/mcp/tokens/{tokenId}/rotate":                           {http.MethodPost, "/api/mcp/tokens/missing-tok/rotate", "", "", http.StatusNotFound, "not_found"},
+		"DELETE /api/mcp/tokens/{tokenId}":                                {http.MethodDelete, "/api/mcp/tokens/missing-tok", "", "", http.StatusNotFound, "not_found"},
 		"PUT /api/mcp/permissions/{siteId}":                               {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/mcp/permissions/{siteId}":                            {http.MethodDelete, "/api/mcp/permissions/missing-site", "", "", http.StatusNotFound, "not_found"},
 	}
@@ -534,6 +538,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/mcp/stop":               true,
 		"GET /api/mcp/key":                 true,
 		"POST /api/mcp/key/rotate":         true,
+		"GET /api/mcp/tokens":              true,
 		"GET /api/mcp/permissions":         true,
 	}
 
@@ -637,6 +642,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		historyEntryID  string
 		tunnelProxyID   string
 		reverseTunnelID string
+		mcpTokenID      string
 	)
 	tunnelOutlet, err := svc.CreateSite(ctx, app.CreateSiteInput{
 		Name:     "AuditTunnelOutlet",
@@ -1534,6 +1540,37 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("PATCH /api/mcp/key status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"POST /api/mcp/tokens": func() {
+			rec := send(http.MethodPost, "/api/mcp/tokens", []byte(`{"name":"Audit Token","grant_mode":"token_direct","site_scope":"all","control_scopes":["site:read"]}`), "application/json")
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("POST /api/mcp/tokens status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var resp struct {
+				Token struct {
+					ID string `json:"id"`
+				} `json:"token"`
+			}
+			_ = json.Unmarshal(rec.Body.Bytes(), &resp)
+			mcpTokenID = resp.Token.ID
+		},
+		"PATCH /api/mcp/tokens/{tokenId}": func() {
+			rec := send(http.MethodPatch, "/api/mcp/tokens/"+mcpTokenID, []byte(`{"status":"disabled"}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PATCH /api/mcp/tokens/{tokenId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"POST /api/mcp/tokens/{tokenId}/rotate": func() {
+			rec := send(http.MethodPost, "/api/mcp/tokens/"+mcpTokenID+"/rotate", nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("POST /api/mcp/tokens/{tokenId}/rotate status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
+		"DELETE /api/mcp/tokens/{tokenId}": func() {
+			rec := send(http.MethodDelete, "/api/mcp/tokens/"+mcpTokenID, nil, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("DELETE /api/mcp/tokens/{tokenId} status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"PUT /api/mcp/permissions/{siteId}": func() {
 			rec := send(http.MethodPut, "/api/mcp/permissions/"+siteID, []byte(`{"scopes":["file:read"]}`), "application/json")
 			if rec.Code != http.StatusOK {
@@ -1747,6 +1784,10 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/mcp/stop",
 		"POST /api/mcp/key/rotate",
 		"PATCH /api/mcp/key",
+		"POST /api/mcp/tokens",
+		"PATCH /api/mcp/tokens/{tokenId}",
+		"POST /api/mcp/tokens/{tokenId}/rotate",
+		"DELETE /api/mcp/tokens/{tokenId}",
 		"PUT /api/mcp/permissions/{siteId}",
 		"DELETE /api/mcp/permissions/{siteId}",
 		"DELETE /api/sites/{id}",

@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -162,11 +163,12 @@ func (s *Server) Start(addr string) (Status, error) {
 	}
 	netCfg := cloneNetworkSettings(s.netCfg)
 	if strings.TrimSpace(addr) == "" {
-		if strings.TrimSpace(s.configuredAddr) != "" {
+		switch {
+		case strings.TrimSpace(s.configuredAddr) != "":
 			addr = s.configuredAddr
-		} else if strings.TrimSpace(netCfg.ListenAddr) != "" {
+		case strings.TrimSpace(netCfg.ListenAddr) != "":
 			addr = netCfg.ListenAddr
-		} else {
+		default:
 			addr = "127.0.0.1:18765"
 		}
 	}
@@ -359,7 +361,8 @@ func (s *Server) Handler() http.Handler {
 			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
 			return
 		}
-		if _, err := s.app.AuthenticateMCPToken(r.Context(), token); err != nil {
+		principal, err := s.app.AuthenticateMCPPrincipal(r.Context(), token)
+		if err != nil {
 			s.app.LogMCPDenied(r.Context(), "", reqID, "mcp.auth", "", "", "unauthorized")
 			w.Header().Set("WWW-Authenticate", `Bearer realm="noone-mcp"`)
 			http.Error(w, "invalid or disabled platform mcp key", http.StatusUnauthorized)
@@ -382,7 +385,7 @@ func (s *Server) Handler() http.Handler {
 			r.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 
 			if err := validateHeaderConsistency(r.Header, bodyBytes); err != nil {
-				s.app.LogMCPDenied(r.Context(), app.PlatformMCPClientID, reqID, "mcp.header_check", "", "", "header_mismatch")
+				s.app.LogMCPDenied(r.Context(), principal.ID, reqID, "mcp.header_check", "", "", "header_mismatch")
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
@@ -393,6 +396,7 @@ func (s *Server) Handler() http.Handler {
 		httpReqCtx := r.Context()
 		ctx := context.WithValue(httpReqCtx, ctxKeyReqID{}, reqID)
 		ctx = context.WithValue(ctx, ctxKeyHTTPReqCtx{}, httpReqCtx)
+		ctx = app.WithMCPPrincipal(ctx, principal)
 		if isToolsList {
 			scopedSiteID := strings.TrimSpace(r.URL.Query().Get("site_id"))
 			if scopedSiteID == "" {
@@ -672,9 +676,13 @@ func validateHeaderConsistency(h http.Header, body []byte) error {
 
 func actorFromCtx(ctx context.Context) app.Actor {
 	reqID, _ := ctx.Value(ctxKeyReqID{}).(string)
+	clientID := app.PlatformMCPClientID
+	if p := app.MCPPrincipalFromContext(ctx); p != nil && strings.TrimSpace(p.ID) != "" {
+		clientID = p.ID
+	}
 	return app.Actor{
 		Type:      "mcp",
-		ClientID:  app.PlatformMCPClientID,
+		ClientID:  clientID,
 		RequestID: reqID,
 	}
 }
@@ -747,11 +755,37 @@ func siteSupportsLinuxAuditProjection(st store.Site) bool {
 // IsWorkspaceControlPlaneToolCategory reports whether a tool category manages workspace
 // configuration rather than a single site's projected runtime capabilities.
 func IsWorkspaceControlPlaneToolCategory(category string) bool {
-	return category == "site_onboarding" || category == "traffic_profile" || category == "tunnel"
+	return category == "site_onboarding" || category == "traffic_profile" || category == "tunnel" || category == "mcp_admin"
+}
+
+func (s *Server) filterSpecsByPrincipalScope(ctx context.Context, specs []ToolSpec) []ToolSpec {
+	if s.app == nil {
+		return specs
+	}
+	p := s.app.EffectiveMCPPrincipal(ctx)
+	filtered := make([]ToolSpec, 0, len(specs))
+	for _, spec := range specs {
+		switch {
+		case app.IsMCPControlScope(spec.RequiredScope):
+			if !p.HasControlScope(spec.RequiredScope) {
+				continue
+			}
+		case app.IsMCPPluginScope(spec.RequiredScope):
+			if p.GrantMode == store.MCPGrantModeTokenDirect {
+				if !slices.Contains(p.PluginScopes, spec.RequiredScope) {
+					continue
+				}
+			} else if len(p.PluginScopes) > 0 && !slices.Contains(p.PluginScopes, spec.RequiredScope) {
+				continue
+			}
+		}
+		filtered = append(filtered, spec)
+	}
+	return filtered
 }
 
 func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolSpec {
-	allSpecs := s.toolsForOpsec(s.opsecEnabled(ctx))
+	allSpecs := s.filterSpecsByPrincipalScope(ctx, s.toolsForOpsec(s.opsecEnabled(ctx)))
 	allowFiles := false
 	allowHTTPDownload := false
 	allowTransport := false
@@ -762,8 +796,17 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 	allowDesktopScreenshot := false
 
 	if siteID != "" {
-		site, err := s.app.GetSite(ctx, siteID)
-		if err == nil && site != nil && site.ArchivedAt == nil {
+		site, err := s.app.IsSiteAccessibleToMCP(ctx, siteID)
+		if err != nil || site == nil {
+			controlOnly := make([]ToolSpec, 0, len(allSpecs))
+			for _, spec := range allSpecs {
+				if IsWorkspaceControlPlaneToolCategory(spec.Category) {
+					controlOnly = append(controlOnly, spec)
+				}
+			}
+			return controlOnly
+		}
+		if site.ArchivedAt == nil {
 			allowFiles = site.Runtime != "asp"
 			allowHTTPDownload = httpdownload.RuntimeSupported(site.Runtime)
 			allowTransport = siteSupportsTransportControl(*site, s.app.ActiveTransportForSite(site.ID))
@@ -778,7 +821,16 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		if err != nil || len(sites) == 0 {
 			return allSpecs
 		}
+		accessibleSites := make([]store.Site, 0, len(sites))
 		for _, st := range sites {
+			if _, accessErr := s.app.IsSiteAccessibleToMCP(ctx, st.ID); accessErr == nil {
+				accessibleSites = append(accessibleSites, st)
+			}
+		}
+		if len(accessibleSites) == 0 {
+			return allSpecs
+		}
+		for _, st := range accessibleSites {
 			if st.Runtime != "asp" {
 				allowFiles = true
 			}
@@ -835,6 +887,58 @@ func (s *Server) filterToolsForScope(ctx context.Context, siteID string) []ToolS
 		filtered = append(filtered, spec)
 	}
 	return filtered
+}
+
+func (s *Server) authorizeControlTool(ctx context.Context, actor app.Actor, toolName, siteID, requiredScope string, allowArchived bool) (*store.Site, *mcp.CallToolResult) {
+	site, err := s.app.AuthorizeMCPControl(ctx, siteID, requiredScope, allowArchived)
+	if err == nil {
+		return site, nil
+	}
+	code := "access_denied"
+	msg := err.Error()
+	switch {
+	case errors.Is(err, app.ErrPluginNotAuthorized):
+		code = "authorization_required"
+		msg = fmt.Sprintf(
+			"authorization_required: current MCP token is not authorized for control scope %q.",
+			requiredScope,
+		)
+	case errors.Is(err, app.ErrSiteArchived):
+		code = "site_archived"
+		msg = fmt.Sprintf("site_archived: site %q is archived; operation is disabled.", siteID)
+	case errors.Is(err, app.ErrSiteRevoked):
+		code = "site_revoked"
+		msg = fmt.Sprintf("site_revoked: site %q is revoked; operation is disabled.", siteID)
+	case errors.Is(err, app.ErrAccessDenied):
+		code = "access_denied"
+		msg = app.ErrAccessDenied.Error()
+	}
+	p := s.app.EffectiveMCPPrincipal(ctx)
+	authScope := &store.ActivityAuthScope{
+		RequiredScope: requiredScope,
+		Scopes:        append([]string(nil), p.ControlScopes...),
+		AllowedRoots:  append([]string(nil), p.AllowedRoots...),
+	}
+	if p.ExpiresAt != nil {
+		authScope.ExpiresAt = *p.ExpiresAt
+	}
+	s.app.LogMCPDeniedWithDetails(ctx, actor.ClientID, actor.RequestID, "mcp."+toolName, strings.TrimSpace(siteID), "", code, &store.ActivityDetails{
+		Summary: "MCP control tool authorization denied",
+		Params: map[string]any{
+			"tool":           toolName,
+			"required_scope": requiredScope,
+		},
+		AuthScope: authScope,
+		Result: map[string]any{
+			"error_code":    code,
+			"error_message": msg,
+		},
+		HighRisk: app.IsHighRiskMCPControlScope(requiredScope),
+	})
+	return nil, &mcp.CallToolResult{
+		IsError: true,
+		Content: []mcp.Content{&mcp.TextContent{Text: msg}},
+	}
 }
 
 func (s *Server) authorizePluginTool(ctx context.Context, actor app.Actor, toolName, siteID, path, requiredScope string) ([]string, *mcp.CallToolResult) {
@@ -922,34 +1026,6 @@ func (s *Server) enrichMCPSite(ctx context.Context, st store.Site) map[string]an
 		permInfo["expires_at"] = *expiresAt
 		permInfo["expired"] = expired
 	}
-	return s.formatMCPSite(st, permInfo)
-}
-
-func (s *Server) enrichMCPSiteWithPerm(st store.Site, p store.MCPSitePermission, exists bool) map[string]any {
-	scopes := []string{}
-	roots := []string{}
-	permInfo := map[string]any{}
-	if exists {
-		expired := false
-		if p.ExpiresAt != nil && strings.TrimSpace(*p.ExpiresAt) != "" {
-			t, err := time.Parse(time.RFC3339, *p.ExpiresAt)
-			if err != nil || time.Now().UTC().After(t) {
-				expired = true
-			}
-			permInfo["expires_at"] = *p.ExpiresAt
-			permInfo["expired"] = expired
-		}
-		if !expired {
-			if p.Scopes != nil {
-				scopes = p.Scopes
-			}
-			if p.AllowedRoots != nil {
-				roots = p.AllowedRoots
-			}
-		}
-	}
-	permInfo["scopes"] = scopes
-	permInfo["allowed_roots"] = roots
 	return s.formatMCPSite(st, permInfo)
 }
 
