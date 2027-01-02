@@ -1,8 +1,24 @@
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.Json;
+using Microsoft.AspNetCore.Mvc;
+
+if (args.Contains("--healthcheck"))
+{
+    try
+    {
+        using var hc = new HttpClient { Timeout = TimeSpan.FromSeconds(2) };
+        var body = await hc.GetStringAsync("http://127.0.0.1:8080/");
+        return body.Contains("business_ok", StringComparison.Ordinal) ? 0 : 1;
+    }
+    catch
+    {
+        return 1;
+    }
+}
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Services.AddControllers();
 var app = builder.Build();
 
 var serviceName = Environment.GetEnvironmentVariable("SERVICE_NAME") ?? "lab-aspnet8";
@@ -71,6 +87,8 @@ Func<RequestDelegate, RequestDelegate>? ResolveDeployedWrapper()
     }
 }
 
+app.UseWebSockets();
+
 app.Use(next => async context =>
 {
     var wrapper = ResolveDeployedWrapper();
@@ -81,6 +99,8 @@ app.Use(next => async context =>
     }
     await next(context);
 });
+
+app.MapControllers();
 
 app.MapFallback(async (HttpContext ctx) =>
 {
@@ -96,3 +116,24 @@ app.MapFallback(async (HttpContext ctx) =>
 });
 
 app.Run("http://0.0.0.0:8080");
+return 0;
+
+[ApiController]
+[Route("mvc")]
+public sealed class LabMvcController : ControllerBase
+{
+    [HttpGet("hello")]
+    [HttpPost("hello")]
+    public IActionResult Hello()
+    {
+        var svc = Environment.GetEnvironmentVariable("SERVICE_NAME") ?? "lab-aspnet8";
+        return Ok(new
+        {
+            service = svc,
+            business_ok = true,
+            mvc = true,
+            method = Request.Method,
+            path = Request.Path.Value ?? "/mvc/hello",
+        });
+    }
+}
