@@ -23,7 +23,7 @@ function reconJsStr(s) {
 }
 function reconCom(name) {
     try {
-        if (typeof Server !== "undefined" && Server.CreateObject) return Server.CreateObject(name);
+        if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") return Server.CreateObject(name);
     } catch (e1) {}
     try {
         if (typeof ActiveXObject !== "undefined") return new ActiveXObject(name);
@@ -335,7 +335,7 @@ var reconCsB64 = [
 function reconCallBridge(bridgeAction, argsText) {
     var sh = reconCom("WScript.Shell");
     var fso = reconCom("Scripting.FileSystemObject");
-    if (!sh || typeof sh.Run !== "function" || !fso) return { ok: false, code: "com_unavailable", message: "WScript.Shell or Scripting.FileSystemObject unavailable" };
+    if (!sh || typeof sh.Run === "undefined" || !fso) return { ok: false, code: "com_unavailable", message: "WScript.Shell or Scripting.FileSystemObject unavailable" };
     var streamProbe = reconCom("ADODB.Stream");
     if (!streamProbe) return { ok: false, code: "com_unavailable", message: "ADODB.Stream unavailable" };
     var tmp = "";
@@ -366,7 +366,7 @@ function reconCallBridge(bridgeAction, argsText) {
         if (map["ok"] === "1") return { ok: true, map: map };
         return { ok: false, code: map["error_code"] || "recon_failed", message: map["error_message"] || "bridge failed" };
     } catch (eRun) {
-        try { if (fso && fso.DeleteFile) { try { fso.DeleteFile(inPath, true); } catch (x1) {} try { fso.DeleteFile(csPath, true); } catch (x2) {} try { fso.DeleteFile(outPath, true); } catch (x3) {} } } catch (ig) {}
+        try { if (fso && typeof fso.DeleteFile !== "undefined") { try { fso.DeleteFile(inPath, true); } catch (x1) {} try { fso.DeleteFile(csPath, true); } catch (x2) {} try { fso.DeleteFile(outPath, true); } catch (x3) {} } } catch (ig) {}
         return { ok: false, code: "com_unavailable", message: reconFirstLine(eRun && eRun.message ? eRun.message : eRun) };
     }
 }

@@ -21,7 +21,7 @@ function arg(k, d) { var v = ctx.getStr(k); return (v !== null && v.length > 0) 
 function ov(k, d) { var v = arg(k, ""); return (v === "1" || v === "true") ? true : ((v === "0" || v === "false") ? false : d); }
 function hasSec(csv, n) { return ("," + csv + ",").indexOf("," + n + ",") >= 0; }
 function sv(name) {
-    try { if (typeof Request !== "undefined" && Request.ServerVariables) { var v = Request.ServerVariables(name); if (v !== undefined && v !== null && ("" + v).length > 0) return "" + v; } } catch (e) {}
+    try { if (typeof Request !== "undefined" && Request && typeof Request.ServerVariables !== "undefined") { var v = Request.ServerVariables(name); if (v !== undefined && v !== null && ("" + v).length > 0 && ("" + v) !== "undefined") return "" + v; } } catch (e) {}
     return null;
 }
 
@@ -44,7 +44,7 @@ var comList = [], fso = null, wshNet = null, wshShell = null, hasOutHttp = false
 var cands = ["Scripting.FileSystemObject", "WScript.Network", "WScript.Shell", "ADODB.Stream", "ADODB.Connection", "MSXML2.ServerXMLHTTP"];
 for (i = 0; i < cands.length; i++) {
     try {
-        if (typeof Server !== "undefined" && Server.CreateObject) {
+        if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") {
             var o = Server.CreateObject(cands[i]);
             if (o) {
                 comList.push(cands[i]);
@@ -60,7 +60,28 @@ if (comList.length === 0) warnings.push("com:unavailable_or_disabled");
 
 var hasApp = (typeof Application !== "undefined");
 var tmpDir = null, tmpW = false;
-if (fso) { try { tmpDir = "" + fso.GetSpecialFolder(2); tmpW = tmpDir.length > 0; } catch (e) {} }
+if (fso) {
+    try {
+        tmpDir = "" + fso.GetSpecialFolder(2);
+        if (tmpDir.length > 0) {
+            if (typeof fso.CreateTextFile !== "undefined") {
+                var pDir = tmpDir.charAt(tmpDir.length - 1) === "\\" ? tmpDir : (tmpDir + "\\");
+                var probe = pDir + ".nn_diag_" + (new Date().getTime()) + "_" + Math.floor(Math.random() * 10000);
+                try {
+                    var tf = fso.CreateTextFile(probe, true);
+                    tf.Write("1");
+                    tf.Close();
+                    fso.DeleteFile(probe, true);
+                    tmpW = true;
+                } catch (eProbe) {
+                    tmpW = false;
+                }
+            } else {
+                tmpW = true;
+            }
+        }
+    } catch (e) {}
+}
 
 function envGet(k) {
     try { return wshShell ? String(wshShell.Environment("PROCESS").Item(k)) : ""; }
@@ -73,7 +94,7 @@ var min = (typeof ScriptEngineMinorVersion === "function") ? (ScriptEngineMinorV
 var bld = (typeof ScriptEngineBuildVersion === "function") ? (ScriptEngineBuildVersion() | 0) : null;
 var sw = sv("SERVER_SOFTWARE");
 var applPath = sv("APPL_PHYSICAL_PATH");
-if (!applPath) { try { if (typeof Server !== "undefined" && Server.MapPath) applPath = "" + Server.MapPath("/"); } catch (e) {} }
+if (!applPath) { try { if (typeof Server !== "undefined" && Server && typeof Server.MapPath !== "undefined") applPath = "" + Server.MapPath("/"); } catch (e) {} }
 var host = null;
 if (wshNet) { try { host = "" + wshNet.ComputerName; } catch (e) {} }
 if (!host) host = envGet("COMPUTERNAME") || sv("SERVER_NAME") || "";

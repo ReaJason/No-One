@@ -59,9 +59,13 @@ function nnepBytesToStr(b, off, len) {
     return s;
 }
 
+var NNEP_CP1252_DEC = {8364:128,8218:130,402:131,8222:132,8230:133,8224:134,8225:135,710:136,8240:137,352:138,8249:139,338:140,381:142,8216:145,8217:146,8220:147,8221:148,8226:149,8211:150,8212:151,732:152,8482:153,353:154,8250:155,339:156,382:158,376:159};
 function nnepRawStrToBytes(s) {
-    var out = [], i;
-    for (i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff;
+    var out = [], i, c;
+    for (i = 0; i < s.length; i++) {
+        c = s.charCodeAt(i);
+        out[i] = c > 255 ? (NNEP_CP1252_DEC[c] || (c & 0xff)) : c;
+    }
     return out;
 }
 
@@ -552,7 +556,7 @@ function nnepAspBinToBytes(bin) {
 }
 
 function nnepAspBytesToBin(arr) {
-    if (typeof Server === "undefined" || !Server.CreateObject) return arr;
+    if (typeof Server === "undefined" || !Server || typeof Server.CreateObject === "undefined") return arr;
     var st = Server.CreateObject("ADODB.Stream");
     st.Type = 2; st.Charset = "iso-8859-1"; st.Open();
     st.WriteText(nnepBytesToRawStr(arr, 0, arr.length));
