@@ -499,6 +499,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"POST /api/reverse-tunnels/{id}/start":                            {http.MethodPost, "/api/reverse-tunnels/missing-rtun/start", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/reverse-tunnels/{id}/stop":                             {http.MethodPost, "/api/reverse-tunnels/missing-rtun/stop", "", "", http.StatusNotFound, "not_found"},
 		"POST /api/mcp/start":                                             {http.MethodPost, "/api/mcp/start", `{"address":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "mcp_start_failed"},
+		"PUT /api/mcp/settings":                                           {http.MethodPut, "/api/mcp/settings", `{"listen_addr":"0.0.0.0:18765"}`, "application/json", http.StatusBadRequest, "invalid_input"},
 		"PATCH /api/mcp/key":                                              {http.MethodPatch, "/api/mcp/key", `{"status":"disabled"}`, "application/json", http.StatusPreconditionFailed, "mcp_key_not_configured"},
 		"PUT /api/mcp/permissions/{siteId}":                               {http.MethodPut, "/api/mcp/permissions/missing-site", `{"scopes":["file:read"]}`, "application/json", http.StatusNotFound, "not_found"},
 		"DELETE /api/mcp/permissions/{siteId}":                            {http.MethodDelete, "/api/mcp/permissions/missing-site", "", "", http.StatusNotFound, "not_found"},
@@ -529,6 +530,7 @@ func TestAllAPIRoutesReturnStructuredErrorCodes(t *testing.T) {
 		"GET /api/tunnel/metrics":          true,
 		"GET /api/reverse-tunnels":         true,
 		"GET /api/mcp/status":              true,
+		"GET /api/mcp/settings":            true,
 		"POST /api/mcp/stop":               true,
 		"GET /api/mcp/key":                 true,
 		"POST /api/mcp/key/rotate":         true,
@@ -1508,6 +1510,12 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 				t.Fatalf("POST /api/mcp/start status = %d: %s", rec.Code, rec.Body.String())
 			}
 		},
+		"PUT /api/mcp/settings": func() {
+			rec := send(http.MethodPut, "/api/mcp/settings", []byte(`{"listen_addr":"127.0.0.1:18765","auto_start":true,"allow_container_hosts":false,"allowed_hosts":[],"allowed_origins":[],"allow_non_loopback_bind":false}`), "application/json")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("PUT /api/mcp/settings status = %d: %s", rec.Code, rec.Body.String())
+			}
+		},
 		"POST /api/mcp/stop": func() {
 			rec := send(http.MethodPost, "/api/mcp/stop", nil, "")
 			if rec.Code != http.StatusOK {
@@ -1734,6 +1742,7 @@ func TestAllAuditedAPIRoutesRecordActivity(t *testing.T) {
 		"POST /api/reverse-tunnels/{id}/start",
 		"POST /api/reverse-tunnels/{id}/stop",
 		"DELETE /api/reverse-tunnels/{id}",
+		"PUT /api/mcp/settings",
 		"POST /api/mcp/start",
 		"POST /api/mcp/stop",
 		"POST /api/mcp/key/rotate",

@@ -16,11 +16,21 @@ export interface MCPToolInfo {
   required_scope?: string;
 }
 
+export interface MCPNetworkSettings {
+  listen_addr: string;
+  auto_start: boolean;
+  allow_container_hosts: boolean;
+  allowed_hosts: string[];
+  allowed_origins: string[];
+  allow_non_loopback_bind: boolean;
+}
+
 export interface MCPStatus {
   running: boolean;
   address: string;
   url: string;
   configured_addr?: string;
+  network_settings?: MCPNetworkSettings;
   tools?: MCPToolInfo[];
 }
 

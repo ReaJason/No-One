@@ -116,6 +116,7 @@ const KNOWN_SPECIFIC_ACTIONS = [
   'workspace.export_db',
   'activity.export',
   'settings.opsec.update',
+  'settings.mcp_network.update',
 ];
 
 export function isHighRiskActivity(entry: ActivityEntry): boolean {

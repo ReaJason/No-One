@@ -139,6 +139,16 @@ func run() error {
 	headless := flag.Bool("headless", defaultHeadless, "Run loopback HTTP server without opening a native desktop window or system browser")
 	flag.Parse()
 
+	var mcpAddrFlagSet, mcpAutoStartFlagSet bool
+	flag.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "mcp-addr":
+			mcpAddrFlagSet = true
+		case "mcp-auto-start":
+			mcpAutoStartFlagSet = true
+		}
+	})
+
 	if *showVersion {
 		if commit := buildinfo.EffectiveCommit(); commit != "" {
 			fmt.Printf("noone %s (%s)\n", buildinfo.EffectiveVersion(), commit)
@@ -196,11 +206,26 @@ func run() error {
 	}
 	defer appSvc.Close()
 
+	netCfg, _ := appSvc.GetMCPNetworkSettings(context.Background())
 	mcpSrv := mcpserver.New(appSvc)
-	mcpSrv.SetConfiguredAddr(*mcpAddr)
-	if *mcpAutoStart {
-		if st, err := mcpSrv.Start(*mcpAddr); err != nil {
-			log.Printf("warning: auto-start mcp server on %s failed: %v", *mcpAddr, err)
+	mcpSrv.SetNetworkSettings(netCfg)
+
+	effectiveMCPAddr := netCfg.ListenAddr
+	if mcpAddrFlagSet {
+		effectiveMCPAddr = *mcpAddr
+	}
+	if strings.TrimSpace(effectiveMCPAddr) == "" {
+		effectiveMCPAddr = "127.0.0.1:18765"
+	}
+	effectiveMCPAutoStart := netCfg.AutoStart
+	if mcpAutoStartFlagSet {
+		effectiveMCPAutoStart = *mcpAutoStart
+	}
+
+	mcpSrv.SetConfiguredAddr(effectiveMCPAddr)
+	if effectiveMCPAutoStart {
+		if st, err := mcpSrv.Start(effectiveMCPAddr); err != nil {
+			log.Printf("warning: auto-start mcp server on %s failed: %v", effectiveMCPAddr, err)
 		} else {
 			log.Printf("MCP Streamable HTTP listening on %s", st.URL)
 		}

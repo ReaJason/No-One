@@ -113,8 +113,20 @@ type Server struct {
 	registeredAPIPort int
 }
 
+func parseAddrPort(addr string) int {
+	_, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return 0
+	}
+	return port
+}
+
 func parseLoopbackAddrPort(addr string) int {
-	host, portStr, err := net.SplitHostPort(strings.TrimSpace(addr))
+	host, _, err := net.SplitHostPort(strings.TrimSpace(addr))
 	if err != nil {
 		return 0
 	}
@@ -124,11 +136,7 @@ func parseLoopbackAddrPort(addr string) int {
 			return 0
 		}
 	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port < 1 || port > 65535 {
-		return 0
-	}
-	return port
+	return parseAddrPort(addr)
 }
 
 func parseLoopbackURLPort(raw string) int {
@@ -159,7 +167,7 @@ func NewWithToken(appSvc *app.Service, mcpSrv *mcpserver.Server, staticFS fs.FS,
 			if !st.Running {
 				return nil
 			}
-			if port := parseLoopbackAddrPort(st.Address); port > 0 {
+			if port := parseAddrPort(st.Address); port > 0 {
 				return []int{port}
 			}
 			return nil
