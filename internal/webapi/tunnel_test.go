@@ -239,6 +239,183 @@ func TestTunnelSettingsPolicyProxiesAndMetricsWebAPI(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("delete proxy status = %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// 4. AllowedListenHosts settings validation & round-trip + TunnelProxy auth/URL/owner_token_id round-trip.
+	rec = doTunnelJSON(t, h, token, http.MethodPut, "/api/tunnel/settings", map[string]any{
+		"default_connect_timeout_ms": 12000,
+		"default_idle_timeout_ms":    240000,
+		"max_hop_depth":              2,
+		"global_max_streams":         256,
+		"auto_upgrade_site_proxy":    false,
+		"drain_timeout_ms":           15000,
+		"allowed_listen_hosts":       []string{"host.docker.internal"},
+	})
+	if rec.Code != http.StatusBadRequest || decodeAPIError(t, rec).ErrorCode != "invalid_input" {
+		t.Fatalf("invalid hostname in allowed_listen_hosts got %d %s, want 400 invalid_input", rec.Code, rec.Body.String())
+	}
+
+	rec = doTunnelJSON(t, h, token, http.MethodPut, "/api/tunnel/settings", map[string]any{
+		"default_connect_timeout_ms": 12000,
+		"default_idle_timeout_ms":    240000,
+		"max_hop_depth":              2,
+		"global_max_streams":         256,
+		"auto_upgrade_site_proxy":    false,
+		"drain_timeout_ms":           15000,
+		"allowed_listen_hosts":       []string{"10.0.0.0/8"},
+	})
+	if rec.Code != http.StatusBadRequest || decodeAPIError(t, rec).ErrorCode != "invalid_input" {
+		t.Fatalf("invalid CIDR in allowed_listen_hosts got %d %s, want 400 invalid_input", rec.Code, rec.Body.String())
+	}
+
+	rec = doTunnelJSON(t, h, token, http.MethodPut, "/api/tunnel/settings", map[string]any{
+		"default_connect_timeout_ms": 12000,
+		"default_idle_timeout_ms":    240000,
+		"max_hop_depth":              2,
+		"global_max_streams":         256,
+		"auto_upgrade_site_proxy":    false,
+		"drain_timeout_ms":           15000,
+		"allowed_listen_hosts":       []string{" 127.0.0.2 ", "127.0.0.1", "FD00::1"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/tunnel/settings with allowed_listen_hosts status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var putAllowedResp struct {
+		Settings store.TunnelSettings `json:"settings"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &putAllowedResp); err != nil {
+		t.Fatalf("decode updated tunnel settings: %v", err)
+	}
+	if len(putAllowedResp.Settings.AllowedListenHosts) != 2 ||
+		putAllowedResp.Settings.AllowedListenHosts[0] != "127.0.0.2" ||
+		putAllowedResp.Settings.AllowedListenHosts[1] != "fd00::1" {
+		t.Fatalf("unexpected normalized allowed_listen_hosts: %#v", putAllowedResp.Settings.AllowedListenHosts)
+	}
+
+	rec = doTunnelJSON(t, h, token, http.MethodGet, "/api/tunnel/settings", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tunnel/settings after allowlist update status = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &getSettingsResp); err != nil {
+		t.Fatalf("decode GET tunnel settings: %v", err)
+	}
+	if len(getSettingsResp.Settings.AllowedListenHosts) != 2 ||
+		getSettingsResp.Settings.AllowedListenHosts[0] != "127.0.0.2" ||
+		getSettingsResp.Settings.AllowedListenHosts[1] != "fd00::1" {
+		t.Fatalf("GET allowed_listen_hosts = %#v, want [127.0.0.2 fd00::1]", getSettingsResp.Settings.AllowedListenHosts)
+	}
+
+	// Loopback proxy with generate_auth=true & auto_start=true returns plaintext credentials and computed URLs.
+	rec = doTunnelJSON(t, h, token, http.MethodPost, "/api/tunnel-proxies", map[string]any{
+		"name":           "LoopbackGenAuth",
+		"outlet_site_id": outlet.ID,
+		"listen_port":    0,
+		"auto_start":     true,
+		"generate_auth":  true,
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/tunnel-proxies generate_auth status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var genAuthResp struct {
+		Proxy app.TunnelProxyView `json:"proxy"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &genAuthResp); err != nil {
+		t.Fatalf("decode genAuth proxy: %v", err)
+	}
+	if !genAuthResp.Proxy.Running || genAuthResp.Proxy.BoundPort == 0 ||
+		!strings.HasPrefix(genAuthResp.Proxy.ProxyUsername, "noone_") ||
+		len(genAuthResp.Proxy.ProxyPassword) != 32 ||
+		genAuthResp.Proxy.ListenAddr == "" ||
+		!strings.HasPrefix(genAuthResp.Proxy.SOCKS5URL, "socks5h://"+genAuthResp.Proxy.ProxyUsername+":"+genAuthResp.Proxy.ProxyPassword+"@127.0.0.1:") ||
+		!strings.HasPrefix(genAuthResp.Proxy.HTTPProxyURL, "http://"+genAuthResp.Proxy.ProxyUsername+":"+genAuthResp.Proxy.ProxyPassword+"@127.0.0.1:") {
+		t.Fatalf("unexpected generated auth proxy response: %+v", genAuthResp.Proxy)
+	}
+
+	// Unlisted non-loopback IP still rejected with 400 invalid_input.
+	rec = doTunnelJSON(t, h, token, http.MethodPost, "/api/tunnel-proxies", map[string]any{
+		"name":           "UnlistedBridge",
+		"outlet_site_id": outlet.ID,
+		"listen_host":    "172.17.0.1",
+		"listen_port":    10880,
+		"auto_start":     false,
+	})
+	if rec.Code != http.StatusBadRequest || decodeAPIError(t, rec).ErrorCode != "invalid_input" {
+		t.Fatalf("unlisted non-loopback host got %d %s, want 400 invalid_input", rec.Code, rec.Body.String())
+	}
+
+	// Allowlisted non-loopback IP (127.0.0.2) auto-generates credentials and preserves owner_token_id & credentials on PUT.
+	rec = doTunnelJSON(t, h, token, http.MethodPost, "/api/tunnel-proxies", map[string]any{
+		"name":           "BridgeProxyV4",
+		"outlet_site_id": outlet.ID,
+		"listen_host":    "127.0.0.2",
+		"listen_port":    10880,
+		"auto_start":     false,
+		"owner_token_id": "tok_webapi_1",
+	})
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST allowlisted bridge proxy status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var bridgeResp struct {
+		Proxy app.TunnelProxyView `json:"proxy"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &bridgeResp); err != nil {
+		t.Fatalf("decode bridge proxy: %v", err)
+	}
+	if !strings.HasPrefix(bridgeResp.Proxy.ProxyUsername, "noone_") ||
+		len(bridgeResp.Proxy.ProxyPassword) != 32 ||
+		bridgeResp.Proxy.OwnerTokenID != "tok_webapi_1" ||
+		bridgeResp.Proxy.ListenAddr != "127.0.0.2:10880" ||
+		bridgeResp.Proxy.SOCKS5URL != "socks5h://"+bridgeResp.Proxy.ProxyUsername+":"+bridgeResp.Proxy.ProxyPassword+"@127.0.0.2:10880" ||
+		bridgeResp.Proxy.HTTPProxyURL != "http://"+bridgeResp.Proxy.ProxyUsername+":"+bridgeResp.Proxy.ProxyPassword+"@127.0.0.2:10880" {
+		t.Fatalf("unexpected allowlisted bridge proxy response: %+v", bridgeResp.Proxy)
+	}
+
+	// PUT omitting credentials and owner_token_id preserves both.
+	rec = doTunnelJSON(t, h, token, http.MethodPut, "/api/tunnel-proxies/"+bridgeResp.Proxy.ID, map[string]any{
+		"name":           "BridgeProxyV4Renamed",
+		"outlet_site_id": outlet.ID,
+		"listen_host":    "127.0.0.2",
+		"listen_port":    10881,
+		"auto_start":     false,
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT allowlisted bridge proxy status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var updBridgeResp struct {
+		Proxy app.TunnelProxyView `json:"proxy"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &updBridgeResp); err != nil {
+		t.Fatalf("decode updated bridge proxy: %v", err)
+	}
+	if updBridgeResp.Proxy.ProxyUsername != bridgeResp.Proxy.ProxyUsername ||
+		updBridgeResp.Proxy.ProxyPassword != bridgeResp.Proxy.ProxyPassword ||
+		updBridgeResp.Proxy.OwnerTokenID != "tok_webapi_1" ||
+		updBridgeResp.Proxy.ListenAddr != "127.0.0.2:10881" {
+		t.Fatalf("PUT did not preserve credentials/owner_token_id: got %+v, want user=%q pass=%q",
+			updBridgeResp.Proxy, bridgeResp.Proxy.ProxyUsername, bridgeResp.Proxy.ProxyPassword)
+	}
+
+	// GET /api/tunnel-proxies returns all plaintext credentials and URLs verbatim.
+	rec = doTunnelJSON(t, h, token, http.MethodGet, "/api/tunnel-proxies", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/tunnel-proxies status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var listResp struct {
+		Proxies []app.TunnelProxyView `json:"proxies"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode GET /api/tunnel-proxies: %v", err)
+	}
+	if len(listResp.Proxies) != 2 {
+		t.Fatalf("GET /api/tunnel-proxies len = %d, want 2: %+v", len(listResp.Proxies), listResp.Proxies)
+	}
+
+	// Clean up test proxies.
+	for _, pid := range []string{genAuthResp.Proxy.ID, bridgeResp.Proxy.ID} {
+		rec = doTunnelJSON(t, h, token, http.MethodDelete, "/api/tunnel-proxies/"+pid, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("DELETE /api/tunnel-proxies/%s status = %d: %s", pid, rec.Code, rec.Body.String())
+		}
+	}
 }
 
 func TestSiteProxyValidationDraftUpgradeAndDotNetOptions(t *testing.T) {
