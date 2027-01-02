@@ -1260,6 +1260,7 @@ func TestReleaseWorkflowVerifyCIGuardrail(t *testing.T) {
 			ghOutput := filepath.Join(t.TempDir(), "github_output")
 			cmd := exec.Command("bash", "-c", script)
 			cmd.Env = append(os.Environ(),
+				"BASH_ENV=",
 				"PATH="+mockBin+string(os.PathListSeparator)+os.Getenv("PATH"),
 				"GITHUB_REPOSITORY=ReaJason/No-One",
 				"TARGET_SHA=deadbeef",

@@ -526,7 +526,12 @@ test('External containerized AI agent MCP container bridge, attenuated sub-token
   await expect(workerRow).toBeVisible();
   await expect(workerRow).toContainText('worker-container-1');
   await expect(workerRow).toContainText('← Container-Orchestrator');
-  await expect(page.getByTestId(`mcp-token-plaintext-${workerTokenId}`)).toHaveText(workerToken);
+  const workerPlaintext = page.getByTestId(`mcp-token-plaintext-${workerTokenId}`);
+  await expect(workerPlaintext).toHaveText(workerToken);
+  const workerPlaintextBox = await workerPlaintext.boundingBox();
+  expect(workerPlaintextBox).not.toBeNull();
+  expect(workerPlaintextBox!.width).toBeGreaterThanOrEqual(180);
+  expect(workerPlaintextBox!.height).toBeLessThanOrEqual(80);
 
   const tokenRows = tokensSection.locator('[data-testid^="mcp-token-row-"]');
   await expect(tokenRows).toHaveCount(2);

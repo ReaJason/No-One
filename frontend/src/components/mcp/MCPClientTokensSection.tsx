@@ -555,7 +555,7 @@ export const MCPClientTokensSection: React.FC<Props> = ({
                     <TableCell>
                       <div className="flex items-center gap-2">
                         <code
-                          className="max-w-64 font-mono text-2xs break-all text-foreground select-all"
+                          className="min-w-56 max-w-72 font-mono text-2xs leading-relaxed break-all text-foreground select-all"
                           data-testid={`mcp-token-plaintext-${tok.id}`}
                         >
                           {tok.token || '-'}
@@ -634,7 +634,7 @@ export const MCPClientTokensSection: React.FC<Props> = ({
                           </Badge>
                         </div>
                         {(tok.allowed_roots?.length || 0) > 0 && (
-                          <code className="font-mono text-2xs break-all text-muted-foreground">
+                          <code className="min-w-36 max-w-56 font-mono text-2xs break-all text-muted-foreground">
                             {tok.allowed_roots.join(', ')}
                           </code>
                         )}
