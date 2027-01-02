@@ -418,10 +418,36 @@ e2e-javagen *args:
 lab-up mode="--up-only":
     NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- ./scripts/deploy-lab.sh "$1"
 
+# 启动 Tier 0 常驻扩展 Docker 靶场（含 JDK 8、Node ESM、PG/MySQL、内网双跳、认证代理、mTLS/严格网关与 Linux 审计靶标）
+[group('lab')]
+lab-tier0-up mode="--up-only":
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- ./scripts/deploy-lab.sh --tier0 "$1"
+
 # 停止并移除四语言 Docker 靶场容器
 [group('lab')]
 lab-down:
     NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- docker compose -f lab/compose.yaml down
+
+# 停止并移除全部 Tier 0 Docker 靶场容器
+[group('lab')]
+lab-tier0-down:
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- docker compose -f lab/compose.yaml --profile tier0 --profile mssql-x64 down
+
+# 幂等重置 Tier 0 靶场（支持 scope=all|files|databases|containers|windows）
+[group('lab')]
+lab-tier0-reset scope="all":
+    NOONE_LAB_LOCK_HELD=1 python3 -I scripts/with_lab_lock.py -- python3 -I scripts/lab_deployer.py reset --scope "$1"
+
+# 启动或调用本机回环 QA 投递服务 lab-deployer（默认 serve --host 127.0.0.1 --port 28080）
+[group('lab')]
+lab-deployer *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ $# -eq 0 ]; then
+        exec python3 -I scripts/lab_deployer.py serve
+    else
+        exec python3 -I scripts/lab_deployer.py "$@"
+    fi
 
 # 重置四语言靶场沙箱数据
 [group('lab')]
@@ -447,6 +473,11 @@ windows-lab-provision *args:
 [group('lab')]
 windows-lab-prepare *args:
     python3 scripts/windows-lab/lab.py prepare "$@"
+
+# 创建包含 Classic ASP (x64/x86) 与 WebForms/WebSocket 的 Tier 0 Windows 站点并生成 tier0-manifest.json
+[group('lab')]
+windows-lab-prepare-tier0 *args:
+    python3 scripts/windows-lab/lab.py prepare --tier0 "$@"
 
 # 向指定的 Windows 实验站点部署生成的 ASHX 或 ASP.NET Core 中间件
 [group('lab')]
