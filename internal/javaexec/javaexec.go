@@ -8,12 +8,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"path"
 	"strings"
 	"unicode"
 	"unicode/utf8"
 
 	"noone/internal/javaclass"
+	"noone/internal/pathguard"
 	"noone/internal/pluginclient"
 )
 
@@ -370,174 +370,10 @@ func IsSharedLibraryOrPathLike(candidate string) bool {
 // covering POSIX absolute paths (case-sensitive), Windows drive paths (case-insensitive),
 // and Windows UNC shares (case-insensitive). Returns *Error{Code: "path_not_allowed"} on violation.
 func CheckAllowedRoots(targetPath string, allowedRoots []string) error {
-	if len(allowedRoots) == 0 {
-		return nil
+	if err := pathguard.CheckAllowedRoots(targetPath, allowedRoots); err != nil {
+		return &Error{Code: "path_not_allowed", Message: "path outside allowed_roots: " + err.Error()}
 	}
-	if hasASCIIControlChar(targetPath) {
-		return &Error{Code: "path_not_allowed", Message: "path outside allowed_roots: control characters are not allowed"}
-	}
-	trimmedTarget := strings.TrimSpace(targetPath)
-	if trimmedTarget == "" {
-		return &Error{Code: "path_not_allowed", Message: "path outside allowed_roots: empty path"}
-	}
-	normTargetRaw := stripExtendedWinPrefix(trimmedTarget)
-
-	for _, rawRoot := range allowedRoots {
-		if hasASCIIControlChar(rawRoot) {
-			continue
-		}
-		trimmedRoot := strings.TrimSpace(rawRoot)
-		if trimmedRoot == "" {
-			continue
-		}
-		normRootRaw := stripExtendedWinPrefix(trimmedRoot)
-		switch {
-		case isWindowsUNCRaw(normRootRaw):
-			rootUNC, ok := normalizeUNCPath(normRootRaw)
-			if !ok {
-				continue
-			}
-			candUNC, ok := normalizeUNCPath(normTargetRaw)
-			if !ok {
-				continue
-			}
-			if candUNC == rootUNC || strings.HasPrefix(candUNC, rootUNC+"/") {
-				return nil
-			}
-		case isWindowsDriveRootOrAbs(normRootRaw, true):
-			rootWin, ok := normalizeWinDrivePath(normRootRaw, true)
-			if !ok {
-				continue
-			}
-			candWin, ok := normalizeWinDrivePath(normTargetRaw, false)
-			if !ok {
-				continue
-			}
-			if candWin == rootWin {
-				return nil
-			}
-			prefix := rootWin
-			if !strings.HasSuffix(prefix, "/") {
-				prefix += "/"
-			}
-			if strings.HasPrefix(candWin, prefix) {
-				return nil
-			}
-		case strings.HasPrefix(normRootRaw, "/"):
-			if isWindowsUNCRaw(normTargetRaw) || isWindowsDrivePrefix(normTargetRaw) {
-				continue
-			}
-			posixTarget := strings.ReplaceAll(normTargetRaw, `\`, "/")
-			if !strings.HasPrefix(posixTarget, "/") {
-				continue
-			}
-			cleanRoot := path.Clean(strings.ReplaceAll(normRootRaw, `\`, "/"))
-			cleanTarget := path.Clean(posixTarget)
-			if cleanTarget == cleanRoot {
-				return nil
-			}
-			prefix := cleanRoot
-			if !strings.HasSuffix(prefix, "/") {
-				prefix += "/"
-			}
-			if strings.HasPrefix(cleanTarget, prefix) {
-				return nil
-			}
-		}
-	}
-	return &Error{Code: "path_not_allowed", Message: "path outside allowed_roots: " + trimmedTarget}
-}
-
-func hasASCIIControlChar(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] <= 0x1f || s[i] == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
-func stripExtendedWinPrefix(p string) string {
-	if len(p) >= 8 && (strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `//?/`)) && strings.EqualFold(p[4:8], `UNC\`) {
-		return `\\` + p[8:]
-	}
-	if len(p) >= 8 && (strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `//?/`)) && strings.EqualFold(p[4:8], `UNC/`) {
-		return `\\` + p[8:]
-	}
-	if len(p) >= 6 && (strings.HasPrefix(p, `\\?\`) || strings.HasPrefix(p, `//?/`)) && isWindowsDrivePrefix(p[4:]) {
-		return p[4:]
-	}
-	return p
-}
-
-func isWindowsUNCRaw(p string) bool {
-	return strings.HasPrefix(p, `\\`)
-}
-
-func isWindowsDrivePrefix(p string) bool {
-	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
-}
-
-func isWindowsDriveRootOrAbs(p string, allowBareDrive bool) bool {
-	if !isWindowsDrivePrefix(p) {
-		return false
-	}
-	if len(p) == 2 {
-		return allowBareDrive
-	}
-	return p[2] == '\\' || p[2] == '/'
-}
-
-func normalizeWinDrivePath(p string, allowBareDrive bool) (string, bool) {
-	if !isWindowsDriveRootOrAbs(p, allowBareDrive) {
-		return "", false
-	}
-	drive := strings.ToLower(p[:2])
-	rest := ""
-	if len(p) > 2 {
-		rest = strings.ReplaceAll(p[2:], `\`, "/")
-	}
-	cleaned := path.Clean("/" + rest)
-	return drive + strings.ToLower(cleaned), true
-}
-
-func normalizeUNCPath(p string) (string, bool) {
-	if !strings.HasPrefix(p, `\\`) && !strings.HasPrefix(p, `//`) {
-		return "", false
-	}
-	norm := strings.ReplaceAll(p[2:], `\`, "/")
-	if strings.HasPrefix(norm, "/") {
-		return "", false
-	}
-	parts := strings.SplitN(norm, "/", 3)
-	if len(parts) < 2 {
-		return "", false
-	}
-	server := strings.ToLower(strings.TrimSpace(parts[0]))
-	share := strings.ToLower(strings.TrimSpace(parts[1]))
-	if server == "" || server == "." || server == ".." || share == "" || share == "." || share == ".." {
-		return "", false
-	}
-	var segs []string
-	if len(parts) == 3 && parts[2] != "" {
-		for seg := range strings.SplitSeq(parts[2], "/") {
-			if seg == "" || seg == "." {
-				continue
-			}
-			if seg == ".." {
-				if len(segs) == 0 {
-					return "", false
-				}
-				segs = segs[:len(segs)-1]
-				continue
-			}
-			segs = append(segs, strings.ToLower(seg))
-		}
-	}
-	if len(segs) == 0 {
-		return "//" + server + "/" + share, true
-	}
-	return "//" + server + "/" + share + "/" + strings.Join(segs, "/"), true
+	return nil
 }
 
 func RecommendedTargetRelease(classMajor int) int {

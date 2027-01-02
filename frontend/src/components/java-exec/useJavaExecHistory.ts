@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import type { JavaWorkbenchHistoryItem } from '@/components/workbench/JavaWorkbenchShell';
 import { usePendingAction } from '@/hooks/usePendingAction';
 import type { TranslateFn, useI18n } from '@/lib/i18n';
@@ -56,7 +56,7 @@ export function useJavaExecHistory({
           setHistoryEntries(res.entries ?? []);
         } catch (err) {
           if (mountedRef.current) {
-            onError(formatErrorMessage(classifyError(err, locale), locale));
+            onError(formatErrorHint(err, locale, { context: 'java_exec' }));
           }
         }
       });

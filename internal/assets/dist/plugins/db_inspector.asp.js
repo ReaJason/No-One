@@ -311,7 +311,7 @@ function parseConnStrFields(cs, c) {
 
 function createCom(progId) {
     try {
-        if (typeof Server !== "undefined" && Server.CreateObject) { return Server.CreateObject(progId); }
+        if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") { return Server.CreateObject(progId); }
     } catch (e1) {}
     try {
         if (typeof ActiveXObject !== "undefined") { return new ActiveXObject(progId); }
@@ -366,7 +366,7 @@ try {
                 var val = null;
                 try {
                     if (typeof coll === "function") { val = coll(key); }
-                    else if (coll.Item) { val = coll.Item(key); }
+                    else if (typeof coll.Item !== "undefined") { val = coll(key); }
                     else { val = coll[key]; }
                 } catch (eGet) {}
                 if (typeof val === "string") {
@@ -401,7 +401,7 @@ try {
             try {
                 var osVal = "";
                 if (typeof env === "function") { osVal = "" + env("OS"); }
-                else if (env && env.Item) { osVal = "" + env.Item("OS"); }
+                else if (env && typeof env.Item !== "undefined") { osVal = "" + env("OS"); }
                 if (osVal.length > 0 && osVal !== "undefined") { envOs = osVal; }
             } catch (eOs) {}
             if (typeof Enumerator !== "undefined") {
@@ -433,18 +433,18 @@ try {
     var fso = null;
     try {
         fso = createCom("Scripting.FileSystemObject");
-        if (fso && typeof fso.FolderExists === "function") {
+        if (fso && typeof fso.FolderExists !== "undefined") {
             var scanRoots = [];
             var ri;
             if (roots.length > 0) {
                 for (ri = 0; ri < roots.length; ri++) {
-                    if (fso.FolderExists(roots[ri]) || (typeof fso.FileExists === "function" && fso.FileExists(roots[ri]))) {
+                    if (fso.FolderExists(roots[ri]) || (typeof fso.FileExists !== "undefined" && fso.FileExists(roots[ri]))) {
                         scanRoots.push(roots[ri]);
                     }
                 }
             } else {
                 try {
-                    if (typeof Server !== "undefined" && Server.MapPath) {
+                    if (typeof Server !== "undefined" && Server && typeof Server.MapPath !== "undefined") {
                         var webRoot = "" + Server.MapPath("/");
                         if (webRoot.length > 0 && fso.FolderExists(webRoot)) { scanRoots.push(webRoot); }
                     }
@@ -509,10 +509,12 @@ try {
                     }
                 }
                 if (hdr.length < 18) { return false; }
-                if (hdr.substring(0, 15) !== "SQLite format 3" || (hdr.charCodeAt(15) & 0xFF) !== 0) {
+                var cp1252 = {8364:128,8218:130,402:131,8222:132,8230:133,8224:134,8225:135,710:136,8240:137,352:138,8249:139,338:140,381:142,8216:145,8217:146,8220:147,8221:148,8226:149,8211:150,8212:151,732:152,8482:153,353:154,8250:155,339:156,382:158,376:159};
+                var rawByte = function (idx) { var c = hdr.charCodeAt(idx); return c > 255 ? (cp1252[c] || (c & 0xFF)) : c; };
+                if (hdr.substring(0, 15) !== "SQLite format 3" || rawByte(15) !== 0) {
                     return false;
                 }
-                var pageSize = ((hdr.charCodeAt(16) & 0xFF) << 8) | (hdr.charCodeAt(17) & 0xFF);
+                var pageSize = (rawByte(16) << 8) | rawByte(17);
                 return pageSize === 1 || (pageSize >= 512 && (pageSize & (pageSize - 1)) === 0);
             };
 
@@ -679,7 +681,7 @@ try {
             };
 
             for (ri = 0; ri < scanRoots.length && scanned < maxFiles && visitedEntries < maxVisited; ri++) {
-                if (typeof fso.FileExists === "function" && fso.FileExists(scanRoots[ri])) {
+                if (typeof fso.FileExists !== "undefined" && fso.FileExists(scanRoots[ri])) {
                     visitedEntries++;
                     inspectAspFile(fso.GetFile(scanRoots[ri]));
                 } else if (fso.FolderExists(scanRoots[ri])) {

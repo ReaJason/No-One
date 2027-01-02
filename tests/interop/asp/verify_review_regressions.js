@@ -5,9 +5,9 @@ const path = require('path');
 const vm = require('vm');
 
 const root = path.join(__dirname, '..', '..', '..');
-const raw = fs.readFileSync(path.join(root, 'connectors', 'asp', 'NoOneConnector.asp'), 'utf8');
+const raw = fs.readFileSync(path.join(root, 'runtimes', 'connectors', 'asp', 'NoOneConnector.asp'), 'utf8');
 const generatedPath = process.env.NOONE_ASP_GENERATED_SOURCE || '';
-const diagSource = fs.readFileSync(path.join(root, 'plugins', 'diag_sys_info', 'asp', 'diag_sys_info.asp.js'), 'utf8');
+const diagSource = fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'diag_sys_info', 'asp', 'diag_sys_info.asp.js'), 'utf8');
 const vectorPath = process.argv[2] || path.join(root, 'tests', 'interop', 'vectors.json');
 const vectors = JSON.parse(fs.readFileSync(vectorPath, 'utf8'));
 const hex = value => Array.from(Buffer.from(value, 'hex'));

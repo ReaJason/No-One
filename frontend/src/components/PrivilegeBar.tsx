@@ -10,7 +10,8 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { formatErrorHint } from '@/api';
+import { classifyError, formatErrorMessage } from '@/api';
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
 import { PrivilegeBadge } from '@/components/PrivilegeBadge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -93,7 +94,7 @@ function AttemptRow({ attempt }: { attempt: PrivilegeChainAttempt }) {
 }
 
 export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const allowFileDrop = controller.preferences.allow_file_drop;
   const selectedChains = controller.preferences.selected_chains;
@@ -333,28 +334,41 @@ export const PrivilegeBar: React.FC<Props> = ({ controller, embedded }) => {
         </div>
       </div>
 
-      {(controller.error || view?.last_error_code || view?.last_error_message) && (
-        <div
-          role="alert"
-          data-testid="privilege-error"
-          className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2 py-2 text-xs text-destructive"
-        >
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-1 size-4 shrink-0" />
-          <div className="min-w-0 flex-1 break-words">
-            {controller.error ? (
-              formatErrorHint(controller.error)
-            ) : (
-              <>
-                {view?.last_error_code && (
-                  <span className="font-mono font-semibold">{view.last_error_code}</span>
+      {(controller.error || view?.last_error_code || view?.last_error_message) &&
+        (() => {
+          const classified = controller.error
+            ? classifyError(controller.error, locale, { context: 'privilege' })
+            : classifyError(
+                {
+                  code: view?.last_error_code || 'elevation_failed',
+                  message: view?.last_error_message || '',
+                  context: 'privilege',
+                },
+                locale
+              );
+          const extraLastError =
+            controller.error &&
+            view?.last_error_message &&
+            !classified.technicalDetail.includes(view.last_error_message)
+              ? [view.last_error_code, view.last_error_message].filter(Boolean).join(' · ')
+              : '';
+          return (
+            <div
+              role="alert"
+              data-testid="privilege-error"
+              className="flex items-start gap-2 rounded-md border border-destructive/30 bg-destructive/8 px-2 py-2 text-xs text-destructive"
+            >
+              <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} className="mt-1 size-4 shrink-0" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
+                <span>{formatErrorMessage(classified, locale, { includeDetail: true })}</span>
+                {extraLastError && (
+                  <span className="font-mono text-2xs text-destructive/85">{extraLastError}</span>
                 )}
-                {view?.last_error_code && view?.last_error_message && ' · '}
-                {view?.last_error_message}
-              </>
-            )}
-          </div>
-        </div>
-      )}
+                {classified.technicalDetail && <ErrorDetailsDisclosure error={classified} />}
+              </div>
+            </div>
+          );
+        })()}
 
       {expanded && !unsupported && (
         <div

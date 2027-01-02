@@ -1,5 +1,5 @@
 <?php
-require_once dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php';
+require_once dirname(__FILE__) . '/../../../runtimes/connectors/php/NoOneConnector.php';
 $vectorPath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json';
 $outPath = isset($argv[2]) ? $argv[2] : dirname(__FILE__) . '/../testdata/out_php.json';
 $v = json_decode(file_get_contents($vectorPath), true);

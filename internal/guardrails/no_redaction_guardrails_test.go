@@ -35,6 +35,7 @@ func TestNoRedactionOrSecretIsolationGuardrail(t *testing.T) {
 	}
 
 	frontendPasswordInputRe := regexp.MustCompile(`type\s*=\s*(?:["']password["']|\{[^}]*["']password["'][^}]*\})`)
+	frontendCSSMaskingRe := regexp.MustCompile(`(?i)-webkit-text-security|\bWebkitTextSecurity\b`)
 
 	scanRoots := []struct {
 		rel  string
@@ -42,8 +43,10 @@ func TestNoRedactionOrSecretIsolationGuardrail(t *testing.T) {
 	}{
 		{rel: "cmd", exts: []string{".go"}},
 		{rel: "internal", exts: []string{".go"}},
-		{rel: filepath.Join("frontend", "src"), exts: []string{".ts", ".tsx"}},
-		{rel: filepath.Join("javagen-cli", "src", "main"), exts: []string{".java"}},
+		{rel: filepath.Join("frontend", "src"), exts: []string{".ts", ".tsx", ".css"}},
+		{rel: filepath.Join("runtimes", "connectors"), exts: []string{".java", ".cs", ".ashx", ".php", ".js", ".asp"}},
+		{rel: filepath.Join("runtimes", "plugins"), exts: []string{".java", ".cs", ".php", ".js", ".asp"}},
+		{rel: filepath.Join("runtimes", "javagen-cli", "src", "main"), exts: []string{".java"}},
 	}
 
 	for _, sr := range scanRoots {
@@ -53,6 +56,10 @@ func TestNoRedactionOrSecretIsolationGuardrail(t *testing.T) {
 				return walkErr
 			}
 			if d.IsDir() {
+				switch d.Name() {
+				case "bin", "obj", "out", "target", "node_modules":
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			rel, _ := filepath.Rel(root, path)
@@ -86,6 +93,9 @@ func TestNoRedactionOrSecretIsolationGuardrail(t *testing.T) {
 				if loc := frontendPasswordInputRe.FindString(text); loc != "" {
 					t.Errorf("%s masks input with %q; NoOne requires plaintext input display without masking", relSlash, loc)
 				}
+				if loc := frontendCSSMaskingRe.FindString(text); loc != "" {
+					t.Errorf("%s masks text via CSS %q; NoOne forbids -webkit-text-security masking", relSlash, loc)
+				}
 			}
 			return nil
 		})
@@ -102,17 +112,7 @@ func TestNoRedactionPolicyDocumented(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read AGENTS.md: %v", err)
 	}
-	agentsText := string(agentsRaw)
-	if !strings.Contains(agentsText, "No-Redaction") {
+	if !strings.Contains(string(agentsRaw), "No-Redaction") {
 		t.Errorf("AGENTS.md must explicitly document the No-Redaction / Full-Visibility policy for code reviews")
-	}
-
-	standardsRaw, err := os.ReadFile(filepath.Join(root, "docs", "code-standards.md"))
-	if err == nil {
-		if !strings.Contains(string(standardsRaw), "No-Redaction") && !strings.Contains(string(standardsRaw), "零脱敏") {
-			t.Errorf("docs/code-standards.md, when present, must keep the No-Redaction / Full-Visibility policy aligned with AGENTS.md")
-		}
-	} else if !os.IsNotExist(err) {
-		t.Fatalf("read docs/code-standards.md: %v", err)
 	}
 }

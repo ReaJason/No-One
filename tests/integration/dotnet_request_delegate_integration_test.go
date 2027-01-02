@@ -274,7 +274,7 @@ func TestDotNetAspNetCoreBuiltinRequestDelegateWrapperIntegration(t *testing.T) 
 	ctx, dotnetBin := prepareDotNetRequestDelegateIntegration(t)
 
 	root := repoRoot(t)
-	builtinSource, err := os.ReadFile(filepath.Join(root, "connectors", "dotnet", "NoOneMiddleware.cs"))
+	builtinSource, err := os.ReadFile(filepath.Join(root, "runtimes", "connectors", "dotnet", "NoOneMiddleware.cs"))
 	if err != nil {
 		t.Fatalf("read built-in middleware: %v", err)
 	}

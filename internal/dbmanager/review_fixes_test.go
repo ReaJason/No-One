@@ -360,7 +360,7 @@ func TestNodePluginIntegrationWireOverrideAndTLSCA(t *testing.T) {
 	if err != nil {
 		t.Skip("node binary not available")
 	}
-	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "plugins", "db_manager", "node", "db_manager.js"))
+	pluginPath, err := filepath.Abs(filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "node", "db_manager.js"))
 	if err != nil {
 		t.Fatalf("abs plugin path: %v", err)
 	}

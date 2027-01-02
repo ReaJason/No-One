@@ -1,5 +1,5 @@
 <?php
-require_once dirname(__FILE__) . '/../../../connectors/php/NoOneConnector.php';
+require_once dirname(__FILE__) . '/../../../runtimes/connectors/php/NoOneConnector.php';
 $fixturePath = isset($argv[1]) ? $argv[1] : dirname(__FILE__) . '/../vectors.json';
 $outPath = isset($argv[2]) ? $argv[2] : dirname(__FILE__) . '/../testdata/plugin_out_php.json';
 $v = json_decode(file_get_contents($fixturePath), true);
@@ -45,7 +45,7 @@ if (!is_dir($dir)) mkdir($dir, 0700, true);
 $path = $dir . '/binary.dat';
 $content = "NoOne\0\x01\xfe\xff\nsecond line\n";
 file_put_contents($path, $content);
-$plugins = dirname(__FILE__) . '/../../../plugins/';
+$plugins = dirname(__FILE__) . '/../../../runtimes/plugins/';
 $fs = file_get_contents($plugins . 'fs_manager/php/fs_manager.php');
 $cmd = file_get_contents($plugins . 'cmd_exec/php/cmd_exec.php');
 $diag = file_get_contents($plugins . 'diag_sys_info/php/diag_sys_info.php');

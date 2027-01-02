@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Context>
+    <Resource name="jdbc/NoOnePostgres"
+              auth="Container"
+              type="javax.sql.DataSource"
+              maxTotal="10"
+              maxIdle="4"
+              maxWaitMillis="5000"
+              username="noone"
+              password="noone_pg_pass"
+              driverClassName="org.postgresql.Driver"
+              url="jdbc:postgresql://pg-lab:5432/noonelab" />
+    <Resource name="jdbc/NoOneMySQL"
+              auth="Container"
+              type="javax.sql.DataSource"
+              maxTotal="10"
+              maxIdle="4"
+              maxWaitMillis="5000"
+              username="noone"
+              password="noone_mysql_pass"
+              driverClassName="com.mysql.cj.jdbc.Driver"
+              url="jdbc:mysql://mysql-lab:3306/noonelab?useSSL=false&amp;allowPublicKeyRetrieval=true" />
+</Context>

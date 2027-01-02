@@ -46,7 +46,7 @@ var (
 
 func cachedDotNetIntHostDLL(dotnetBin, root string) (string, error) {
 	dotNetIntHostOnce.Do(func() {
-		mwSrc, err := os.ReadFile(filepath.Join(root, "connectors", "dotnet", "NoOneMiddleware.cs"))
+		mwSrc, err := os.ReadFile(filepath.Join(root, "runtimes", "connectors", "dotnet", "NoOneMiddleware.cs"))
 		if err != nil {
 			dotNetIntHostErr = fmt.Errorf("read NoOneMiddleware.cs: %w", err)
 			return

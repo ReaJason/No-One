@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { Copy01Icon, PlayIcon, Search01Icon } from '@hugeicons/core-free-icons';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -446,7 +446,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
       onAfterRun?.();
     } catch (err) {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
-        onError(formatErrorMessage(classifyError(err, locale), locale));
+        onError(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
@@ -497,7 +497,7 @@ export const JavaExecSecretsPanel: React.FC<Props> = ({
       onAfterRun?.();
     } catch (err) {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
-        onError(formatErrorMessage(classifyError(err, locale), locale));
+        onError(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {

@@ -481,7 +481,7 @@ func TestPHPBootstrapSkipsReplayCacheForStagedBusinessFrames(t *testing.T) {
 		return stdout.Bytes()
 	}
 
-	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -703,13 +703,22 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 		return wire
 	}
 
+	lockToken := "$lf($C,2.0)"
+	if !strings.Contains(generated.Content, lockToken) {
+		lockToken = "$lf($cfg, 2.0)"
+	}
+	if !strings.Contains(generated.Content, lockToken) {
+		t.Fatalf("generated PHP missing expected 2.0s lock timeout parameter")
+	}
+	fastTimeoutContent := strings.Replace(generated.Content, lockToken, strings.Replace(lockToken, "2.0", "0.06", 1), 1)
+
 	invoke := func(wire []byte) []byte {
 		t.Helper()
 		reqPath := filepath.Join(tmpDir, "req_lock.bin")
 		if err := os.WriteFile(reqPath, wire, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		cliScript := strings.Replace(generated.Content, `'php://input'`, QuotePHPString(filepath.ToSlash(reqPath)), 1)
+		cliScript := strings.Replace(fastTimeoutContent, `'php://input'`, QuotePHPString(filepath.ToSlash(reqPath)), 1)
 		cliPath := filepath.Join(tmpDir, "noone_lock_cli.php")
 		if err := os.WriteFile(cliPath, []byte(cliScript), 0o600); err != nil {
 			t.Fatal(err)
@@ -749,7 +758,7 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 
 	readyPath := filepath.Join(tmpDir, "lock.ready")
 	holderScript := filepath.Join(tmpDir, "hold_lock.php")
-	holderCode := "<?php\n$fp = fopen(" + QuotePHPString(filepath.ToSlash(lockPath)) + ", 'c');\nflock($fp, LOCK_EX);\nfile_put_contents(" + QuotePHPString(filepath.ToSlash(readyPath)) + ", '1');\nsleep(8);\nflock($fp, LOCK_UN);\nfclose($fp);\n"
+	holderCode := "<?php\n$fp = fopen(" + QuotePHPString(filepath.ToSlash(lockPath)) + ", 'c');\nflock($fp, LOCK_EX);\nfile_put_contents(" + QuotePHPString(filepath.ToSlash(readyPath)) + ", '1');\nusleep(800000);\nflock($fp, LOCK_UN);\nfclose($fp);\n"
 	if err := os.WriteFile(holderScript, []byte(holderCode), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -769,14 +778,14 @@ func TestPHPBootstrapBoundedLockTimeout(t *testing.T) {
 		if time.Now().After(deadline) {
 			t.Fatal("lock holder did not acquire flock in time")
 		}
-		time.Sleep(20 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 
 	start := time.Now()
 	contendedResp := invoke(packPing())
 	elapsed := time.Since(start)
-	if elapsed < 1500*time.Millisecond || elapsed > 6*time.Second {
-		t.Fatalf("bounded lock wait elapsed = %v, want within [1.5s, 6s]", elapsed)
+	if elapsed < 40*time.Millisecond || elapsed > 1500*time.Millisecond {
+		t.Fatalf("bounded lock wait elapsed = %v, want within [40ms, 1.5s]", elapsed)
 	}
 	if _, _, _, _, err := nnep3UnpackStatelessResp(keys, contendedResp); err == nil {
 		t.Fatal("expected contended lock timeout to fail closed without returning a valid NNEP frame")
@@ -847,7 +856,7 @@ func TestPHPBootstrapConnectorDigestHotReplacementAndCoexistence(t *testing.T) {
 	keys := nnep3DeriveKeys(psk, siteBaseID)
 	generated := GeneratePHPWithTrafficProfile(pskHex, hex.EncodeToString(siteBaseID[:]), false, traffic.DefaultTrafficProfile())
 
-	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "php", "NoOneConnector.php"))
+	rawPHP, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "php", "NoOneConnector.php"))
 	if err != nil {
 		t.Fatal(err)
 	}

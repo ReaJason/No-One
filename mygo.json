@@ -7,7 +7,7 @@
   "publisher": "ReaJason",
   "license": "MIT",
   "main": "./cmd/noone-desktop",
-  "icon": "app_icon.png",
+  "icon": "packaging/icon.png",
   "devUrl": "http://127.0.0.1:5173",
   "devCommand": "pnpm --dir frontend dev",
   "buildCommand": "pnpm --dir frontend build",

@@ -1258,9 +1258,25 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
   const capGroups = useMemo(() => {
     if (!caps) return [];
     const runtimeLang = (data.runtime?.language || '').toLowerCase();
+    const dotnetDetails = data.runtime?.details?.dotnet;
+    const isDotNetFramework =
+      runtimeLang === 'dotnet' &&
+      (dotnetDetails?.is_core === false ||
+        (dotnetDetails?.is_core !== true &&
+          /framework/i.test(
+            [
+              dotnetDetails?.framework_description,
+              data.runtime?.framework,
+              data.runtime?.language_version,
+            ]
+              .filter(Boolean)
+              .join(' ')
+          )));
     const collectibleLoaderLabel =
       runtimeLang === 'dotnet'
-        ? t('diag.cap_collectible_loader_dotnet')
+        ? isDotNetFramework
+          ? t('diag.cap_collectible_loader_dotnet_framework')
+          : t('diag.cap_collectible_loader_dotnet')
         : runtimeLang === 'nodejs' || runtimeLang === 'node'
           ? t('diag.cap_collectible_loader_nodejs')
           : runtimeLang === 'java'
@@ -1330,7 +1346,16 @@ const CapabilitiesAndExtensionsPanel = memo(function CapabilitiesAndExtensionsPa
       });
     }
     return groups;
-  }, [caps, data.runtime?.language, hasJvmIntrospection, jvmDetails, t]);
+  }, [
+    caps,
+    data.runtime?.details?.dotnet,
+    data.runtime?.framework,
+    data.runtime?.language,
+    data.runtime?.language_version,
+    hasJvmIntrospection,
+    jvmDetails,
+    t,
+  ]);
 
   const filteredModules = useMemo(() => {
     const mods = ext?.modules ?? [];

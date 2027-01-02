@@ -1,70 +1,22 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
-import { EN_MESSAGES, type I18nKey } from './i18n/en.ts';
+import { EN_MESSAGES } from './i18n/en.ts';
 import { ZH_MESSAGES } from './i18n/zh.ts';
 import {
-  type MCPScopeDefinition,
-  type MCPScopeDomainId,
+  HIGH_RISK_SCOPES,
+  PLUGIN_SCOPES,
   buildScopePresets,
   getActiveScopePreset,
   getSelectedRiskWarnings,
   groupPluginScopes,
 } from './mcpScopes.ts';
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
-const MCP_VIEW_PATH = path.resolve(__dirname, '..', 'components', 'MCPView.tsx');
-
-function loadMCPViewScopes(): {
-  highRiskScopes: Set<string>;
-  pluginScopes: MCPScopeDefinition[];
-} {
-  const src = fs.readFileSync(MCP_VIEW_PATH, 'utf8');
-
-  const hrMatch = /const HIGH_RISK_SCOPES = new Set\(\[([\s\S]*?)\]\);/.exec(src);
-  assert.ok(hrMatch, 'expected HIGH_RISK_SCOPES declaration in MCPView.tsx');
-  const highRiskScopes = new Set<string>();
-  for (const m of hrMatch[1].matchAll(/'([a-z0-9:_]+)'/g)) {
-    highRiskScopes.add(m[1]);
-  }
-
-  const psMatch = /const PLUGIN_SCOPES\b[^=]*=\s*\[([\s\S]*?)\];/.exec(src);
-  assert.ok(psMatch, 'expected PLUGIN_SCOPES declaration in MCPView.tsx');
-  const pluginScopes: MCPScopeDefinition[] = [];
-  for (const blockMatch of psMatch[1].matchAll(/\{([\s\S]*?)\}/g)) {
-    const body = blockMatch[1];
-    const id = /id:\s*'([^']+)'/.exec(body)?.[1];
-    const label = /label:\s*'([^']+)'/.exec(body)?.[1];
-    const domain = /domain:\s*'([^']+)'/.exec(body)?.[1] as MCPScopeDomainId | undefined;
-    const descKey = /descKey:\s*'([^']+)'/.exec(body)?.[1] as I18nKey | undefined;
-    const highRiskRaw = /highRisk:\s*(true|false)/.exec(body)?.[1];
-    const warningKey = /warningKey:\s*'([^']+)'/.exec(body)?.[1] as I18nKey | undefined;
-    const warningTestId = /warningTestId:\s*'([^']+)'/.exec(body)?.[1];
-    if (!id || !label || !domain || !descKey || !highRiskRaw) continue;
-    pluginScopes.push({
-      id,
-      label,
-      domain,
-      descKey,
-      highRisk: highRiskRaw === 'true',
-      warningKey,
-      warningTestId,
-    });
-  }
-
-  return { highRiskScopes, pluginScopes };
-}
-
 test('every scope in HIGH_RISK_SCOPES defines a non-empty warningKey present in en.ts and zh.ts', () => {
-  const { highRiskScopes, pluginScopes } = loadMCPViewScopes();
-  assert.equal(highRiskScopes.size, 10);
+  assert.equal(HIGH_RISK_SCOPES.size, 10);
 
-  const scopeById = new Map(pluginScopes.map((sc) => [sc.id, sc]));
-  for (const scopeId of highRiskScopes) {
+  const scopeById = new Map(PLUGIN_SCOPES.map((sc) => [sc.id, sc]));
+  for (const scopeId of HIGH_RISK_SCOPES) {
     const scope = scopeById.get(scopeId);
     assert.ok(scope, `expected ${scopeId} to exist in PLUGIN_SCOPES`);
     assert.equal(scope.highRisk, true, `expected ${scopeId} to have highRisk=true`);
@@ -85,19 +37,18 @@ test('every scope in HIGH_RISK_SCOPES defines a non-empty warningKey present in 
     assert.ok(zhWarning.trim().length > 0, `empty Chinese translation for ${scope.warningKey}`);
   }
 
-  for (const sc of pluginScopes) {
+  for (const sc of PLUGIN_SCOPES) {
     if (!sc.highRisk) {
-      assert.equal(highRiskScopes.has(sc.id), false);
+      assert.equal(HIGH_RISK_SCOPES.has(sc.id), false);
       assert.equal(sc.warningKey, undefined);
     }
   }
 });
 
 test('four domain groups partition all 19 PLUGIN_SCOPES without duplicates or omissions', () => {
-  const { pluginScopes } = loadMCPViewScopes();
-  const groups = groupPluginScopes(pluginScopes);
+  const groups = groupPluginScopes(PLUGIN_SCOPES);
 
-  assert.equal(pluginScopes.length, 19);
+  assert.equal(PLUGIN_SCOPES.length, 19);
   assert.deepEqual(
     groups.map((g) => g.id),
     ['diagnostics', 'filesystem_data', 'execution_runtime', 'network_privileges']
@@ -113,30 +64,28 @@ test('four domain groups partition all 19 PLUGIN_SCOPES without duplicates or om
       seen.add(sc.id);
     }
   }
-  assert.equal(seen.size, pluginScopes.length);
+  assert.equal(seen.size, PLUGIN_SCOPES.length);
 });
 
 test('Read-Only Audit preset selects only the 9 non-high-risk scopes and produces zero risk warnings', () => {
-  const { highRiskScopes, pluginScopes } = loadMCPViewScopes();
-  const presets = buildScopePresets(pluginScopes);
+  const presets = buildScopePresets(PLUGIN_SCOPES);
   const readOnlyPreset = presets.find((p) => p.id === 'read_only_audit');
   assert.ok(readOnlyPreset);
   assert.equal(readOnlyPreset.scopes.length, 9);
   for (const scopeId of readOnlyPreset.scopes) {
-    assert.equal(highRiskScopes.has(scopeId), false, `${scopeId} must not be high-risk`);
+    assert.equal(HIGH_RISK_SCOPES.has(scopeId), false, `${scopeId} must not be high-risk`);
   }
-  assert.deepEqual(getSelectedRiskWarnings(pluginScopes, readOnlyPreset.scopes), []);
+  assert.deepEqual(getSelectedRiskWarnings(PLUGIN_SCOPES, readOnlyPreset.scopes), []);
   assert.equal(getActiveScopePreset(presets, readOnlyPreset.scopes), 'read_only_audit');
 });
 
 test('Full Access and Standard Ops presets return expected warnings and active preset detection', () => {
-  const { pluginScopes } = loadMCPViewScopes();
-  const presets = buildScopePresets(pluginScopes);
+  const presets = buildScopePresets(PLUGIN_SCOPES);
 
   const fullAccessPreset = presets.find((p) => p.id === 'full_access');
   assert.ok(fullAccessPreset);
   assert.equal(fullAccessPreset.scopes.length, 19);
-  const fullWarnings = getSelectedRiskWarnings(pluginScopes, fullAccessPreset.scopes);
+  const fullWarnings = getSelectedRiskWarnings(PLUGIN_SCOPES, fullAccessPreset.scopes);
   assert.equal(fullWarnings.length, 10);
   assert.equal(fullWarnings.find((w) => w.id === 'file:write')?.testId, 'file-write-risk-warning');
   assert.equal(
@@ -151,7 +100,7 @@ test('Full Access and Standard Ops presets return expected warnings and active p
   assert.ok(standardOpsPreset);
   assert.equal(getActiveScopePreset(presets, standardOpsPreset.scopes), 'standard_ops');
   assert.deepEqual(
-    getSelectedRiskWarnings(pluginScopes, standardOpsPreset.scopes).map((w) => w.id),
+    getSelectedRiskWarnings(PLUGIN_SCOPES, standardOpsPreset.scopes).map((w) => w.id),
     ['file:write', 'db:write', 'cmd:exec', 'http:send']
   );
 

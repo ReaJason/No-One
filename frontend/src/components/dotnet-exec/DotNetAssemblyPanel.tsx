@@ -20,6 +20,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import { pushToast } from '@/components/ui/toast';
 import { copyText } from '@/lib/clipboard';
 import {
@@ -60,6 +61,7 @@ interface Props {
   siteId: string;
   offlineCachedMode: boolean;
   bundleHandles: DotNetBundleHandle[];
+  isDotNetFramework?: boolean;
   onEnvelope: (env: DotNetExecEnvelope) => void;
   onError: (msg: string | null) => void;
   onRequestConfirm: (state: DotNetExecConfirmState) => void;
@@ -74,6 +76,7 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
   siteId,
   offlineCachedMode,
   bundleHandles,
+  isDotNetFramework = false,
   onEnvelope,
   onError,
   onRequestConfirm,
@@ -92,6 +95,12 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
   const [artifactId, setArtifactId] = useState('');
   const [asmId, setAsmId] = useState('');
   const [parentKind, setParentKind] = useState<DotNetExecParentKind>('target_default');
+
+  useEffect(() => {
+    if (isDotNetFramework && parentKind === 'bcl_only') {
+      setParentKind('target_default');
+    }
+  }, [isDotNetFramework, parentKind]);
   const [selectedBundleIds, setSelectedBundleIds] = useState<string[]>([]);
   const [manualBundleIds, setManualBundleIds] = useState('');
   const [typeName, setTypeName] = useState('');
@@ -469,9 +478,17 @@ export const DotNetAssemblyPanel: React.FC<Props> = ({
               <SegmentedControlItem value="target_default" data-testid="dotnet-asm-parent-default">
                 {t('de.parent_target_default')}
               </SegmentedControlItem>
-              <SegmentedControlItem value="bcl_only" data-testid="dotnet-asm-parent-bcl">
-                {t('de.parent_bcl_only')}
-              </SegmentedControlItem>
+              <DisabledTooltipWrapper
+                reason={isDotNetFramework ? t('de.parent_bcl_only_net8_only') : undefined}
+              >
+                <SegmentedControlItem
+                  value="bcl_only"
+                  data-testid="dotnet-asm-parent-bcl"
+                  disabled={controlsDisabled || isDotNetFramework}
+                >
+                  {t('de.parent_bcl_only')}
+                </SegmentedControlItem>
+              </DisabledTooltipWrapper>
               <SegmentedControlItem value="bundle" data-testid="dotnet-asm-parent-bundle">
                 {t('de.parent_bundle')}
               </SegmentedControlItem>

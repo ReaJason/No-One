@@ -139,11 +139,11 @@ func setupM1CompiledLayerOverrides(t *testing.T, jdk8Home string) (compiled map[
 	}
 
 	compiled = map[string][]byte{
-		assets.PluginIDJavaCodeExecHost:       compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
-		assets.PluginIDJavaCodeExecInstrument: compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecInstrumentPlugin.java", assets.JavaCodeExecMaxClassBytes),
-		assets.PluginIDJavaCodeExecJarHost:    compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecHost:       compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecInstrument: compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecInstrumentPlugin.java", assets.JavaCodeExecMaxClassBytes),
+		assets.PluginIDJavaCodeExecJarHost:    compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_code_exec/java/JavaCodeExecJarHostPlugin.java", assets.JavaCodeExecMaxClassBytes),
 	}
-	agentContainerBytes = compilePluginJava15ToTemp(t, jdk8Home, "plugins/java_container/java/JavaAgentContainerPlugin.java", 28672)
+	agentContainerBytes = compilePluginJava15ToTemp(t, jdk8Home, "runtimes/plugins/java_container/java/JavaAgentContainerPlugin.java", 28672)
 
 	prev := resolveCodeExecLayerOverride
 	resolveCodeExecLayerOverride = func(layerID string) ([]byte, error) {

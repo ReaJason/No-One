@@ -7,7 +7,7 @@ const net = require('net');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, sealAEAD, openAEAD } = require('../../../runtimes/connectors/node/NoOneConnector.js');
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'noone-node-stream-'));
 const psk = Buffer.alloc(32, 0x72);
@@ -289,12 +289,12 @@ async function main() {
   const file = path.join(temp, 'download.bin');
   const content = crypto.randomBytes(800 * 1024);
   fs.writeFileSync(file, content);
-  const fsPayload = fs.readFileSync(path.join(__dirname, '../../../plugins/fs_manager/node/fs_manager.js'));
-  const cmdPayload = fs.readFileSync(path.join(__dirname, '../../../plugins/cmd_exec/node/cmd_exec.js'));
+  const fsPayload = fs.readFileSync(path.join(__dirname, '../../../runtimes/plugins/fs_manager/node/fs_manager.js'));
+  const cmdPayload = fs.readFileSync(path.join(__dirname, '../../../runtimes/plugins/cmd_exec/node/cmd_exec.js'));
   await request({ op: 'plugin_load', plugin_id: 'fs.manager', plugin_ver: '2.0.0', payload: fsPayload, sha256: crypto.createHash('sha256').update(fsPayload).digest() });
   await request({ op: 'plugin_load', plugin_id: 'cmd.exec', plugin_ver: '2.0.0', payload: cmdPayload, sha256: crypto.createHash('sha256').update(cmdPayload).digest() });
 
-  const muxPayload = fs.readFileSync(path.join(__dirname, '../../../connectors/node/mux/node_mux_ext.js'));
+  const muxPayload = fs.readFileSync(path.join(__dirname, '../../../runtimes/connectors/node/mux/node_mux_ext.js'));
   const stage = await request({ op: 'transport_stage', mux_payload: muxPayload, mux_sha256: crypto.createHash('sha256').update(muxPayload).digest() });
   assert.strictEqual(stage.stream_staged, true);
 

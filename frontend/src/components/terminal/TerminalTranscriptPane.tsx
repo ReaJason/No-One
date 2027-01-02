@@ -12,6 +12,7 @@ import {
 import { cn } from 'cn';
 
 import { EmptyState } from '@/components/empty/EmptyState';
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
 import {
   formatBackendLabel,
   formatEncodingLabel,
@@ -522,16 +523,21 @@ export const TerminalTranscriptPane: React.FC<TerminalTranscriptPaneProps> = ({
         </div>
 
         {entry.error ? (
-          <div className="flex flex-wrap items-center justify-between gap-2 font-sans text-xs">
-            <span
-              className={cn(
-                'min-w-0 flex-1 break-words select-text',
-                entry.aborted ? 'text-status-warn' : 'text-destructive'
-              )}
-            >
-              {entry.error}
-            </span>
-            {showRecoveryActions && renderRecoveryActions(entry)}
+          <div className="flex flex-col gap-1 font-sans text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span
+                className={cn(
+                  'min-w-0 flex-1 break-words select-text',
+                  entry.aborted ? 'text-status-warn' : 'text-destructive'
+                )}
+              >
+                {entry.error}
+              </span>
+              {showRecoveryActions && renderRecoveryActions(entry)}
+            </div>
+            {!entry.aborted && entry.errorInfo?.technicalDetail && (
+              <ErrorDetailsDisclosure error={entry.errorInfo} />
+            )}
           </div>
         ) : (
           <div className="flex flex-col gap-2">

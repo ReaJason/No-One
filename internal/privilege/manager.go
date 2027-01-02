@@ -60,17 +60,21 @@ func (m *Manager) Status(ctx context.Context, siteID string) (*PrivilegeView, er
 		view.Status = StatusElevating
 		return m.finalizeView(ctx, siteID, &view)
 	}
-	if !siteSupportsWindowsPrivilege(target) {
-		view.Status = StatusUnsupported
-		view.DiagnosticBuild = 0
-		return m.finalizeView(ctx, siteID, &view)
-	}
 	if target.ExistingRoot {
 		view.Status = StatusElevated
 		view.Identity = target.ExistingRootIdentity()
 		view.Scope = "host"
 		view.Technique = ExecutorExistingRoot
 		view.ExecutorKind = ExecutorExistingRoot
+		if !siteSupportsWindowsPrivilege(target) {
+			view.DiagnosticBuild = 0
+			view.Candidates = []ChainCandidate{}
+		}
+		return m.finalizeView(ctx, siteID, &view)
+	}
+	if !siteSupportsWindowsPrivilege(target) {
+		view.Status = StatusUnsupported
+		view.DiagnosticBuild = 0
 		return m.finalizeView(ctx, siteID, &view)
 	}
 	snapshot, err := m.loadSnapshot(ctx, siteID)
@@ -103,14 +107,14 @@ func (m *Manager) Elevate(ctx context.Context, siteID string, req ElevateRequest
 	if err != nil {
 		return nil, err
 	}
-	if !siteSupportsWindowsPrivilege(target) {
-		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
-	}
 	if target.ExistingRoot {
 		return nil, NewError(CodeAlreadyElevated, "target process already runs with an elevated identity", false, map[string]any{
 			"identity":      target.ExistingRootIdentity(),
 			"executor_kind": ExecutorExistingRoot,
 		})
+	}
+	if !siteSupportsWindowsPrivilege(target) {
+		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 
 	host, bootID, err := m.backend.PrivConnectionIdentity(ctx, siteID)
@@ -539,11 +543,11 @@ func (m *Manager) Unelevate(ctx context.Context, siteID string) (*PrivilegeView,
 	if err != nil {
 		return nil, err
 	}
-	if !siteSupportsWindowsPrivilege(target) {
-		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
-	}
 	if target.ExistingRoot {
 		return nil, NewError(CodeCannotUnelevateExistingRoot, "target process already runs with an elevated identity", false, nil)
+	}
+	if !siteSupportsWindowsPrivilege(target) {
+		return nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 	host, bootID, err := m.backend.PrivConnectionIdentity(ctx, siteID)
 	if err != nil {
@@ -618,9 +622,6 @@ func (m *Manager) BindCommandSession(ctx context.Context, siteID, rawIdentity st
 	if err != nil {
 		return nil, nil, err
 	}
-	if !siteSupportsWindowsPrivilege(target) {
-		return nil, nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
-	}
 	if target.ExistingRoot {
 		return base, &CommandMeta{
 			RequestedIdentity: identity,
@@ -630,6 +631,9 @@ func (m *Manager) BindCommandSession(ctx context.Context, siteID, rawIdentity st
 			Scope:             "host",
 			ExecutorKind:      ExecutorExistingRoot,
 		}, nil
+	}
+	if !siteSupportsWindowsPrivilege(target) {
+		return nil, nil, NewError(CodeElevationUnsupported, "privilege runtime supports Windows .NET and Java targets only", false, nil)
 	}
 
 	snapshot, err := m.loadSnapshot(ctx, siteID)

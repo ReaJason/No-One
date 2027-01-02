@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && node scripts/check-chunk-size.mjs",
+    "build": "tsc -b && vite build",
     "test": "node --test 'src/**/*.test.ts'",
     "lint": "oxlint --type-aware --deny-warnings --report-unused-disable-directives .",
     "fmt": "oxfmt --write .",

@@ -103,9 +103,10 @@ else out += String.fromCharCode(c);
 }
 return out;
 }
+var nn1252 = {8364:128,8218:130,402:131,8222:132,8230:133,8224:134,8225:135,710:136,8240:137,352:138,8249:139,338:140,381:142,8216:145,8217:146,8220:147,8221:148,8226:149,8211:150,8212:151,732:152,8482:153,353:154,8250:155,339:156,382:158,376:159};
 function nnRawBytes(s) {
-var out = [], i;
-for (i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 255;
+var out = [], i, c;
+for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); out[i] = c > 255 ? (nn1252[c] || c & 255) : c; }
 return out;
 }
 function nnRawText(b) {
@@ -186,13 +187,13 @@ var t = s.ReadText(); s.Close();
 return nnRawBytes(t);
 }
 function nnRespBin(b) {
-if (typeof Server === "undefined" || !Server.CreateObject) return b;
+if (typeof Server === "undefined" || !Server || typeof Server.CreateObject === "undefined") return b;
 var s = Server.CreateObject("ADODB.Stream");
 s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.WriteText(nnRawText(b)); s.Position = 0; s.Type = 1;
 var out = s.Read(); s.Close();
 return out;
 }
-function nnTrim(s) { return String(s || "").replace(/^\s+|\s+$/g, ""); }
+function nnTrim(s) { return ("" + (s || "")).replace(/^\s+|\s+$/g, ""); }
 `
 const aspBase64Primitives = `
 function nnB64Bytes(s) {
@@ -245,26 +246,53 @@ respCtr++;
 var seed = String(new Date().getTime()) + ":" + String(respCtr) + ":" + String(Math.random()) + ":" + String(Math.random());
 return nnHmac(sigKey, nnUtf8Bytes(seed)).slice(0, n);
 }
+var appSetFn = null;
+function appSet(k, v) {
+try {
+if (!appSetFn) appSetFn = new Function("a", "k", "v", "a(k)=v;");
+appSetFn(Application, k, v);
+return;
+} catch (e) {}
+Application.Contents[k] = v;
+}
 function initStore() {
 if (storeReady) return;
 storeReady = true;
-var scriptPath = srvVar("SCRIPT_NAME") || srvVar("URL") || "/";
-slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot-v4:" + NN_CONN_TAG + ":" + scriptPath)).slice(0, 8));
-if (typeof Server !== "undefined" && Server && Server.CreateObject) {
+var sp = srvVar("SCRIPT_NAME") || srvVar("URL") || "/";
+var ap = srvVar("APPL_PHYSICAL_PATH") || srvVar("INSTANCE_ID") || srvVar("SERVER_PORT");
+if (ap) sp = ap + ":" + sp;
+slot = nnHexText(nnHmac(prk, nnUtf8Bytes("asp-slot-v4:" + NN_CONN_TAG + ":" + sp)).slice(0, 8));
+if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") {
+var pf = "", pt = "", f = null;
 try {
-var candidate = Server.CreateObject("Scripting.FileSystemObject");
-var candidateDir = String(candidate.GetSpecialFolder(2));
-if (candidateDir.charAt(candidateDir.length - 1) !== "\\") candidateDir += "\\";
-fso = candidate; tmpDir = candidateDir; appOk = false; caps = 2; inlineOnly = false;
-return;
-} catch (e) { fso = null; tmpDir = ""; }
+f = Server.CreateObject("Scripting.FileSystemObject");
+var d = "" + f.GetSpecialFolder(2);
+if (d.charAt(d.length - 1) !== "\\") d += "\\";
+pf = d + ".nn_probe_" + slot;
+pt = pf + ".tmp";
+var ps = Server.CreateObject("ADODB.Stream");
+ps.Type = 2; ps.Charset = "iso-8859-1"; ps.Open(); ps.WriteText("1"); ps.SaveToFile(pt, 2); ps.Close();
+if (f.FileExists(pf)) f.DeleteFile(pf, true);
+f.MoveFile(pt, pf);
+ps.Open(); ps.LoadFromFile(pf);
+var pv = ps.ReadText(); ps.Close();
+f.DeleteFile(pf, true);
+if (pv === "1") { fso = f; tmpDir = d; appOk = false; caps = 2; inlineOnly = false; return; }
+} catch (e) {
+if (f) {
+try { if (pt && f.FileExists(pt)) f.DeleteFile(pt, true); } catch (e2) {}
+try { if (pf && f.FileExists(pf)) f.DeleteFile(pf, true); } catch (e3) {}
+}
+fso = null; tmpDir = "";
+}
 }
 if (typeof Application !== "undefined") {
 try {
+var pk = "nn_probe_" + slot;
 Application.Lock();
-Application.Contents["nn_probe_" + slot] = "1";
-appOk = Application.Contents["nn_probe_" + slot] === "1";
-Application.Contents.Remove("nn_probe_" + slot);
+appSet(pk, "1");
+appOk = ("" + Application(pk)) === "1";
+Application.Contents.Remove(pk);
 Application.Unlock();
 } catch (e) { appOk = false; try { Application.Unlock(); } catch (e2) {} }
 }
@@ -299,15 +327,15 @@ return outN.concat(ct, nnHmac(sigKey, aad.concat(ct)).slice(0, 16));
 }
 function appRead(name) {
 if (!appOk) return null;
-try { return Application("nn_" + slot + "_" + name); } catch (e) { return null; }
+try { var v = Application("nn_" + slot + "_" + name); return v === undefined || v === null ? null : "" + v; } catch (e) { return null; }
 }
 function appBytes(name) {
 var v = appRead(name);
-return v === null || v === undefined || v === "" ? null : nnHexBytes(String(v));
+return v === null || v === "" ? null : nnHexBytes(v);
 }
 function appWrite(name, v) {
 if (!appOk) return false;
-try { Application.Lock(); Application.Contents["nn_" + slot + "_" + name] = v; Application.Unlock(); return true; } catch (e) { return false; }
+try { Application.Lock(); appSet("nn_" + slot + "_" + name, v); Application.Unlock(); return true; } catch (e) { try { Application.Unlock(); } catch (e2) {} return false; }
 }
 function statePath(name) { return tmpDir + ".nn_" + slot + "_" + name + ".bin"; }
 function readState(name) {
@@ -316,7 +344,7 @@ var p = statePath(name);
 if (!fso || !fso.FileExists(p)) return null;
 if (name === "source" || name === "boot") try {
 var lm = fso.GetFile(p).DateLastModified;
-var mt = typeof lm.getTime === "function" ? lm.getTime() : new Date(lm).getTime();
+var mt = typeof lm === "object" && lm && typeof lm.getTime === "function" ? lm.getTime() : new Date(lm).getTime();
 if (mt / 1000 < nowSec() - 86400) { fso.DeleteFile(p, true); return null; }
 } catch (e) {}
 try {
@@ -340,7 +368,7 @@ s.Type = 2; s.Charset = "iso-8859-1"; s.Open(); s.WriteText(nnRawText(raw)); s.S
 if (fso.FileExists(p)) fso.DeleteFile(p, true);
 fso.MoveFile(tmp, p);
 return true;
-} catch (e) { return false; }
+} catch (e) { try { if (tmp && fso.FileExists(tmp)) fso.DeleteFile(tmp, true); } catch (e2) {} return false; }
 }
 function delState(name) {
 if (appOk) try { Application.Lock(); Application.Contents.Remove("nn_" + slot + "_" + name); Application.Unlock(); } catch (e) {}
@@ -466,7 +494,15 @@ return errFrame(req, "chunk_invalid");
 
 func aspBootstrapHTTPSuffix(tp traffic.TrafficProfile) string {
 	var helpers strings.Builder
-	helpers.WriteString(`function srvVar(n) { try { return String(Request.ServerVariables(n) || ""); } catch (e) { return ""; } }
+	helpers.WriteString(`function srvVar(n) {
+try {
+var v = Request.ServerVariables(n);
+if (v === undefined || v === null) return "";
+if (typeof v !== "string" && typeof v.Count === "number") return v.Count > 0 ? "" + v : "";
+var s = "" + v;
+return s === "undefined" ? "" : s;
+} catch (e) { return ""; }
+}
 `)
 	needHeader := tp.Request.Carrier.Type == traffic.CarrierHeader
 	needPairs := tp.Request.Carrier.Type == traffic.CarrierQuery || tp.Request.Carrier.Type == traffic.CarrierCookie || tp.Request.Carrier.Type == traffic.CarrierFormField
@@ -575,7 +611,7 @@ if (!ok) { gate = false; break; }
 		fbBodyLine = "Response.Write(NN_FB_BODY);\n"
 	}
 	return "\n" + helpers.String() + decodeFn + encodeFn +
-		`var method = srvVar("REQUEST_METHOD") || "GET", rawCT = srvVar("CONTENT_TYPE"), i, j;
+		`var method = srvVar("REQUEST_METHOD") || "GET", rawCT = srvVar("CONTENT_TYPE") || srvVar("HTTP_CONTENT_TYPE"), i, j;
 ` + aspPairInitialization(tp) + `
 var gate = method.toUpperCase() === NN_REQ_METHOD.toUpperCase();
 ` + reqCTCheck + matchLoop + "var carrier = null;\n" + aspRequestCarrier(tp) + `
@@ -670,8 +706,9 @@ func aspMatchLocations(tp traffic.TrafficProfile) string {
 
 func aspRequestCarrier(tp traffic.TrafficProfile) string {
 	if traffic.IsBodyCarrier(tp.Request.Carrier.Type) {
-		body := `if (gate && Request.TotalBytes > 0 && Request.TotalBytes <= NN_MAX_REQ) {
-var body = nnReqBin(Request.BinaryRead(Request.TotalBytes));
+		body := `var tb = parseInt("" + Request.TotalBytes, 10);
+if (gate && tb > 0 && tb <= NN_MAX_REQ) {
+var body = nnReqBin(Request.BinaryRead(tb));
 `
 		switch tp.Request.Carrier.Type {
 		case traffic.CarrierRawBody:

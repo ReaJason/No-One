@@ -1260,7 +1260,15 @@ func (s *Service) resolveBuiltinExecArtifact(ctx, reqCtx context.Context, actor 
 	return nil
 }
 
-func (s *Service) prepareBytecodeAndHostExec(ctx, reqCtx context.Context, actor Actor, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, plan *pluginExecPlan, args map[string]any, execParams, execReqRecord map[string]any, trace *pluginRunTrace) (uint32, error) {
+func decodeLargeBytecodeForChunking(rawB64, rawHex string) []byte {
+	decoded, _, err := javaexec.DecodeClassBytes(rawB64, rawHex, javaexec.MaxBytecodeTotalBytes)
+	if err != nil || len(decoded) <= javaexec.MaxBytecodeInlineBytes {
+		return nil
+	}
+	return decoded
+}
+
+func (s *Service) prepareBytecodeAndHostExec(ctx, reqCtx context.Context, actor Actor, site *store.Site, keys envelope.DerivedKeys, pc session.EndpointSession, plan *pluginExecPlan, args, execParams, execReqRecord map[string]any, trace *pluginRunTrace) (uint32, error) {
 	bytecodeParentKind := ""
 	if plan.pid == assets.PluginIDBytecodeLoader {
 		bytecodeParentKind = execBytecodeParentKind(plan.args)
@@ -1356,8 +1364,8 @@ func (s *Service) prepareBytecodeAndHostExec(ctx, reqCtx context.Context, actor 
 	if rawB64 == "" && rawHex == "" {
 		return rpcTimeoutMS, nil
 	}
-	decoded, _, decErr := javaexec.DecodeClassBytes(rawB64, rawHex, javaexec.MaxBytecodeTotalBytes)
-	if decErr != nil || len(decoded) <= javaexec.MaxBytecodeInlineBytes {
+	decoded := decodeLargeBytecodeForChunking(rawB64, rawHex)
+	if len(decoded) == 0 {
 		return rpcTimeoutMS, nil
 	}
 	var (

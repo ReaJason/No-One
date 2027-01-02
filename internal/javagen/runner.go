@@ -1287,7 +1287,7 @@ func discoverRuntimeDetailedWith(exePath, wd, configuredJavaPath string) (resolv
 		for _, root := range devProjectRoots(exePath, wd) {
 			hostJREJava := filepath.Join(root, "build", "jre", hostPlatform, "jre", "bin", javaExe)
 			addCandidate(filepath.Join(root, "build", "javagen"), hostJREJava)
-			addCandidate(filepath.Join(root, "javagen-cli", "build", "javagen-dist"), hostJREJava)
+			addCandidate(filepath.Join(root, "runtimes", "javagen-cli", "build", "javagen-dist"), hostJREJava)
 		}
 	}
 

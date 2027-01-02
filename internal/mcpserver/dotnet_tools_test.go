@@ -120,7 +120,7 @@ func startMCPRealDotNet8Host(t *testing.T, allowedDir string, psk []byte) *mcpDo
 		t.Skip("dotnet SDK not installed")
 	}
 	root := mcpRepoRoot(t)
-	mwSrc, err := os.ReadFile(filepath.Join(root, "connectors", "dotnet", "NoOneMiddleware.cs"))
+	mwSrc, err := os.ReadFile(filepath.Join(root, "runtimes", "connectors", "dotnet", "NoOneMiddleware.cs"))
 	if err != nil {
 		t.Fatalf("read NoOneMiddleware.cs: %v", err)
 	}
@@ -325,6 +325,9 @@ namespace DotNetMcpHostApp
 }
 
 func TestDotNetMCPToolsRealHostProjectionScopeOpsecAndExecution(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	hostOS, hostArch, hostBits := mcpHostNativeTriple(t)
 	ctx := context.Background()
 

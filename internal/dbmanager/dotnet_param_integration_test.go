@@ -67,8 +67,8 @@ func TestDotNetMutationPlanPlaceholderAlignment(t *testing.T) {
 	}
 
 	pluginFiles := []string{
-		filepath.Join("..", "..", "plugins", "db_manager", "dotnet", "DbManagerPlugin.cs"),
-		filepath.Join("..", "..", "plugins", "db_manager", "dotnet", "DbManagerPluginModern.cs"),
+		filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "dotnet", "DbManagerPlugin.cs"),
+		filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "dotnet", "DbManagerPluginModern.cs"),
 	}
 	for _, rel := range pluginFiles {
 		raw, readErr := os.ReadFile(rel)
@@ -217,8 +217,8 @@ func TestDotNetPluginEndToEndParameterBinding(t *testing.T) {
 		name string
 		path string
 	}{
-		{name: "net8_modern", path: filepath.Join("..", "..", "plugins", "db_manager", "dotnet", "DbManagerPluginModern.cs")},
-		{name: "net35_compat", path: filepath.Join("..", "..", "plugins", "db_manager", "dotnet", "DbManagerPlugin.cs")},
+		{name: "net8_modern", path: filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "dotnet", "DbManagerPluginModern.cs")},
+		{name: "net35_compat", path: filepath.Join("..", "..", "runtimes", "plugins", "db_manager", "dotnet", "DbManagerPlugin.cs")},
 	}
 
 	for _, variant := range variants {

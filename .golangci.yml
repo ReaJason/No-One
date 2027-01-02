@@ -12,6 +12,13 @@ formatters:
     goimports:
       local-prefixes:
         - noone
+  exclusions:
+    paths:
+      - build
+      - frontend
+      - tests/e2e
+      - runtimes
+      - tests/lab
 
 linters:
   default: none
@@ -108,10 +115,7 @@ linters:
           - unparam
     paths:
       - build
-      - bin
       - frontend
-      - e2e
-      - javagen-cli
-      - lab
-      - connectors
-      - plugins
+      - tests/e2e
+      - runtimes
+      - tests/lab

@@ -1150,7 +1150,7 @@ func TestDotNetStaticAshxMonoIntegration(t *testing.T) {
 		t.Skip("skipping mono/netfx static ASHX integration test in -short mode")
 	}
 	tc := resolveAshxRuntimeToolchain(t)
-	ashxBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "connectors", "dotnet", "NoOneConnector.ashx"))
+	ashxBytes, err := os.ReadFile(filepath.Join("..", "..", "..", "runtimes", "connectors", "dotnet", "NoOneConnector.ashx"))
 	if err != nil {
 		t.Fatal(err)
 	}

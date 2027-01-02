@@ -8,14 +8,14 @@ const http2 = require('http2');
 const net = require('net');
 const crypto = require('crypto');
 const zlib = require('zlib');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, deriveDuplexInitLenMask, buildImplicitAAD, sealAEAD, openAEAD } = require('../../../connectors/node/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys, deriveSessionKeys, deriveDuplexInitLenMask, buildImplicitAAD, sealAEAD, openAEAD } = require('../../../runtimes/connectors/node/NoOneConnector.js');
 
 const psk = Buffer.alloc(32, 0x51);
 const base = Buffer.alloc(12, 0x61);
 const keys = deriveKeys(psk, base);
 const endpointID = Buffer.concat([base, crypto.randomBytes(4)]);
 const connector = new NoOneConnector(psk, base, endpointID.subarray(12), { websocketUpgrade: true, http2Trailers: true, chunkedStreaming: true });
-const muxPayload = fs.readFileSync(path.join(__dirname, '../../../connectors/node/mux/node_mux_ext.js'));
+const muxPayload = fs.readFileSync(path.join(__dirname, '../../../runtimes/connectors/node/mux/node_mux_ext.js'));
 
 const now = () => Math.floor(Date.now() / 1000);
 let nonceCounter = 1;

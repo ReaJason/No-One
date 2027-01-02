@@ -76,7 +76,7 @@ jobs:
           path: |
             ~/.gradle/caches/modules-2
             ~/.gradle/wrapper
-          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('javagen-cli/build.gradle.kts', 'javagen-cli/gradle.lockfile', 'javagen-cli/gradle/verification-metadata.xml', 'javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-modules-v1-${{ runner.os }}-${{ hashFiles('runtimes/javagen-cli/build.gradle.kts', 'runtimes/javagen-cli/gradle.lockfile', 'runtimes/javagen-cli/gradle/verification-metadata.xml', 'runtimes/javagen-cli/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-modules-v1-${{ runner.os }}-
 
@@ -88,16 +88,16 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/cache/jmods
-          key: jmods-jdk17-${{ hashFiles('scripts/build-jre.sh') }}
+          key: jmods-jdk17-${{ hashFiles('packaging/scripts/build-jre.sh') }}
           restore-keys: |
             jmods-jdk17-
 
       - name: Build and verify javagen payload
-        run: ./scripts/build-javagen.sh build/javagen
+        run: ./packaging/scripts/build-javagen.sh build/javagen
 
       - name: Build 5-platform minimal jlink JREs
         timeout-minutes: 25
-        run: ./scripts/build-jre.sh --all --fetch-jmods --javagen-dir build/javagen --out-root build/jre
+        run: ./packaging/scripts/build-jre.sh --all --fetch-jmods --javagen-dir build/javagen --out-root build/jre
 
       - name: Upload javagen payload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -251,10 +251,10 @@ jobs:
             base_args+=(--skip-notarize)
           fi
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            ./scripts/build-macos.sh "${base_args[@]}" --without-javagen
+            ./packaging/scripts/build-macos.sh "${base_args[@]}" --without-javagen
           else
-            ./scripts/build-macos.sh "${base_args[@]}"
-            ./scripts/build-macos.sh "${base_args[@]}" --without-jre --skip-build-command
+            ./packaging/scripts/build-macos.sh "${base_args[@]}"
+            ./packaging/scripts/build-macos.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
 
       - name: Smoke-test host macOS bundle binary (standard & -no-jre)
@@ -516,10 +516,10 @@ jobs:
             --zip
           )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            ./scripts/build-windows.sh "${base_args[@]}" --without-javagen
+            ./packaging/scripts/build-windows.sh "${base_args[@]}" --without-javagen
           else
-            ./scripts/build-windows.sh "${base_args[@]}"
-            ./scripts/build-windows.sh "${base_args[@]}" --without-jre --skip-build-command
+            ./packaging/scripts/build-windows.sh "${base_args[@]}"
+            ./packaging/scripts/build-windows.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
 
       - name: Verify Windows Authenticode signatures
@@ -748,10 +748,10 @@ jobs:
             --version "$VERSION"
           )
           if [ "$INCLUDE_JAVAGEN" != "true" ]; then
-            ./scripts/build-linux.sh "${base_args[@]}" --without-javagen
+            ./packaging/scripts/build-linux.sh "${base_args[@]}" --without-javagen
           else
-            ./scripts/build-linux.sh "${base_args[@]}"
-            ./scripts/build-linux.sh "${base_args[@]}" --without-jre --skip-build-command
+            ./packaging/scripts/build-linux.sh "${base_args[@]}"
+            ./packaging/scripts/build-linux.sh "${base_args[@]}" --without-jre --skip-build-command
           fi
 
       - name: Smoke-test Linux amd64 archive (standard & -no-jre)

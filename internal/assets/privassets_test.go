@@ -32,7 +32,7 @@ func TestListWindowsPrivChainsReturnsIndependentDescriptors(t *testing.T) {
 	if reloadedAppx.SourcePaths[0] == "mutated" {
 		t.Fatalf("global source paths changed after caller mutation: %v", reloadedAppx.SourcePaths)
 	}
-	if !slices.Contains(reloadedAppx.SourcePaths, "plugins/priv_chains/windows/common/AppxCatalog.cs") {
+	if !slices.Contains(reloadedAppx.SourcePaths, "runtimes/plugins/priv_chains/windows/common/AppxCatalog.cs") {
 		t.Fatalf("AppX catalog source is missing from %v", reloadedAppx.SourcePaths)
 	}
 

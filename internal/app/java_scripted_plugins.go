@@ -321,11 +321,12 @@ func validateJavaScriptedPluginParams(schema []JavaScriptedPluginArg, raw map[st
 					Message: fmt.Sprintf("parameter %q must be true or false", arg.Key),
 				}
 			}
-			if lower == "1" {
+			switch lower {
+			case "1":
 				resolved[arg.Key] = "true"
-			} else if lower == "0" {
+			case "0":
 				resolved[arg.Key] = "false"
-			} else {
+			default:
 				resolved[arg.Key] = lower
 			}
 		case "select":

@@ -4,7 +4,7 @@ const vm = require('vm');
 const crypto = require('crypto');
 const vectorPath = process.argv[2] || path.join(__dirname, '..', 'vectors.json');
 const outPath = process.argv[3] || path.join(__dirname, '..', 'testdata', 'out_asp.json');
-const sourcePath = path.join(__dirname, '..', '..', '..', 'connectors', 'asp', 'NoOneConnector.asp');
+const sourcePath = path.join(__dirname, '..', '..', '..', 'runtimes', 'connectors', 'asp', 'NoOneConnector.asp');
 const raw = fs.readFileSync(sourcePath, 'utf8');
 const match = raw.match(/^<%@\s*Language="JScript"\s*%><%([\s\S]*)%>\s*$/);
 if (!match) throw new Error('invalid Classic ASP wrapper');

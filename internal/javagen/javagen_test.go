@@ -1458,7 +1458,7 @@ func TestDiscoverRuntimeMyGoDevMode(t *testing.T) {
 		t.Setenv("MYGO_DEV_URL", "")
 
 		root := t.TempDir()
-		distDir := filepath.Join(root, "javagen-cli", "build", "javagen-dist")
+		distDir := filepath.Join(root, "runtimes", "javagen-cli", "build", "javagen-dist")
 		if err := os.MkdirAll(distDir, 0o755); err != nil {
 			t.Fatal(err)
 		}

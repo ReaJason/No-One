@@ -27,15 +27,15 @@ const fixtureHost = fixture.host;
 const dotnetBin = process.env.DOTNET_BIN || 'dotnet';
 
 const portScanScripts = [
-  ['port_scan', fs.readFileSync(path.join(root, 'plugins', 'port_scan', 'asp', 'port_scan.asp.js'), 'utf8')],
-  ['port_scan_js58', fs.readFileSync(path.join(root, 'plugins', 'port_scan', 'asp', 'port_scan_js58_win.asp.js'), 'utf8')]
+  ['port_scan', fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'port_scan', 'asp', 'port_scan.asp.js'), 'utf8')],
+  ['port_scan_js58', fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'port_scan', 'asp', 'port_scan_js58_win.asp.js'), 'utf8')]
 ];
 const reconScripts = [
-  ['recon', fs.readFileSync(path.join(root, 'plugins', 'recon', 'asp', 'recon.asp.js'), 'utf8')],
-  ['recon_js58', fs.readFileSync(path.join(root, 'plugins', 'recon', 'asp', 'recon_js58_win.asp.js'), 'utf8')]
+  ['recon', fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'recon', 'asp', 'recon.asp.js'), 'utf8')],
+  ['recon_js58', fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'recon', 'asp', 'recon_js58_win.asp.js'), 'utf8')]
 ];
-const portScanCs = fs.readFileSync(path.join(root, 'plugins', 'port_scan', 'dotnet', 'PortScanPlugin.cs'));
-const reconCs = fs.readFileSync(path.join(root, 'plugins', 'recon', 'dotnet', 'ReconPlugin.cs'));
+const portScanCs = fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'port_scan', 'dotnet', 'PortScanPlugin.cs'));
+const reconCs = fs.readFileSync(path.join(root, 'runtimes', 'plugins', 'recon', 'dotnet', 'ReconPlugin.cs'));
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);

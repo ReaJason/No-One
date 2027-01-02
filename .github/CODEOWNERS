@@ -3,5 +3,5 @@
 /.github/CODEOWNERS @ReaJason
 /.github/workflows/ @ReaJason
 /AGENTS.md @ReaJason
-/e2e/ @ReaJason
+/tests/e2e/ @ReaJason
 /internal/guardrails/ @ReaJason

@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
 
 import { EN_MESSAGES, type I18nKey, type TranslateFn } from '../../lib/i18n/en.ts';
 import { ZH_MESSAGES } from '../../lib/i18n/zh.ts';
-import { MCP_TOOL_DESC_KEYS, resolveMcpToolDescription } from './mcpToolCatalog.ts';
+import {
+  FALLBACK_MCP_TOOLS,
+  MCP_TOOL_DESC_KEYS,
+  resolveMcpToolDescription,
+} from './mcpToolCatalog.ts';
 
 function makeTranslator(messages: Record<I18nKey, string>): TranslateFn {
   return (key, params) => {
@@ -32,39 +33,17 @@ const FORBIDDEN_INTERNAL_SYMBOLS = [
 
 const CANONICAL_MCP_IDENT = /^[a-z][a-z0-9_]*$/;
 
-function loadFallbackMcpToolsFromView(): Array<{ name: string; category: string }> {
-  const here = path.dirname(fileURLToPath(import.meta.url));
-  const src = fs.readFileSync(path.resolve(here, '../MCPView.tsx'), 'utf8');
-  const startMarker = 'const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [';
-  const startIdx = src.indexOf(startMarker);
-  assert.ok(startIdx >= 0, 'MCPView.tsx missing FALLBACK_MCP_TOOLS declaration');
-  const endIdx = src.indexOf('];', startIdx);
-  assert.ok(endIdx > startIdx, 'MCPView.tsx unterminated FALLBACK_MCP_TOOLS array');
-  const block = src.slice(startIdx + startMarker.length, endIdx);
-
-  const entries: Array<{ name: string; category: string }> = [];
-  for (const match of block.matchAll(/\{[^}]*\}/g)) {
-    const nameMatch = match[0].match(/name:\s*'([^']+)'/);
-    const categoryMatch = match[0].match(/category:\s*'([^']*)'/);
-    if (nameMatch) {
-      entries.push({ name: nameMatch[1], category: categoryMatch?.[1] ?? '' });
-    }
-  }
-  return entries;
-}
-
-test('all MCP tools match MCPView catalog and have plain-language EN and ZH descriptions without internal jargon', () => {
-  const fallbackTools = loadFallbackMcpToolsFromView();
-  const fallbackNames = fallbackTools.map((tool) => tool.name);
+test('all MCP tools match FALLBACK_MCP_TOOLS catalog and have plain-language EN and ZH descriptions without internal jargon', () => {
+  const fallbackNames = FALLBACK_MCP_TOOLS.map((tool) => tool.name);
   const toolNames = Object.keys(MCP_TOOL_DESC_KEYS);
 
   assert.ok(toolNames.length >= 100, `expected >= 100 MCP tools, got ${toolNames.length}`);
   assert.deepEqual([...toolNames].sort(), [...fallbackNames].sort());
 
-  for (const tool of fallbackTools) {
+  for (const tool of FALLBACK_MCP_TOOLS) {
     assert.match(tool.name, CANONICAL_MCP_IDENT, `non-canonical MCP tool name: ${tool.name}`);
     assert.match(
-      tool.category,
+      tool.category ?? '',
       CANONICAL_MCP_IDENT,
       `non-canonical MCP tool category for ${tool.name}: ${JSON.stringify(tool.category)}`
     );

@@ -217,7 +217,7 @@ func validateBuiltinCapabilityParity(in builtinCapabilityParityInput) []string {
 				interopCorpus := in.interopTextByRT[v.Runtime]
 				baseFile := filepath.Base(v.DistPath)
 				if !strings.Contains(interopCorpus, pluginID) && !strings.Contains(interopCorpus, baseFile) {
-					violations = append(violations, fmt.Sprintf("builtin plugin %q for runtime %q is not referenced in tests/interop/%s or scripts/run-interop.sh", pluginID, v.Runtime, v.Runtime))
+					violations = append(violations, fmt.Sprintf("builtin plugin %q for runtime %q is not referenced in tests/interop/%s or tests/scripts/run-interop.sh", pluginID, v.Runtime, v.Runtime))
 				}
 			}
 		}
@@ -231,9 +231,9 @@ func isInternalDotNetContainerPlugin(pluginID string) bool {
 
 func collectInteropCorpus(t *testing.T, root string) map[string]string {
 	t.Helper()
-	runInteropRaw, err := os.ReadFile(filepath.Join(root, "scripts", "run-interop.sh"))
+	runInteropRaw, err := os.ReadFile(filepath.Join(root, "tests", "scripts", "run-interop.sh"))
 	if err != nil {
-		t.Fatalf("read scripts/run-interop.sh: %v", err)
+		t.Fatalf("read tests/scripts/run-interop.sh: %v", err)
 	}
 	shared := string(runInteropRaw)
 	if raw, readErr := os.ReadFile(filepath.Join(root, "tests", "interop", "plugin_interop_test.go")); readErr == nil {
@@ -360,14 +360,14 @@ type parsedFrontendScope struct {
 	highRisk bool
 }
 
-func parseFrontendMCPCatalog(src string) ([]parsedFrontendTool, []parsedFrontendScope, map[string]bool, error) {
-	_, restFB, ok := strings.Cut(src, "const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [")
+func parseFrontendMCPCatalog(toolCatalogSrc, scopesSrc string) ([]parsedFrontendTool, []parsedFrontendScope, map[string]bool, error) {
+	_, restFB, ok := strings.Cut(toolCatalogSrc, "FALLBACK_MCP_TOOLS: MCPToolInfo[] = [")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing FALLBACK_MCP_TOOLS declaration")
+		return nil, nil, nil, fmt.Errorf("mcpToolCatalog.ts missing FALLBACK_MCP_TOOLS declaration")
 	}
 	fbBlock, _, ok := strings.Cut(restFB, "];")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("unterminated FALLBACK_MCP_TOOLS array")
+		return nil, nil, nil, fmt.Errorf("mcpToolCatalog.ts unterminated FALLBACK_MCP_TOOLS array")
 	}
 	reObj := regexp.MustCompile(`\{[^{}]*\}`)
 	reName := regexp.MustCompile(`name:\s*'([a-z0-9_]+)'`)
@@ -387,17 +387,17 @@ func parseFrontendMCPCatalog(src string) ([]parsedFrontendTool, []parsedFrontend
 		tools = append(tools, parsedFrontendTool{name: nm[1], category: cat[1], requiredScope: sc})
 	}
 
-	_, restPS, ok := strings.Cut(src, "const PLUGIN_SCOPES")
+	_, restPS, ok := strings.Cut(scopesSrc, "PLUGIN_SCOPES")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing PLUGIN_SCOPES declaration")
+		return nil, nil, nil, fmt.Errorf("mcpScopes.ts missing PLUGIN_SCOPES declaration")
 	}
 	_, restPSArr, ok := strings.Cut(restPS, "= [")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("malformed PLUGIN_SCOPES array")
+		return nil, nil, nil, fmt.Errorf("mcpScopes.ts malformed PLUGIN_SCOPES array")
 	}
 	psBlock, _, ok := strings.Cut(restPSArr, "];")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("unterminated PLUGIN_SCOPES array")
+		return nil, nil, nil, fmt.Errorf("mcpScopes.ts unterminated PLUGIN_SCOPES array")
 	}
 	reScopeID := regexp.MustCompile(`id:\s*'([a-z0-9:_]+)'`)
 	reHighRisk := regexp.MustCompile(`highRisk:\s*(true|false)`)
@@ -411,13 +411,13 @@ func parseFrontendMCPCatalog(src string) ([]parsedFrontendTool, []parsedFrontend
 		scopes = append(scopes, parsedFrontendScope{id: id[1], highRisk: hr[1] == "true"})
 	}
 
-	_, restHR, ok := strings.Cut(src, "const HIGH_RISK_SCOPES = new Set([")
+	_, restHR, ok := strings.Cut(scopesSrc, "HIGH_RISK_SCOPES = new Set([")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("missing HIGH_RISK_SCOPES declaration")
+		return nil, nil, nil, fmt.Errorf("mcpScopes.ts missing HIGH_RISK_SCOPES declaration")
 	}
 	hrBlock, _, ok := strings.Cut(restHR, "]);")
 	if !ok {
-		return nil, nil, nil, fmt.Errorf("unterminated HIGH_RISK_SCOPES set")
+		return nil, nil, nil, fmt.Errorf("mcpScopes.ts unterminated HIGH_RISK_SCOPES set")
 	}
 	highRiskSet := make(map[string]bool)
 	for _, m := range regexp.MustCompile(`'([a-z0-9:_]+)'`).FindAllStringSubmatch(hrBlock, -1) {
@@ -426,8 +426,8 @@ func parseFrontendMCPCatalog(src string) ([]parsedFrontendTool, []parsedFrontend
 	return tools, scopes, highRiskSet, nil
 }
 
-func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolSpec, backendScopes []string, isHighRisk func(string) bool) []string {
-	feTools, feScopes, feHighRisk, err := parseFrontendMCPCatalog(mcpViewSrc)
+func validateFrontendMCPParity(toolCatalogSrc, scopesSrc string, backendTools []mcpserver.ToolSpec, backendScopes []string, isHighRisk func(string) bool) []string {
+	feTools, feScopes, feHighRisk, err := parseFrontendMCPCatalog(toolCatalogSrc, scopesSrc)
 	if err != nil {
 		return []string{err.Error()}
 	}
@@ -435,7 +435,7 @@ func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolS
 	feToolByName := make(map[string]parsedFrontendTool, len(feTools))
 	for _, ft := range feTools {
 		if _, dup := feToolByName[ft.name]; dup {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx FALLBACK_MCP_TOOLS duplicates tool %q", ft.name))
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts FALLBACK_MCP_TOOLS duplicates tool %q", ft.name))
 		}
 		feToolByName[ft.name] = ft
 	}
@@ -451,19 +451,19 @@ func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolS
 		}
 		ft, ok := feToolByName[bt.Name]
 		if !ok {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx FALLBACK_MCP_TOOLS missing backend tool %q", bt.Name))
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts FALLBACK_MCP_TOOLS missing backend tool %q", bt.Name))
 			continue
 		}
 		if ft.category != bt.Category {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx tool %q category = %q, want %q", bt.Name, ft.category, bt.Category))
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts tool %q category = %q, want %q", bt.Name, ft.category, bt.Category))
 		}
 		if ft.requiredScope != bt.RequiredScope {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx tool %q required_scope = %q, want %q", bt.Name, ft.requiredScope, bt.RequiredScope))
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts tool %q required_scope = %q, want %q", bt.Name, ft.requiredScope, bt.RequiredScope))
 		}
 	}
 	for name := range feToolByName {
 		if _, ok := beToolByName[name]; !ok {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx FALLBACK_MCP_TOOLS has extra tool %q not in mcpserver", name))
+			violations = append(violations, fmt.Sprintf("mcpToolCatalog.ts FALLBACK_MCP_TOOLS has extra tool %q not in mcpserver", name))
 		}
 	}
 
@@ -474,28 +474,28 @@ func validateFrontendMCPParity(mcpViewSrc string, backendTools []mcpserver.ToolS
 	}
 	for _, fs := range feScopes {
 		if feScopeByID[fs.id] {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx PLUGIN_SCOPES duplicates %q", fs.id))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts PLUGIN_SCOPES duplicates %q", fs.id))
 		}
 		feScopeByID[fs.id] = true
 		if !beScopeSet[fs.id] {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx PLUGIN_SCOPES has unknown scope %q", fs.id))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts PLUGIN_SCOPES has unknown scope %q", fs.id))
 		}
 		wantHigh := isHighRisk(fs.id)
 		if fs.highRisk != wantHigh {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx PLUGIN_SCOPES[%q].highRisk = %v, want %v", fs.id, fs.highRisk, wantHigh))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts PLUGIN_SCOPES[%q].highRisk = %v, want %v", fs.id, fs.highRisk, wantHigh))
 		}
 		if feHighRisk[fs.id] != wantHigh {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx HIGH_RISK_SCOPES[%q] = %v, want %v", fs.id, feHighRisk[fs.id], wantHigh))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts HIGH_RISK_SCOPES[%q] = %v, want %v", fs.id, feHighRisk[fs.id], wantHigh))
 		}
 	}
 	for _, bs := range backendScopes {
 		if !feScopeByID[bs] {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx PLUGIN_SCOPES missing backend scope %q", bs))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts PLUGIN_SCOPES missing backend scope %q", bs))
 		}
 	}
 	for s := range feHighRisk {
 		if !beScopeSet[s] {
-			violations = append(violations, fmt.Sprintf("MCPView.tsx HIGH_RISK_SCOPES has unknown scope %q", s))
+			violations = append(violations, fmt.Sprintf("mcpScopes.ts HIGH_RISK_SCOPES has unknown scope %q", s))
 		}
 	}
 	return violations
@@ -550,22 +550,22 @@ func validateFrontendMCPDescCatalogParity(descCatalogSrc string, backendTools []
 
 func TestFrontendMCPCatalogAndScopesMatchBackend(t *testing.T) {
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "MCPView.tsx"))
+	toolCatalogRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "mcp", "mcpToolCatalog.ts"))
 	if err != nil {
-		t.Fatalf("read MCPView.tsx: %v", err)
+		t.Fatalf("read mcpToolCatalog.ts: %v", err)
+	}
+	scopesRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "lib", "mcpScopes.ts"))
+	if err != nil {
+		t.Fatalf("read mcpScopes.ts: %v", err)
 	}
 	mcpSrv := mcpserver.New(nil)
-	violations := validateFrontendMCPParity(string(raw), mcpSrv.Tools(), app.AllMCPPluginScopes(), app.IsHighRiskMCPScope)
+	violations := validateFrontendMCPParity(string(toolCatalogRaw), string(scopesRaw), mcpSrv.Tools(), app.AllMCPPluginScopes(), app.IsHighRiskMCPScope)
 	for _, v := range violations {
 		t.Error(v)
 	}
 
-	descRaw, err := os.ReadFile(filepath.Join(root, "frontend", "src", "components", "mcp", "mcpToolCatalog.ts"))
-	if err != nil {
-		t.Fatalf("read mcpToolCatalog.ts: %v", err)
-	}
 	en, zh := loadI18nCatalogs(t, root)
-	for _, v := range validateFrontendMCPDescCatalogParity(string(descRaw), mcpSrv.Tools(), en, zh) {
+	for _, v := range validateFrontendMCPDescCatalogParity(string(toolCatalogRaw), mcpSrv.Tools(), en, zh) {
 		t.Error(v)
 	}
 }

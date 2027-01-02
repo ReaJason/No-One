@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"maps"
 	"net/http"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -40,9 +42,40 @@ func runClassicASPVMSession(t *testing.T, node, script, pskHex, method, contentT
 	return runClassicASPVMSessionOptions(t, node, script, pskHex, method, contentType, body, headers, query, cookies, application, allowApplication, false)
 }
 
+type aspVMOptions struct {
+	AllowApplication      bool
+	AllowFSO              bool
+	FSOReadOnly           bool
+	SimulateWindowsCP1252 bool
+	ServerVars            map[string]string
+}
+
 func runClassicASPVMSessionOptions(t *testing.T, node, script, pskHex, method, contentType string, body []byte, headers, query, cookies, application map[string]string, allowApplication, allowFSO bool) aspVMResult {
 	t.Helper()
-	input := map[string]any{"script": script, "psk": pskHex, "method": method, "content_type": contentType, "body_b64": base64.StdEncoding.EncodeToString(body), "headers": headers, "query": query, "cookies": cookies, "application": application, "allow_application": allowApplication, "allow_fso": allowFSO}
+	return runClassicASPVMSessionConfig(t, node, script, pskHex, method, contentType, body, headers, query, cookies, application, aspVMOptions{
+		AllowApplication: allowApplication,
+		AllowFSO:         allowFSO,
+	})
+}
+
+func runClassicASPVMSessionConfig(t *testing.T, node, script, pskHex, method, contentType string, body []byte, headers, query, cookies, application map[string]string, opts aspVMOptions) aspVMResult {
+	t.Helper()
+	input := map[string]any{
+		"script":                  script,
+		"psk":                     pskHex,
+		"method":                  method,
+		"content_type":            contentType,
+		"body_b64":                base64.StdEncoding.EncodeToString(body),
+		"headers":                 headers,
+		"query":                   query,
+		"cookies":                 cookies,
+		"application":             application,
+		"allow_application":       opts.AllowApplication,
+		"allow_fso":               opts.AllowFSO,
+		"fso_readonly":            opts.FSOReadOnly,
+		"simulate_windows_cp1252": opts.SimulateWindowsCP1252,
+		"server_vars":             opts.ServerVars,
+	}
 	payload, err := json.Marshal(input)
 	if err != nil {
 		t.Fatal(err)
@@ -60,6 +93,7 @@ const variables = {
   HTTP_COOKIE: Object.keys(input.cookies || {}).map(k => k + '=' + input.cookies[k]).join('; ')
 };
 for (const key of Object.keys(input.headers || {})) variables['HTTP_' + key.toUpperCase().replace(/-/g, '_')] = input.headers[key];
+for (const key of Object.keys(input.server_vars || {})) variables[key] = input.server_vars[key];
 const storage = input.application || {};
 let applicationAccesses = 0, applicationWrites = 0;
 const application = function(key) {
@@ -73,7 +107,16 @@ application.Contents = new Proxy({ Remove(key) { applicationAccesses++; applicat
 application.Lock = function() { applicationAccesses++; };
 application.Unlock = function() { applicationAccesses++; };
 let server = null;
-if (input.allow_fso) {
+const cp1252Enc = {128:8364,130:8218,131:402,132:8222,133:8230,134:8224,135:8225,136:710,137:8240,138:352,139:8249,140:338,142:381,145:8216,146:8217,147:8220,148:8221,149:8226,150:8211,151:8212,152:732,153:8482,154:353,155:8250,156:339,158:382,159:376};
+const bytesToWinLatin1 = bytes => {
+  let out = '';
+  for (let i = 0; i < bytes.length; i++) {
+    const b = bytes[i] & 255;
+    out += String.fromCharCode(input.simulate_windows_cp1252 ? (cp1252Enc[b] || b) : b);
+  }
+  return out;
+};
+if (input.allow_fso || input.simulate_windows_cp1252) {
   const files = new Map();
   const normalize = value => String(value);
   const fso = {
@@ -93,23 +136,38 @@ if (input.allow_fso) {
     }
   };
   const createStream = () => {
-    let buffer = '';
+    let rawBytes = [];
+    let textBuf = '';
     return {
       Type: 0, Charset: '', Position: 0, Open() {}, Close() {},
-      WriteText(value) { buffer = String(value); },
-      ReadText() { return buffer; },
+      Write(value) {
+        if (value && value._comBytes) rawBytes = value._comBytes.slice();
+        else if (Array.isArray(value)) rawBytes = value.slice();
+      },
+      WriteText(value) {
+        textBuf = String(value);
+        rawBytes = Array.from(Buffer.from(textBuf, 'latin1'));
+      },
+      ReadText() {
+        if (input.simulate_windows_cp1252) return bytesToWinLatin1(rawBytes);
+        return textBuf || Buffer.from(rawBytes).toString('latin1');
+      },
       LoadFromFile(key) {
         const entry = files.get(normalize(key));
         if (!entry) throw new Error('missing file');
-        buffer = entry.data;
+        rawBytes = entry.bytes.slice();
+        textBuf = Buffer.from(rawBytes).toString('latin1');
       },
-      Read() { return Array.from(Buffer.from(buffer, 'latin1')); },
-      SaveToFile(key) { files.set(normalize(key), { data: buffer, mtime: Date.now() }); }
+      Read() { return input.simulate_windows_cp1252 ? { _comBytes: rawBytes.slice() } : rawBytes.slice(); },
+      SaveToFile(key) {
+        if (input.fso_readonly) throw new Error('Access is denied');
+        files.set(normalize(key), { bytes: rawBytes.slice(), mtime: Date.now() });
+      }
     };
   };
   server = {
     CreateObject(name) {
-      if (name === 'Scripting.FileSystemObject') return fso;
+      if (name === 'Scripting.FileSystemObject' && input.allow_fso) return fso;
       if (name === 'ADODB.Stream') return createStream();
       throw new Error('unsupported object ' + name);
     }
@@ -118,13 +176,24 @@ if (input.allow_fso) {
 const sandbox = {
   Request: {
     TotalBytes: requestBody.length,
-    BinaryRead: () => requestBody,
-    ServerVariables: key => variables[key] || ''
+    BinaryRead: () => input.simulate_windows_cp1252 ? { _comBytes: requestBody.slice() } : requestBody,
+    ServerVariables: key => {
+      const val = variables[key] || '';
+      if (!input.simulate_windows_cp1252) return val;
+      return {
+        Count: val ? 1 : 0,
+        get Item() { return val || undefined; },
+        [Symbol.toPrimitive](hint) {
+          if (hint === 'string') throw new TypeError('COM IStringList String(v) fails');
+          return val;
+        }
+      };
+    }
   },
   Response: {
     Status: '', ContentType: '', Clear() { bodyChunks.length = 0; },
     AddHeader(key, value) { if (!responseHeaders[key]) responseHeaders[key] = []; responseHeaders[key].push(String(value)); },
-    BinaryWrite(value) { bodyChunks.push(Buffer.from(value)); },
+    BinaryWrite(value) { bodyChunks.push(Buffer.from(value && value._comBytes ? value._comBytes : value)); },
     Write(value) { bodyChunks.push(Buffer.from(String(value), 'utf8')); }
   }
 };
@@ -301,6 +370,9 @@ func stageClassicASPBundle(t *testing.T, node, script, pskHex string, keys envel
 }
 
 func TestClassicASPTrafficProfilesInNodeVM(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	node, err := exec.LookPath("node")
 	if err != nil {
 		t.Skip("node is unavailable")
@@ -695,6 +767,220 @@ func TestClassicASPDigestAwareHotReplacement(t *testing.T) {
 		t.Fatal("Classic ASP digest replacement did not overwrite source and rotate boot")
 	}
 	assertPong("2")
+}
+
+func TestClassicASPWindowsADODBStreamCP1252RoundTrip(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	_, keys := runtimeTestIdentity(t, pskHex)
+	profile := traffic.DefaultTrafficProfile()
+	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	application := map[string]string{}
+	opts := aspVMOptions{AllowApplication: true, SimulateWindowsCP1252: true}
+
+	exchange := func(wire []byte) []byte {
+		t.Helper()
+		encoded, encErr := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(wire, time.Now())
+		if encErr != nil {
+			t.Fatal(encErr)
+		}
+		res := runClassicASPVMSessionConfig(t, node, generated.Content, pskHex, encoded.Method, encoded.ContentType, encoded.Body, encoded.Headers, encoded.Query, encoded.Cookies, application, opts)
+		frame, decErr := decodeClassicASPResponse(t, profile, res)
+		if decErr != nil {
+			t.Fatalf("decode response status=%q err=%v", res.Status, decErr)
+		}
+		return frame
+	}
+
+	pingPlain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
+	challengeWire := exchange(aspRequest(t, keys, 0, pingPlain))
+	_, challengePlain, err := envelope.UnpackFrame(keys, challengeWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge, ok := bootstrap.ParseChallenge(challengePlain)
+	if !ok || challenge.StubCaps != bootstrap.CapPersistMemory {
+		t.Fatalf("CP1252 challenge caps=%d ok=%t", challenge.StubCaps, ok)
+	}
+	bundle, err := bootstrap.PrepareConnectorBundle(bootstrap.RuntimeASP, challenge.StubCaps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transferID := []byte("cp125201")
+	chunkSize := bootstrap.ComputeMaxChunkPayload(profile, challenge.MaxChunkBytes, len(bundle.Meta))
+	totalChunks := (len(bundle.Payload) + chunkSize - 1) / chunkSize
+	for idx := range totalChunks {
+		start := idx * chunkSize
+		end := min(start+chunkSize, len(bundle.Payload))
+		stage := make([]byte, 56+end-start)
+		copy(stage, "NNBS\x05")
+		stage[5] = 1
+		copy(stage[8:16], transferID)
+		binary.BigEndian.PutUint16(stage[16:18], uint16(idx))
+		binary.BigEndian.PutUint16(stage[18:20], uint16(totalChunks))
+		binary.BigEndian.PutUint32(stage[20:24], uint32(len(bundle.Payload)))
+		copy(stage[24:56], bundle.RawSHA256[:])
+		copy(stage[56:], bundle.Payload[start:end])
+		ackWire := exchange(aspRequest(t, keys, envelope.FlagBootstrap, stage))
+		_, ackPlain, unpackErr := envelope.UnpackFrame(keys, ackWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+		if unpackErr != nil {
+			t.Fatalf("stage chunk %d unpack: %v", idx, unpackErr)
+		}
+		if idx+1 == totalChunks && !bytes.Equal(ackPlain, []byte("NNBS\x05\x01\x00\x00")) {
+			t.Fatalf("final stage ack = %x", ackPlain)
+		}
+	}
+
+	allBytes := make([]byte, 256)
+	for i := range 256 {
+		allBytes[i] = byte(i)
+	}
+	echoPlain, _ := ntlv.EncodeMap(map[string]any{"op": "echo", "blob": allBytes})
+	echoWire := exchange(aspRequest(t, keys, 0, echoPlain))
+	_, echoResp, err := envelope.UnpackFrame(keys, echoWire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := ntlv.DecodeMap(echoResp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := decoded["blob"].([]byte)
+	if !bytes.Equal(got, allBytes) {
+		t.Fatalf("CP1252 echo blob mismatch: got %d bytes, want 256", len(got))
+	}
+}
+
+func TestClassicASPReadOnlyTempFallsBackToApplication(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	_, keys := runtimeTestIdentity(t, pskHex)
+	profile := traffic.DefaultTrafficProfile()
+	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	application := map[string]string{}
+	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
+	encoded, err := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(aspRequest(t, keys, 0, plain), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := runClassicASPVMSessionConfig(t, node, generated.Content, pskHex, encoded.Method, encoded.ContentType, encoded.Body, encoded.Headers, encoded.Query, encoded.Cookies, application, aspVMOptions{
+		AllowApplication: true,
+		AllowFSO:         true,
+		FSOReadOnly:      true,
+	})
+	wire, err := decodeClassicASPResponse(t, profile, res)
+	if err != nil {
+		t.Fatalf("readonly temp fallback failed status=%q err=%v", res.Status, err)
+	}
+	_, challengePlain, err := envelope.UnpackFrame(keys, wire, envelope.UnpackOptions{ExpectResponse: true, NowUnix: uint32(time.Now().Unix())})
+	if err != nil {
+		t.Fatal(err)
+	}
+	challenge, ok := bootstrap.ParseChallenge(challengePlain)
+	if !ok || challenge.StubCaps != bootstrap.CapPersistMemory {
+		t.Fatalf("readonly temp fallback caps=%d ok=%t, want CapPersistMemory", challenge.StubCaps, ok)
+	}
+	if res.ApplicationWrites == 0 {
+		t.Fatal("expected Application fallback writes when temp directory is read-only")
+	}
+}
+
+func TestClassicASPNoBareCOMMethodTruthinessChecks(t *testing.T) {
+	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	_, keys := runtimeTestIdentity(t, pskHex)
+	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), traffic.DefaultTrafficProfile())
+	forbidden := []string{
+		"!Server.CreateObject",
+		"&& Server.CreateObject)",
+		"&& Server.MapPath)",
+		"&& Request.ServerVariables)",
+		"&& fso.DeleteFile)",
+	}
+	checkSource := func(label, src string) {
+		t.Helper()
+		for _, bad := range forbidden {
+			if strings.Contains(src, bad) {
+				t.Errorf("%s contains bare COM method truthiness check %q (throws 800a01c2 in IIS JScript 5.8)", label, bad)
+			}
+		}
+	}
+	checkSource("generated asp stub", generated.Content)
+
+	connPath := filepath.Join("..", "..", "runtimes", "connectors", "asp", "NoOneConnector.asp")
+	connBytes, err := os.ReadFile(connPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", connPath, err)
+	}
+	checkSource(connPath, string(connBytes))
+
+	matches, err := filepath.Glob(filepath.Join("..", "..", "runtimes", "plugins", "*", "asp", "*.asp.js"))
+	if err != nil {
+		t.Fatalf("glob ASP plugins: %v", err)
+	}
+	if len(matches) == 0 {
+		t.Fatal("no Classic ASP plugins matched")
+	}
+	for _, path := range matches {
+		raw, readErr := os.ReadFile(path)
+		if readErr != nil {
+			t.Fatalf("read %s: %v", path, readErr)
+		}
+		checkSource(path, string(raw))
+	}
+}
+
+func TestClassicASPSlotIsolatesDistinctPhysicalPaths(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is unavailable")
+	}
+	const pskHex = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	_, keys := runtimeTestIdentity(t, pskHex)
+	profile := traffic.DefaultTrafficProfile()
+	generated := hooks.GenerateASPWithTrafficProfile(pskHex, hex.EncodeToString(keys.SiteBaseID[:]), profile)
+	plain, _ := ntlv.EncodeMap(map[string]any{"op": "ping"})
+
+	runSite := func(physPath string) map[string]string {
+		app := map[string]string{}
+		encoded, encErr := (traffic.HTTPFrameCodec{Profile: profile}).EncodeRequest(aspRequest(t, keys, 0, plain), time.Now())
+		if encErr != nil {
+			t.Fatal(encErr)
+		}
+		res := runClassicASPVMSessionConfig(t, node, generated.Content, pskHex, encoded.Method, encoded.ContentType, encoded.Body, encoded.Headers, encoded.Query, encoded.Cookies, app, aspVMOptions{
+			AllowApplication: true,
+			ServerVars: map[string]string{
+				"SCRIPT_NAME":        "/noone.asp",
+				"APPL_PHYSICAL_PATH": physPath,
+			},
+		})
+		if _, decErr := decodeClassicASPResponse(t, profile, res); decErr != nil {
+			t.Fatalf("site %s failed: %v", physPath, decErr)
+		}
+		return app
+	}
+
+	appX64 := runSite(`C:\noone-lab\sites\iis-classic-asp-x64\`)
+	appX86 := runSite(`C:\noone-lab\sites\iis-classic-asp-x86\`)
+	var keyX64, keyX86 string
+	for k := range appX64 {
+		if strings.HasSuffix(k, "_replay") {
+			keyX64 = k
+		}
+	}
+	for k := range appX86 {
+		if strings.HasSuffix(k, "_replay") {
+			keyX86 = k
+		}
+	}
+	if keyX64 == "" || keyX86 == "" || keyX64 == keyX86 {
+		t.Fatalf("expected distinct replay slot keys for distinct physical paths, got x64=%q x86=%q", keyX64, keyX86)
+	}
 }
 
 func mustBase64(t *testing.T, encoded string) []byte {

@@ -18,6 +18,7 @@ import {
   ContainerDetailRow,
 } from '@/components/container/ContainerInspectorShared';
 import { EmptyState } from '@/components/empty/EmptyState';
+import { isOfflineError } from '@/components/empty/FailedState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import {
@@ -828,44 +829,53 @@ export function DotNetContainerView({
 
       <ContextDetailsStrip contexts={snapshot?.contexts ?? []} t={t} />
 
-      {errorInfo && (
-        <div
-          className="flex shrink-0 flex-col gap-2 px-4 pt-3"
-          data-testid="dotnet-container-error"
-        >
-          <ErrorFeedbackPanel error={errorInfo} compact />
-          {rollbackGuide && (
+      {errorInfo &&
+        (() => {
+          const isSiteConnErr =
+            offlineCachedMode ||
+            isOfflineError(errorInfo) ||
+            errorInfo.category === 'auth_failed' ||
+            errorInfo.category === 'script_not_deployed' ||
+            errorInfo.category === 'credential_rebind';
+          return (
             <div
-              className="rounded-md border border-status-warn/40 bg-status-warn/8 px-3 py-2"
-              data-testid="dotnet-container-rollback-guide"
+              className="flex shrink-0 flex-col gap-2 px-4 pt-3"
+              data-testid="dotnet-container-error"
             >
-              <div className="mb-1 text-xs font-medium text-foreground">
-                {t('dc.rollback_guide')}
-              </div>
-              <div className="font-mono text-xs break-all text-muted-foreground select-text">
-                {rollbackGuide}
+              <ErrorFeedbackPanel error={errorInfo} compact onDismiss={() => setErrorInfo(null)} />
+              {rollbackGuide && (
+                <div
+                  className="rounded-md border border-status-warn/40 bg-status-warn/8 px-3 py-2"
+                  data-testid="dotnet-container-rollback-guide"
+                >
+                  <div className="mb-1 text-xs font-medium text-foreground">
+                    {t('dc.rollback_guide')}
+                  </div>
+                  <div className="font-mono text-xs break-all text-muted-foreground select-text">
+                    {rollbackGuide}
+                  </div>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {!offlineCachedMode && (
+                  <Button size="sm" variant="outline" onClick={() => void handleScan()}>
+                    {t('dc.scan')}
+                  </Button>
+                )}
+                {isSiteConnErr && onReconnect && (
+                  <Button size="sm" variant="outline" disabled={reconnecting} onClick={onReconnect}>
+                    {t('common.retry')}
+                  </Button>
+                )}
+                {isSiteConnErr && onOpenSettings && (
+                  <Button size="sm" variant="ghost" onClick={onOpenSettings}>
+                    {t('nav.settings')}
+                  </Button>
+                )}
               </div>
             </div>
-          )}
-          <div className="flex flex-wrap items-center gap-2">
-            {!offlineCachedMode && (
-              <Button size="sm" variant="outline" onClick={() => void handleScan()}>
-                {t('dc.scan')}
-              </Button>
-            )}
-            {onReconnect && (
-              <Button size="sm" variant="outline" disabled={reconnecting} onClick={onReconnect}>
-                {t('common.retry')}
-              </Button>
-            )}
-            {onOpenSettings && (
-              <Button size="sm" variant="ghost" onClick={onOpenSettings}>
-                {t('nav.settings')}
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
+          );
+        })()}
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">

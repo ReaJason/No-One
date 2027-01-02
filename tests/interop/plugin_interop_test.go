@@ -277,7 +277,7 @@ func startNodeBridge(t *testing.T) *nodeBridge {
 	}
 	const bridge = `
 const http = require('http');
-const { NoOneConnector } = require('./connectors/node/NoOneConnector.js');
+const { NoOneConnector } = require('./runtimes/connectors/node/NoOneConnector.js');
 const connector = new NoOneConnector(Buffer.from(process.env.NNEP_PSK, 'hex'), Buffer.from(process.env.NNEP_BASE, 'hex'), Buffer.alloc(4), { websocketUpgrade: true, chunkedStreaming: true });
 const server = http.createServer((req, res) => {
   const chunks = [];

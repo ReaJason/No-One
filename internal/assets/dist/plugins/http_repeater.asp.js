@@ -102,7 +102,7 @@ var req = null, backend = "";
 var progs = [["WinHttp.WinHttpRequest.5.1", "winhttp"], ["MSXML2.ServerXMLHTTP.6.0", "xmlhttp"], ["MSXML2.ServerXMLHTTP", "xmlhttp"]];
 for (var pi = 0; pi < progs.length; pi++) {
     try {
-        if (typeof Server !== "undefined" && Server.CreateObject) {
+        if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") {
             var cand = Server.CreateObject(progs[pi][0]);
             if (cand) { req = cand; backend = progs[pi][1]; break; }
         }
@@ -112,29 +112,29 @@ if (!req) return fail("com_unavailable", "WinHTTP/ServerXMLHTTP COM object unava
 
 try {
     var connMs = timeoutMs < 10000 ? timeoutMs : 10000;
-    if (typeof req.SetTimeouts === "function") req.SetTimeouts(connMs, connMs, timeoutMs, timeoutMs);
-    else if (typeof req.setTimeouts === "function") req.setTimeouts(connMs, connMs, timeoutMs, timeoutMs);
+    if (typeof req.SetTimeouts !== "undefined") req.SetTimeouts(connMs, connMs, timeoutMs, timeoutMs);
+    else if (typeof req.setTimeouts !== "undefined") req.setTimeouts(connMs, connMs, timeoutMs, timeoutMs);
 
     if (backend === "winhttp") {
         var setWinOpt = function(r, k, v) {
             try {
-                if (typeof r.setOption === "function") { r.setOption(k, v); return; }
+                if (typeof r.setOption !== "undefined") { r.setOption(k, v); return; }
                 (new Function("r", "k", "v", "r.Option(k) = v"))(r, k, v);
             } catch (oe) {}
         };
         if (insecureTls) setWinOpt(req, 4, 13056);
         setWinOpt(req, 6, followRedirects);
     } else {
-        try { if (insecureTls && typeof req.setOption === "function") req.setOption(2, 13056); } catch (so2) {}
+        try { if (insecureTls && typeof req.setOption !== "undefined") req.setOption(2, 13056); } catch (so2) {}
     }
 
-    if (typeof req.Open === "function") req.Open(method, rawUrl, false);
+    if (typeof req.Open !== "undefined") req.Open(method, rawUrl, false);
     else req.open(method, rawUrl, false);
 
     for (var si = 0; si < reqHeaders.length; si++) {
         try {
-            if (typeof req.SetRequestHeader === "function") req.SetRequestHeader(reqHeaders[si][0], reqHeaders[si][1]);
-            else if (typeof req.setRequestHeader === "function") req.setRequestHeader(reqHeaders[si][0], reqHeaders[si][1]);
+            if (typeof req.SetRequestHeader !== "undefined") req.SetRequestHeader(reqHeaders[si][0], reqHeaders[si][1]);
+            else if (typeof req.setRequestHeader !== "undefined") req.setRequestHeader(reqHeaders[si][0], reqHeaders[si][1]);
             else return fail("invalid_header", "SetRequestHeader unavailable for header " + reqHeaders[si][0]);
         } catch (she) {
             return fail("invalid_header", "failed to set header " + reqHeaders[si][0] + ": " + ((she && she.message) ? String(she.message) : String(she)));
@@ -145,7 +145,7 @@ try {
     if (bodyBytes && bodyBytes.length > 0) {
         sendPayload = bytesToUtf8Str(bodyBytes);
     }
-    if (typeof req.Send === "function") {
+    if (typeof req.Send !== "undefined") {
         if (sendPayload !== null) req.Send(sendPayload);
         else req.Send();
     } else {
@@ -166,8 +166,8 @@ try {
     try { statusText = String(req.StatusText || req.statusText || ""); } catch (stErr) {}
     var respHeaders = "";
     try {
-        if (typeof req.GetAllResponseHeaders === "function") respHeaders = String(req.GetAllResponseHeaders() || "");
-        else if (typeof req.getAllResponseHeaders === "function") respHeaders = String(req.getAllResponseHeaders() || "");
+        if (typeof req.GetAllResponseHeaders !== "undefined") respHeaders = String(req.GetAllResponseHeaders() || "");
+        else if (typeof req.getAllResponseHeaders !== "undefined") respHeaders = String(req.getAllResponseHeaders() || "");
     } catch (rhErr) {
         return fail("decode_failed", "failed to read response headers: " + ((rhErr && rhErr.message) ? String(rhErr.message) : String(rhErr)));
     }
@@ -184,9 +184,9 @@ try {
                 respBytes = new Array(takeLen);
                 for (var bi = 0; bi < takeLen; bi++) respBytes[bi] = rbVal[bi] & 255;
                 gotBin = true;
-            } else if (rbVal && typeof Server !== "undefined" && Server.CreateObject) {
+            } else if (rbVal && typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") {
                 var stm = Server.CreateObject("ADODB.Stream");
-                if (stm && typeof stm.Open === "function") {
+                if (stm && typeof stm.Open !== "undefined") {
                     try {
                         stm.Type = 1;
                         stm.Open();
@@ -200,13 +200,15 @@ try {
                         respBytes = new Array(limitBytes);
                         var written = 0;
                         var chunkCap = 8192;
+                        var cp1252 = {8364:128,8218:130,402:131,8222:132,8230:133,8224:134,8225:135,710:136,8240:137,352:138,8249:139,338:140,381:142,8216:145,8217:146,8220:147,8221:148,8226:149,8211:150,8212:151,732:152,8482:153,353:154,8250:155,339:156,382:158,376:159};
                         while (written < limitBytes && !stm.EOS) {
                             var want = limitBytes - written;
                             if (want > chunkCap) want = chunkCap;
                             var part = stm.ReadText(want);
                             if (!part || part.length === 0) break;
                             for (var li = 0; li < part.length && written < limitBytes; li++) {
-                                respBytes[written++] = part.charCodeAt(li) & 255;
+                                var ch = part.charCodeAt(li);
+                                respBytes[written++] = ch > 255 ? (cp1252[ch] || (ch & 255)) : ch;
                             }
                         }
                         if (!truncated && !stm.EOS) {

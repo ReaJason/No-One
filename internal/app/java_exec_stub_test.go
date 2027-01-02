@@ -26,7 +26,7 @@ func setupM2CompiledLayerOverrides(t *testing.T, jdk8Home string) []byte {
 	classesBytes := compilePluginJava15ToTemp(
 		t,
 		jdk8Home,
-		"plugins/java_inspector/java/JavaInspectorClassesPlugin.java",
+		"runtimes/plugins/java_inspector/java/JavaInspectorClassesPlugin.java",
 		assets.JavaCodeExecMaxClassBytes,
 	)
 	prev := resolveJavaInspectorLayerOverride
@@ -70,7 +70,7 @@ func TestJavaInspectorClassesPluginBytecodeConstraints(t *testing.T) {
 	raw := compilePluginJava15ToTemp(
 		t,
 		jdk8,
-		"plugins/java_inspector/java/JavaInspectorClassesPlugin.java",
+		"runtimes/plugins/java_inspector/java/JavaInspectorClassesPlugin.java",
 		assets.JavaCodeExecMaxClassBytes,
 	)
 	if _, fqcn, err := javaclass.RandomizeClassName(raw, "Plugin"); err != nil || fqcn == "" {

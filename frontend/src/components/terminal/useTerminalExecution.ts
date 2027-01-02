@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-import { api, ApiError, formatErrorHint } from '@/api';
+import { api, ApiError, classifyError, formatErrorHint, formatErrorMessage } from '@/api';
 import type { CodeOperationCompletion } from '@/components/terminal/CodeOperationsDialog';
 import {
   formatTranscriptExport,
@@ -97,7 +97,7 @@ export function useTerminalExecution({
   onClearScreen,
   onUpdatePreferences,
 }: UseTerminalExecutionOptions) {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const { pending: running, run: runCommandAction } = usePendingAction();
   const { pending: opsecDisabling, run: runDisableOpsecAction } = usePendingAction();
   const showRunSpinner = useDelayedLoading(running);
@@ -282,6 +282,9 @@ export function useTerminalExecution({
         } catch (err) {
           const wasAborted = ctrl.signal.aborted;
           const errorCode = err instanceof ApiError ? err.code : undefined;
+          const errorInfo = wasAborted
+            ? undefined
+            : classifyError(err, locale, { context: 'terminal' });
           if (errorCode === 'opsec_blocked') {
             onSetBlockedCommand({ cmd, identity: requestIdentity });
           }
@@ -297,8 +300,9 @@ export function useTerminalExecution({
                 ? t('term.aborted_notice')
                 : errorCode === 'opsec_blocked'
                   ? t('term.opsec_blocked_error')
-                  : formatErrorHint(err),
+                  : formatErrorMessage(errorInfo!, locale, { includeDetail: true }),
               errorCode,
+              errorInfo,
               privilege: {
                 requested_identity: requestIdentity,
                 effective_identity: '',
@@ -346,6 +350,7 @@ export function useTerminalExecution({
       shellPath,
       shellPathErrorText,
       site.id,
+      locale,
       t,
       templateErrorText,
       timeoutMs,

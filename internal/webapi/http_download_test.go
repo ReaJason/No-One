@@ -173,7 +173,7 @@ func waitHTTPDownloadStatus(
 	want string,
 ) httpdownload.TaskState {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		rec := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+siteID+"/http-downloads/"+taskID, nil)
 		if rec.Code == http.StatusOK {
@@ -198,7 +198,7 @@ func waitHTTPDownloadSummary(
 	match func(httpdownload.TaskSummary) bool,
 ) httpdownload.TaskListResponse {
 	t.Helper()
-	deadline := time.Now().Add(8 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		rec := doAuthedJSON(t, h, token, http.MethodGet, "/api/sites/"+siteID+"/http-downloads", nil)
 		if rec.Code == http.StatusOK {

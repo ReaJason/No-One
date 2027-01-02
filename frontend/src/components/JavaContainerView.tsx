@@ -19,6 +19,7 @@ import {
   ContainerDetailRow,
 } from '@/components/container/ContainerInspectorShared';
 import { EmptyState } from '@/components/empty/EmptyState';
+import { isOfflineError } from '@/components/empty/FailedState';
 import { DiagnosticsWireframe } from '@/components/empty/EmptyWireframes';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
 import {
@@ -781,28 +782,37 @@ export function JavaContainerView({
         <ContextDetailsStrip contexts={visibleContexts} t={t} />
       )}
 
-      {errorInfo && (
-        <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
-          <ErrorFeedbackPanel error={errorInfo} compact />
-          <div className="flex flex-wrap items-center gap-2">
-            {!offlineCachedMode && (
-              <Button size="sm" variant="outline" onClick={() => void handleScan()}>
-                {t('jc.scan')}
-              </Button>
-            )}
-            {onReconnect && (
-              <Button size="sm" variant="outline" disabled={reconnecting} onClick={onReconnect}>
-                {t('common.retry')}
-              </Button>
-            )}
-            {onOpenSettings && (
-              <Button size="sm" variant="ghost" onClick={onOpenSettings}>
-                {t('nav.settings')}
-              </Button>
-            )}
-          </div>
-        </div>
-      )}
+      {errorInfo &&
+        (() => {
+          const isSiteConnErr =
+            offlineCachedMode ||
+            isOfflineError(errorInfo) ||
+            errorInfo.category === 'auth_failed' ||
+            errorInfo.category === 'script_not_deployed' ||
+            errorInfo.category === 'credential_rebind';
+          return (
+            <div className="flex shrink-0 flex-col gap-2 px-4 pt-3">
+              <ErrorFeedbackPanel error={errorInfo} compact onDismiss={() => setErrorInfo(null)} />
+              <div className="flex flex-wrap items-center gap-2">
+                {!offlineCachedMode && (
+                  <Button size="sm" variant="outline" onClick={() => void handleScan()}>
+                    {t('jc.scan')}
+                  </Button>
+                )}
+                {isSiteConnErr && onReconnect && (
+                  <Button size="sm" variant="outline" disabled={reconnecting} onClick={onReconnect}>
+                    {t('common.retry')}
+                  </Button>
+                )}
+                {isSiteConnErr && onOpenSettings && (
+                  <Button size="sm" variant="ghost" onClick={onOpenSettings}>
+                    {t('nav.settings')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* Main Master-Detail Content */}
       <div className="flex min-h-0 flex-1 overflow-hidden">

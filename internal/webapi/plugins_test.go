@@ -135,7 +135,6 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 				"plugins":           []byte(strings.Join(lines, "\n")),
 			}, nil
 		case session.OpPluginExec:
-			id := string(req["plugin_id"])
 			if len(req["payload"]) == 0 {
 				if cacheFlag, ok := req["cache"]; ok && (string(cacheFlag) == "false" || string(cacheFlag) == "0") {
 					return map[string][]byte{
@@ -147,7 +146,7 @@ func TestPluginAPILifecycleAndArchivedGuard(t *testing.T) {
 					}, nil
 				}
 			}
-			p, ok := staged[id]
+			p, ok := staged[string(req["plugin_id"])]
 			if !ok {
 				return map[string][]byte{
 					"status":     []byte("error"),
@@ -825,7 +824,7 @@ func TestPluginCategoriesAndBuiltinExecHistory(t *testing.T) {
 			"level":  "99",
 		},
 	})
-	if badRec.Code != http.StatusBadRequest || !(strings.Contains(badRec.Body.String(), "level") && strings.Contains(badRec.Body.String(), "must be")) {
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "level") || !strings.Contains(badRec.Body.String(), "must be") {
 		t.Fatalf("invalid archive args = %d body=%s", badRec.Code, badRec.Body.String())
 	}
 	cacheRec = doReq(http.MethodGet, "/api/sites/"+site.ID+"/plugins/cache", nil)

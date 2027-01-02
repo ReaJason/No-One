@@ -21,6 +21,7 @@ import (
 	"noone/internal/buildinfo"
 	"noone/internal/comm/handshake"
 	"noone/internal/httpdownload"
+	"noone/internal/netguard"
 	"noone/internal/store"
 )
 
@@ -173,13 +174,13 @@ func (s *Server) Start(addr string) (Status, error) {
 		}
 	}
 	s.configuredAddr = addr
-	host, _, err := net.SplitHostPort(addr)
-	if err != nil {
-		return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, err)
-	}
-	if !isLoopbackHostname(host) {
-		if !netCfg.AllowNonLoopbackBind {
-			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q", host)
+	if lbErr := netguard.ValidateLoopbackBindAddr(addr); lbErr != nil {
+		host, _, splitErr := net.SplitHostPort(addr)
+		if splitErr != nil {
+			return Status{}, fmt.Errorf("invalid listen address %q: %w", addr, splitErr)
+		}
+		if !netCfg.AllowNonLoopbackBind || strings.ContainsAny(addr, " \t\r\n\x00%@/\\?#") {
+			return Status{}, fmt.Errorf("refusing to bind MCP server to non-loopback host %q: %w", host, lbErr)
 		}
 		if isUnspecifiedBindHost(host) && !netCfg.AllowContainerHosts && len(netCfg.AllowedHosts) == 0 {
 			return Status{}, fmt.Errorf("refusing to bind MCP server to wildcard non-loopback host %q without allowed_hosts or allow_container_hosts", host)
@@ -438,15 +439,6 @@ func (s *Server) currentNetworkPolicy(ctx context.Context) (store.MCPNetworkSett
 	return cfg, boundHost
 }
 
-func isLoopbackHostname(host string) bool {
-	h := strings.ToLower(strings.TrimSpace(host))
-	if h == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(h)
-	return ip != nil && ip.IsLoopback()
-}
-
 func isUnspecifiedBindHost(host string) bool {
 	h := strings.TrimSpace(host)
 	if h == "" || h == "0.0.0.0" || h == "::" {
@@ -463,7 +455,7 @@ func isContainerBridgeHostname(host string) bool {
 
 func parseHostHeaderHostname(hostHeader string) (string, bool) {
 	h := strings.TrimSpace(hostHeader)
-	if h == "" {
+	if h == "" || strings.ContainsAny(h, " \t\r\n\x00%@/\\?#") {
 		return "", false
 	}
 	if parsedHost, _, err := net.SplitHostPort(h); err == nil {
@@ -478,21 +470,18 @@ func parseHostHeaderHostname(hostHeader string) (string, bool) {
 		return "", false
 	}
 	if strings.Contains(h, ":") {
-		if ip := net.ParseIP(h); ip != nil {
-			return strings.ToLower(h), true
-		}
 		return "", false
 	}
 	return strings.ToLower(h), true
 }
 
 func isAllowedMCPHost(hostHeader string, netCfg store.MCPNetworkSettings, boundHost string) bool {
+	if netguard.IsLoopbackHostHeader(hostHeader) {
+		return true
+	}
 	parsedHost, ok := parseHostHeaderHostname(hostHeader)
 	if !ok {
 		return false
-	}
-	if isLoopbackHostname(parsedHost) {
-		return true
 	}
 	if netCfg.AllowContainerHosts && isContainerBridgeHostname(parsedHost) {
 		return true
@@ -562,12 +551,12 @@ func normalizeOriginForMatch(origin string) (string, string, bool) {
 }
 
 func isAllowedMCPOrigin(origin string, netCfg store.MCPNetworkSettings) bool {
+	if netguard.IsLoopbackOrigin(strings.TrimSpace(origin)) {
+		return true
+	}
 	normOrigin, hostname, ok := normalizeOriginForMatch(origin)
 	if !ok {
 		return false
-	}
-	if isLoopbackHostname(hostname) {
-		return true
 	}
 	if netCfg.AllowContainerHosts && isContainerBridgeHostname(hostname) {
 		return true

@@ -13,6 +13,7 @@ import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
+import { DisabledTooltipWrapper } from '@/components/ui/tooltip';
 import {
   buildDotNetExecParentSpec,
   bytesToBase64,
@@ -46,6 +47,8 @@ interface Props {
   siteId: string;
   offlineCachedMode: boolean;
   handles: DotNetBundleHandle[];
+  isDotNetFramework?: boolean;
+  isWindowsTarget?: boolean;
   onHandlesChange: (handles: DotNetBundleHandle[]) => void;
   onEnvelope: (env: DotNetExecEnvelope) => void;
   onError: (msg: string | null) => void;
@@ -61,6 +64,8 @@ export const DotNetBundlePanel: React.FC<Props> = ({
   siteId,
   offlineCachedMode,
   handles,
+  isDotNetFramework = false,
+  isWindowsTarget = false,
   onHandlesChange,
   onEnvelope,
   onError,
@@ -83,6 +88,12 @@ export const DotNetBundlePanel: React.FC<Props> = ({
   const [fileInfo, setFileInfo] = useState('');
 
   const [parentKind, setParentKind] = useState<DotNetExecParentKind>('target_default');
+
+  useEffect(() => {
+    if (isDotNetFramework && parentKind === 'bcl_only') {
+      setParentKind('target_default');
+    }
+  }, [isDotNetFramework, parentKind]);
   const [manualParentBundleIds, setManualParentBundleIds] = useState('');
 
   const [selectedBundleId, setSelectedBundleId] = useState('');
@@ -376,7 +387,9 @@ export const DotNetBundlePanel: React.FC<Props> = ({
               className="font-mono"
               value={diskPath}
               onChange={(e) => setDiskPath(e.target.value)}
-              placeholder={t('de.bundle_disk_ph')}
+              placeholder={
+                isWindowsTarget ? t('de.bundle_disk_ph_windows') : t('de.bundle_disk_ph')
+              }
               disabled={controlsDisabled}
             />
           </Field>
@@ -486,9 +499,16 @@ export const DotNetBundlePanel: React.FC<Props> = ({
               <SegmentedControlItem value="target_default">
                 {t('de.parent_target_default')}
               </SegmentedControlItem>
-              <SegmentedControlItem value="bcl_only">
-                {t('de.parent_bcl_only')}
-              </SegmentedControlItem>
+              <DisabledTooltipWrapper
+                reason={isDotNetFramework ? t('de.parent_bcl_only_net8_only') : undefined}
+              >
+                <SegmentedControlItem
+                  value="bcl_only"
+                  disabled={controlsDisabled || isDotNetFramework}
+                >
+                  {t('de.parent_bcl_only')}
+                </SegmentedControlItem>
+              </DisabledTooltipWrapper>
               <SegmentedControlItem value="bundle">{t('de.parent_bundle')}</SegmentedControlItem>
             </SegmentedControl>
           </Field>

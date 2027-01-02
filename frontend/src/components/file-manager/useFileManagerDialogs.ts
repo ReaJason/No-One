@@ -1,7 +1,8 @@
 import type React from 'react';
 import { useRef, useState } from 'react';
 
-import { ApiError, api, formatErrorHint } from '@/api';
+import { ApiError, api, classifyError, formatErrorHint } from '@/api';
+import type { InlineErrorValue } from '@/components/InlineErrorAlert';
 import type { OverwriteConfirmState } from '@/components/file-manager/FileManagerDialogs';
 import {
   formatPermissionOctal,
@@ -21,6 +22,7 @@ import {
 } from '@/components/file-manager/pathUtils';
 import { pushToast } from '@/components/ui/toast';
 import type { TranslateFn } from '@/lib/i18n';
+import type { LocaleMode } from '@/lib/locale';
 import type { FsEntry, FsListResponse, FsReadResponse } from '@/types';
 import {
   buildDefaultArchiveName,
@@ -48,6 +50,7 @@ export interface UseFileManagerDialogsParams {
   setInlineNoticeError: React.Dispatch<React.SetStateAction<string>>;
   loadDir: (targetPath?: string, targetPage?: number) => Promise<void>;
   onDeletedPaths?: (paths: readonly string[]) => void;
+  locale: LocaleMode;
   t: TranslateFn;
 }
 
@@ -69,46 +72,48 @@ export function useFileManagerDialogs({
   setInlineNoticeError,
   loadDir,
   onDeletedPaths,
+  locale,
   t,
 }: UseFileManagerDialogsParams) {
   const [newFileModal, setNewFileModal] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [newFileContent, setNewFileContent] = useState('');
   const [createParents, setCreateParents] = useState(true);
-  const [newFileError, setNewFileError] = useState('');
+  const [newFileError, setNewFileError] = useState<InlineErrorValue>('');
 
   const [mkdirModal, setMkdirModal] = useState(false);
   const [mkdirPath, setMkdirPath] = useState('');
   const [mkdirCreateParents, setMkdirCreateParents] = useState(true);
-  const [mkdirError, setMkdirError] = useState('');
+  const [mkdirError, setMkdirError] = useState<InlineErrorValue>('');
 
   const [renameTarget, setRenameTarget] = useState<FsEntry | null>(null);
   const [renameNewPath, setRenameNewPath] = useState('');
   const [renameOverwrite, setRenameOverwrite] = useState(false);
-  const [renameError, setRenameError] = useState('');
+  const [renameError, setRenameError] = useState<InlineErrorValue>('');
 
   const [copyTarget, setCopyTarget] = useState<FsEntry | null>(null);
   const [copyNewPath, setCopyNewPath] = useState('');
   const [copyOverwrite, setCopyOverwrite] = useState(false);
   const [copyCreateParents, setCopyCreateParents] = useState(true);
   const [copyRecursive, setCopyRecursive] = useState(true);
-  const [copyError, setCopyError] = useState('');
+  const [copyError, setCopyError] = useState<InlineErrorValue>('');
 
   const [clipboard, setClipboard] = useState<FsClipboardState | null>(null);
   const [archiveInspectPath, setArchiveInspectPath] = useState<string | null>(null);
 
   const [attrTarget, setAttrTarget] = useState<FsEntry | null>(null);
   const [attrMode, setAttrMode] = useState('');
+  const [attrWindowsReadOnly, setAttrWindowsReadOnly] = useState(false);
   const [attrMtime, setAttrMtime] = useState('');
   const [attrAtime, setAttrAtime] = useState('');
-  const [attrError, setAttrError] = useState('');
+  const [attrError, setAttrError] = useState<InlineErrorValue>('');
   const attrTargetPathRef = useRef('');
-  const attrEditedRef = useRef({ mode: false, atime: false });
+  const attrEditedRef = useRef({ mode: false, atime: false, windowsReadOnly: false });
 
   const [overwriteConfirm, setOverwriteConfirm] = useState<OverwriteConfirmState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<FsEntry | null>(null);
   const [deleteRecursive, setDeleteRecursive] = useState(false);
-  const [deleteError, setDeleteError] = useState('');
+  const [deleteError, setDeleteError] = useState<InlineErrorValue>('');
   const [batchDeleteModal, setBatchDeleteModal] = useState(false);
   const [batchDeleteRecursive, setBatchDeleteRecursive] = useState(false);
 
@@ -118,7 +123,7 @@ export function useFileManagerDialogs({
   const [archivePassword, setArchivePassword] = useState('');
   const [archiveIncludeRoot, setArchiveIncludeRoot] = useState(true);
   const [archiveOverwrite, setArchiveOverwrite] = useState(false);
-  const [archiveError, setArchiveError] = useState('');
+  const [archiveError, setArchiveError] = useState<InlineErrorValue>('');
   const [archiveFromBatch, setArchiveFromBatch] = useState(false);
 
   function resetDialogSessionState() {
@@ -157,7 +162,7 @@ export function useFileManagerDialogs({
         });
         return;
       }
-      setNewFileError(formatErrorHint(err));
+      setNewFileError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -194,7 +199,7 @@ export function useFileManagerDialogs({
       pushToast(t('fm.toast_created_folder', { path: res.resolved_path }), 'success');
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setMkdirError(formatErrorHint(err));
+      setMkdirError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -226,7 +231,7 @@ export function useFileManagerDialogs({
       }
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setRenameError(formatErrorHint(err));
+      setRenameError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -288,7 +293,7 @@ export function useFileManagerDialogs({
       );
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setCopyError(formatErrorHint(err));
+      setCopyError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -451,8 +456,9 @@ export function useFileManagerDialogs({
   function openAttrDialog(entry: FsEntry) {
     setAttrTarget(entry);
     attrTargetPathRef.current = entry.path;
-    attrEditedRef.current = { mode: false, atime: false };
+    attrEditedRef.current = { mode: false, atime: false, windowsReadOnly: false };
     setAttrMode(hasKnownPermissionMode(entry.mode) ? formatPermissionOctal(entry.mode) : '');
+    setAttrWindowsReadOnly(!entry.writable);
     setAttrMtime(unixSecondsToLocalInput(entry.mtime));
     setAttrAtime(unixSecondsToLocalInput(entry.atime ?? entry.mtime));
     setAttrError('');
@@ -473,6 +479,11 @@ export function useFileManagerDialogs({
     setAttrMode(value);
   }
 
+  function handleAttrWindowsReadOnlyChange(readOnly: boolean) {
+    attrEditedRef.current.windowsReadOnly = true;
+    setAttrWindowsReadOnly(readOnly);
+  }
+
   function handleAttrAtimeChange(value: string) {
     attrEditedRef.current.atime = true;
     setAttrAtime(value);
@@ -481,9 +492,15 @@ export function useFileManagerDialogs({
   async function handleAttrSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!attrTarget) return;
+    const isWindowsAttrTarget =
+      !hasKnownPermissionMode(attrTarget.mode) && isWindowsPath(attrTarget.path);
     const trimmedMode = attrMode.trim();
     let modeNum: number | undefined;
-    if (trimmedMode !== '') {
+    if (isWindowsAttrTarget) {
+      if (attrEditedRef.current.windowsReadOnly) {
+        modeNum = attrWindowsReadOnly ? 0o444 : 0o666;
+      }
+    } else if (trimmedMode !== '') {
       const parsed = Number.parseInt(trimmedMode, 8);
       if (!/^[0-7]{1,4}$/.test(trimmedMode) || !Number.isFinite(parsed) || parsed > 0o7777) {
         setAttrError(t('fm.attr_invalid_mode'));
@@ -509,15 +526,19 @@ export function useFileManagerDialogs({
       attrTargetPathRef.current = '';
       setAttrTarget(null);
       pushToast(
-        t('fm.attr_toast_success', {
-          path: res.resolved_path,
-          mode: hasKnownPermissionMode(res.mode) ? formatPermissionOctal(res.mode) : '-',
-        }),
+        hasKnownPermissionMode(res.mode)
+          ? t('fm.attr_toast_success', {
+              path: res.resolved_path,
+              mode: formatPermissionOctal(res.mode),
+            })
+          : t('fm.attr_toast_success_simple', {
+              path: res.resolved_path,
+            }),
         'success'
       );
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setAttrError(formatErrorHint(err));
+      setAttrError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -542,7 +563,7 @@ export function useFileManagerDialogs({
       setDeleteError('');
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setDeleteError(formatErrorHint(err));
+      setDeleteError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -648,7 +669,7 @@ export function useFileManagerDialogs({
       }
       await loadDir(listing?.resolved_path || pathInput, page);
     } catch (err) {
-      setArchiveError(formatErrorHint(err));
+      setArchiveError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setBusy(false);
     }
@@ -699,6 +720,8 @@ export function useFileManagerDialogs({
     setAttrTarget,
     attrMode,
     setAttrMode: handleAttrModeChange,
+    attrWindowsReadOnly,
+    setAttrWindowsReadOnly: handleAttrWindowsReadOnlyChange,
     attrMtime,
     setAttrMtime,
     attrAtime,

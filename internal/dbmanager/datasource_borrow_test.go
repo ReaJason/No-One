@@ -186,14 +186,17 @@ func TestNormalizeSiteInspectionPreservesPoolLocatorAndDecryptedSecrets(t *testi
 }
 
 func TestJavaRealJVMPoolBorrowEmbeddedSpringAndDecrypt(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping external runtime/OS tool test in short mode")
+	}
 	javac8, java8 := findJDK8Tools(t)
 	if javac8 == "" || java8 == "" {
 		t.Skip("JDK 8 javac/java supporting -source 1.5 -target 1.5 not found")
 	}
 
 	repoRoot := findRepoRootFromDBManager(t)
-	inspSrc := filepath.Join(repoRoot, "plugins", "db_inspector", "java", "DbInspectorPlugin.java")
-	mgrSrc := filepath.Join(repoRoot, "plugins", "db_manager", "java", "DbManagerPlugin.java")
+	inspSrc := filepath.Join(repoRoot, "runtimes", "plugins", "db_inspector", "java", "DbInspectorPlugin.java")
+	mgrSrc := filepath.Join(repoRoot, "runtimes", "plugins", "db_manager", "java", "DbManagerPlugin.java")
 
 	buildDir := t.TempDir()
 	compileJava15Plugin(t, javac8, inspSrc, buildDir, "DbInspectorPlugin")

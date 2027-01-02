@@ -13,7 +13,8 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError } from '@/api';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import {
   fmtSize,
   getParentRemotePath,
@@ -72,10 +73,10 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
   onClose,
   onExtracted,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [listResp, setListResp] = useState<FsArchiveListResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const [listError, setListError] = useState('');
+  const [listError, setListError] = useState<InlineErrorValue>('');
   const [filterInput, setFilterInput] = useState('');
   const [appliedFilter, setAppliedFilter] = useState('');
   const [page, setPage] = useState(1);
@@ -84,7 +85,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
   const [overwrite, setOverwrite] = useState(false);
   const [password, setPassword] = useState('');
   const [extracting, setExtracting] = useState(false);
-  const [extractError, setExtractError] = useState('');
+  const [extractError, setExtractError] = useState<InlineErrorValue>('');
 
   const reqSeqRef = useRef(0);
   const showLoadSpinner = useDelayedLoading(loading);
@@ -141,14 +142,14 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
       } catch (err) {
         if (seq !== reqSeqRef.current) return;
         setListResp(null);
-        setListError(formatErrorHint(err));
+        setListError(classifyError(err, locale, { context: 'filesystem' }));
       } finally {
         if (seq === reqSeqRef.current) {
           setLoading(false);
         }
       }
     },
-    [siteId]
+    [locale, siteId]
   );
 
   useEffect(() => {
@@ -187,7 +188,7 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
       await onExtracted(res.output);
       onClose();
     } catch (err) {
-      setExtractError(formatErrorHint(err));
+      setExtractError(classifyError(err, locale, { context: 'filesystem' }));
     } finally {
       setExtracting(false);
     }
@@ -229,10 +230,11 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
         )}
 
         {listError && (
-          <Alert variant="destructive" className="shrink-0" data-testid="fs-archive-list-error">
-            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-            <AlertDescription>{listError}</AlertDescription>
-          </Alert>
+          <InlineErrorAlert
+            error={listError}
+            className="shrink-0"
+            data-testid="fs-archive-list-error"
+          />
         )}
 
         {listResp && (
@@ -473,10 +475,11 @@ export const ArchiveInspectorDialog: React.FC<Props> = ({
               {t('fm.archive_extract_section')}
             </div>
             {extractError && (
-              <Alert variant="destructive" className="py-2" data-testid="fs-archive-extract-error">
-                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                <AlertDescription className="text-xs">{extractError}</AlertDescription>
-              </Alert>
+              <InlineErrorAlert
+                error={extractError}
+                className="py-2"
+                data-testid="fs-archive-extract-error"
+              />
             )}
             <div className="flex flex-wrap items-end gap-2">
               <Field className="min-w-60 flex-1">

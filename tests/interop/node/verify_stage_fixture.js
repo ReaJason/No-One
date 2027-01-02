@@ -5,13 +5,13 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
-const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys } = require('../../../connectors/node/NoOneConnector.js');
+const { NoOneConnector, encodeNTLV, decodeNTLV, packFrame, unpackFrame, deriveKeys } = require('../../../runtimes/connectors/node/NoOneConnector.js');
 
 const psk = Buffer.alloc(32, 0x63);
 const base = Buffer.alloc(12, 0x94);
 const keys = deriveKeys(psk, base);
 const endpointID = Buffer.concat([base, Buffer.alloc(4)]);
-const muxPayload = fs.readFileSync(path.join(__dirname, '../../../connectors/node/mux/node_mux_ext.js'));
+const muxPayload = fs.readFileSync(path.join(__dirname, '../../../runtimes/connectors/node/mux/node_mux_ext.js'));
 let nonceCounter = 1;
 
 function request(connector, value, suite) {

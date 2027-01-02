@@ -5,8 +5,10 @@ import {
   formatErrorMessage,
   runtimesMatch,
   type AppError,
+  type ClassifyErrorOptions,
   type ErrorActionKind,
   type ErrorCategory,
+  type ErrorContext,
   type ErrorInput,
   type ErrorLike,
 } from './lib/errors.ts';
@@ -69,8 +71,10 @@ export {
   formatErrorMessage,
   runtimesMatch,
   type AppError,
+  type ClassifyErrorOptions,
   type ErrorActionKind,
   type ErrorCategory,
+  type ErrorContext,
   type ErrorInput,
   type ErrorLike,
 };
@@ -220,7 +224,8 @@ async function reqBlobResponse(path: string): Promise<{ blob: Blob; headers: Hea
     const apiErr = new ApiError(
       data.error_code || 'http_error',
       data.error_message || `HTTP ${res.status}`,
-      res.status
+      res.status,
+      { path }
     );
     notifyUnauthorizedIfNeeded(path, apiErr);
     throw apiErr;
@@ -267,7 +272,8 @@ function uploadFormData<T>(
         const apiErr = new ApiError(
           data.error_code || 'http_error',
           data.error_message || `HTTP ${xhr.status}`,
-          xhr.status
+          xhr.status,
+          { path }
         );
         notifyUnauthorizedIfNeeded(path, apiErr);
         reject(apiErr);
@@ -343,6 +349,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
       }
     }
     const apiErr = new ApiError(errorCode, errorMessage, res.status, {
+      path,
       failedIndex: typeof data.failed_index === 'number' ? data.failed_index : undefined,
       sqlState: typeof data.sql_state === 'string' ? data.sql_state : undefined,
       vendorCode:
@@ -395,9 +402,15 @@ export const api = {
   ...createReconApi(transport),
 };
 
-export function formatErrorHint(err: unknown, locale?: LocaleMode): string {
+export function formatErrorHint(
+  err: unknown,
+  locale?: LocaleMode,
+  options?: ClassifyErrorOptions
+): string {
   const activeLocale = locale ?? getCurrentLocale();
-  return formatErrorMessage(classifyError(err, activeLocale), activeLocale);
+  return formatErrorMessage(classifyError(err, activeLocale, options), activeLocale, {
+    includeDetail: true,
+  });
 }
 
 registerDesktopFileSaver({

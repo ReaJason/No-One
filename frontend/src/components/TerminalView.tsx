@@ -110,13 +110,16 @@ export const TerminalView: React.FC<Props> = ({
 }) => {
   const isActiveRef = useTabActiveRef('terminal');
   const { t } = useI18n();
-  const isWindowsTarget = osFamily.toLowerCase() === 'windows';
+  const normalizedOsFamily = osFamily.trim().toLowerCase();
+  const isWindowsTarget = normalizedOsFamily === 'windows';
+  const isKnownNonWindows = normalizedOsFamily !== '' && !isWindowsTarget;
   const privilegeEnabled =
     !offlineCachedMode &&
     !site.archived_at &&
     (site.runtime === 'dotnet' || site.runtime === 'java') &&
-    isWindowsTarget;
+    !isKnownNonWindows;
   const privilegeController = useSitePrivilege(site.id, privilegeEnabled);
+  const showPrivilegeBar = privilegeEnabled && privilegeController.view?.status !== 'unsupported';
   const ptyHostTrack = site.capabilities?.capabilities?.host_track || '';
   const ptyStreamCapable = useMemo(() => {
     if (site.runtime === 'php' || site.runtime === 'asp') return false;
@@ -764,7 +767,7 @@ export const TerminalView: React.FC<Props> = ({
 
       {ui.terminalMode === 'pty' ? (
         <div className="flex min-h-0 flex-1 flex-col gap-2">
-          {privilegeEnabled && <PrivilegeBar controller={privilegeController} embedded />}
+          {showPrivilegeBar && <PrivilegeBar controller={privilegeController} embedded />}
           <PtyTerminalPane
             siteId={site.id}
             shell={shell}

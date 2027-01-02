@@ -170,47 +170,50 @@ func RenameClass(classBytes []byte, targetFQCN string) ([]byte, error) {
 		return newIdx, nil
 	}
 
-	for i := 1; i < len(cf.pool); i++ {
-		e := &cf.pool[i]
-		switch e.tag {
+	poolCount := len(cf.pool)
+	for i := 1; i < poolCount; i++ {
+		switch cf.pool[i].tag {
 		case cpTagClass:
-			orig, err := cf.utf8At(e.u1)
+			u1 := cf.pool[i].u1
+			orig, err := cf.utf8At(u1)
 			if err != nil {
 				return nil, err
 			}
 			mapped := remapClassEntry(orig, oldInternal, newInternal)
 			if mapped != orig {
-				newIdx, err := rewriteUtf8Index(e.u1, mapped)
+				newIdx, err := rewriteUtf8Index(u1, mapped)
 				if err != nil {
 					return nil, err
 				}
-				e.u1 = newIdx
+				cf.pool[i].u1 = newIdx
 			}
 		case cpTagNameAndType:
-			orig, err := cf.utf8At(e.u2)
+			u2 := cf.pool[i].u2
+			orig, err := cf.utf8At(u2)
 			if err != nil {
 				return nil, err
 			}
 			mapped := remapDescriptor(orig, oldInternal, newInternal)
 			if mapped != orig {
-				newIdx, err := rewriteUtf8Index(e.u2, mapped)
+				newIdx, err := rewriteUtf8Index(u2, mapped)
 				if err != nil {
 					return nil, err
 				}
-				e.u2 = newIdx
+				cf.pool[i].u2 = newIdx
 			}
 		case cpTagMethodType:
-			orig, err := cf.utf8At(e.u1)
+			u1 := cf.pool[i].u1
+			orig, err := cf.utf8At(u1)
 			if err != nil {
 				return nil, err
 			}
 			mapped := remapDescriptor(orig, oldInternal, newInternal)
 			if mapped != orig {
-				newIdx, err := rewriteUtf8Index(e.u1, mapped)
+				newIdx, err := rewriteUtf8Index(u1, mapped)
 				if err != nil {
 					return nil, err
 				}
-				e.u1 = newIdx
+				cf.pool[i].u1 = newIdx
 			}
 		}
 	}

@@ -1846,7 +1846,7 @@ function SessionTokenGuide({
               viewportClassName="p-3 pb-4 font-mono text-2xs text-foreground"
               padContent={false}
             >
-              ./bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist
+              ./build/bin/noone-desktop -headless -workspace /tmp/noone-ws -static-dir frontend/dist
             </ScrollArea>
             <p className="text-muted-foreground">{t('auth.option2_desc')}</p>
           </div>

@@ -15,7 +15,7 @@ var timeoutMs = isFinite(tArg) ? (tArg < 1000 ? 1000 : (tArg > 20000 ? 20000 : t
 var deadline = t0 + timeoutMs, wantProc = mode !== "net", wantNet = mode !== "proc";
 
 var wsh = null;
-try { if (typeof Server !== "undefined" && Server.CreateObject) wsh = Server.CreateObject("WScript.Shell"); } catch (e0) {}
+try { if (typeof Server !== "undefined" && Server && typeof Server.CreateObject !== "undefined") wsh = Server.CreateObject("WScript.Shell"); } catch (e0) {}
 
 function execCmd(cmd) {
   if (!wsh) return { out: "", err: "WScript.Shell unavailable", truncated: false };

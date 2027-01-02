@@ -56,7 +56,7 @@ func atomicWriteFile(t *testing.T, dst string, data []byte) {
 
 func deployScriptToLab(t *testing.T, root string, gen *scriptgen.GeneratedScript) {
 	t.Helper()
-	runtimeDir := filepath.Join(root, "lab", "runtime")
+	runtimeDir := filepath.Join(root, "tests", "lab", "runtime")
 	switch gen.Runtime {
 	case "php":
 		atomicWriteFile(t, filepath.Join(runtimeDir, "php", "web", "noone.php"), []byte(gen.Content))
@@ -79,7 +79,7 @@ func deployScriptToLab(t *testing.T, root string, gen *scriptgen.GeneratedScript
 		tmpOut := t.TempDir()
 		var cmd *exec.Cmd
 		if _, err := exec.LookPath("dotnet"); err == nil {
-			proj := filepath.Join(root, "lab", "hosts", "dotnet-middleware", "NoOneMiddleware.csproj")
+			proj := filepath.Join(root, "tests", "lab", "hosts", "dotnet-middleware", "NoOneMiddleware.csproj")
 			cmd = exec.Command("dotnet", "build", proj, "-c", "Release",
 				"-p:MiddlewareSource="+csPath,
 				"-o", tmpOut, "--nologo", "-v", "quiet")
@@ -91,7 +91,7 @@ func deployScriptToLab(t *testing.T, root string, gen *scriptgen.GeneratedScript
 				"-v", tmpOut+":/out",
 				"-w", "/repo",
 				"mcr.microsoft.com/dotnet/sdk:8.0-alpine",
-				"dotnet", "build", "/repo/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj",
+				"dotnet", "build", "/repo/tests/lab/hosts/dotnet-middleware/NoOneMiddleware.csproj",
 				"-c", "Release", "-p:MiddlewareSource=/tmp/NoOneMiddleware.cs",
 				"-o", "/out", "--nologo", "-v", "quiet")
 		}
@@ -185,7 +185,7 @@ func TestFullMVPLifecycle(t *testing.T) {
 	checkLabReachable(t)
 	root := repoRoot(t)
 
-	seedCmd := exec.Command(filepath.Join(root, "scripts", "seed-sandbox.sh"))
+	seedCmd := exec.Command(filepath.Join(root, "tests", "scripts", "seed-sandbox.sh"))
 	if out, err := seedCmd.CombinedOutput(); err != nil {
 		t.Fatalf("seed-sandbox failed: %v\n%s", err, string(out))
 	}
@@ -196,8 +196,8 @@ func TestFullMVPLifecycle(t *testing.T) {
 		root:           root,
 		wsDir:          wsDir,
 		svc:            openTestService(t, wsDir, 10*time.Second, 30*time.Second, 30*time.Second),
-		caCertPEM:      readFileStr(t, filepath.Join(root, "lab", "certs", "generated", "ca.crt")),
-		otherCACertPEM: readFileStr(t, filepath.Join(root, "lab", "certs", "generated", "other-ca.crt")),
+		caCertPEM:      readFileStr(t, filepath.Join(root, "tests", "lab", "certs", "generated", "ca.crt")),
+		otherCACertPEM: readFileStr(t, filepath.Join(root, "tests", "lab", "certs", "generated", "other-ca.crt")),
 		epP:            "http://127.0.0.1:28081/noone.php",
 	}
 	defer func() {
@@ -399,7 +399,7 @@ func runMVPGroupA(t *testing.T, s *mvpSuiteContext) {
 		}
 		t.Cleanup(func() {
 			_ = svc.DeleteSite(ctx, jspxSite.ID)
-			_ = os.Remove(filepath.Join(s.root, "lab", "runtime", "java", "web", "noone.jspx"))
+			_ = os.Remove(filepath.Join(s.root, "tests", "lab", "runtime", "java", "web", "noone.jspx"))
 		})
 		genJSPX, err := svc.GenerateScriptWithRequest(ctx, app.AdminActor(), jspxSite.ID, app.GenerateScriptRequest{Profile: "jspx"})
 		if err != nil {
@@ -812,7 +812,7 @@ func runMVPGroupB(t *testing.T, s *mvpSuiteContext) {
 					t.Fatalf("B02 small read failed: %+v err=%v", smallR, err)
 				}
 
-				hostLogBytes, err := os.ReadFile(filepath.Join(s.root, "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "large.log"))
+				hostLogBytes, err := os.ReadFile(filepath.Join(s.root, "tests", "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "large.log"))
 				if err != nil {
 					t.Fatalf("read host large.log: %v", err)
 				}
@@ -931,7 +931,7 @@ func runMVPGroupB(t *testing.T, s *mvpSuiteContext) {
 					failReader, 600*1024, false, 256*1024, nil); err == nil {
 					t.Fatalf("B04 expected interrupted upload to fail")
 				}
-				hostUploaded, err := os.ReadFile(filepath.Join(s.root, "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "uploaded.bin"))
+				hostUploaded, err := os.ReadFile(filepath.Join(s.root, "tests", "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "uploaded.bin"))
 				if err != nil {
 					t.Fatalf("B04 read host uploaded.bin: %v", err)
 				}
@@ -950,7 +950,7 @@ func runMVPGroupB(t *testing.T, s *mvpSuiteContext) {
 				if dlRes.Chunks < 6 {
 					t.Fatalf("B05 expected >= 6 download chunks, got %d", dlRes.Chunks)
 				}
-				hostLargeBin, _ := os.ReadFile(filepath.Join(s.root, "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "large.bin"))
+				hostLargeBin, _ := os.ReadFile(filepath.Join(s.root, "tests", "lab", "runtime", mapLangDir(st.Runtime), "sandbox", "large.bin"))
 				wantBinSha := sha256.Sum256(hostLargeBin)
 				dlBytes, _ := os.ReadFile(dlDest)
 				gotBinSha := sha256.Sum256(dlBytes)
@@ -1198,7 +1198,7 @@ func runMVPGroupC(t *testing.T, s *mvpSuiteContext) {
 		if err != nil {
 			t.Fatalf("read MCP downloaded script at %s: %v", dl.LocalPath, err)
 		}
-		mcpPHPPath := filepath.Join(s.root, "lab", "runtime", "php", "web", "noone-mcp.php")
+		mcpPHPPath := filepath.Join(s.root, "tests", "lab", "runtime", "php", "web", "noone-mcp.php")
 		atomicWriteFile(t, mcpPHPPath, scriptBytes)
 		defer func() { _ = os.Remove(mcpPHPPath) }()
 
@@ -1525,7 +1525,7 @@ func runMVPGroupD(t *testing.T, s *mvpSuiteContext) {
 	})
 
 	t.Run("D02_RollbackAndOfflineReadable", func(t *testing.T) {
-		rbCmd := exec.Command(filepath.Join(s.root, "scripts", "rollback-lab.sh"))
+		rbCmd := exec.Command(filepath.Join(s.root, "tests", "scripts", "rollback-lab.sh"))
 		if out, err := rbCmd.CombinedOutput(); err != nil {
 			t.Fatalf("rollback-lab.sh failed: %v\n%s", err, string(out))
 		}

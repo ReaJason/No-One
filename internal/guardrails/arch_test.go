@@ -389,8 +389,8 @@ func TestJavaSingleClassAndBytecodeVersions(t *testing.T) {
 		}
 		return ""
 	}
-	javaSources := []string{"connectors/java/NoOneConnector.java", "connectors/java/mux/NoOneMuxEngine.java"}
-	if err := filepath.WalkDir(filepath.Join(root, "plugins"), func(path string, d fs.DirEntry, err error) error {
+	javaSources := []string{"runtimes/connectors/java/NoOneConnector.java", "runtimes/connectors/java/mux/NoOneMuxEngine.java"}
+	if err := filepath.WalkDir(filepath.Join(root, "runtimes", "plugins"), func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -474,7 +474,7 @@ func TestLightweightDefaultConnectorsAndAdapters(t *testing.T) {
 		"X-NNEP-Upgrade", "X-NNEP-Duplex", "application/grpc+nnep",
 		"io/netty/handler/codec/http/websocketx/", "HandshakeWebSocketService",
 	}
-	adapterRoot := filepath.Join(root, "javagen-cli")
+	adapterRoot := filepath.Join(root, "runtimes", "javagen-cli")
 	for _, tc := range []struct {
 		name  string
 		major uint16
@@ -614,7 +614,7 @@ func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
 	})
 	for _, name := range []string{"NoOneAdapterBase", "NoOneWebFluxAdapterBase", "NoOneNettyAdapterBase"} {
 		for _, extension := range []string{".java", ".class"} {
-			path := filepath.Join(repoRoot(t), "javagen-cli")
+			path := filepath.Join(repoRoot(t), "runtimes", "javagen-cli")
 			if extension == ".java" {
 				path = filepath.Join(path, "src", "main", "java", "com", "noone", "javagen", "adapter", name+extension)
 			} else {
@@ -639,16 +639,16 @@ func TestBootstrapStubContainsNoConnectorCoreAndFitsBudget(t *testing.T) {
 func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 	root := repoRoot(t)
 
-	// Text-copied connector/plugin sources must match internal/assets/dist/ (run ./scripts/build-assets.sh after edits).
+	// Text-copied connector/plugin sources must match internal/assets/dist/ (run ./packaging/scripts/build-assets.sh after edits).
 	pairs := [][2]string{
-		{"connectors/dotnet/NoOneConnector.ashx", "internal/assets/dist/NoOneConnector.ashx"},
-		{"connectors/php/NoOneConnector.php", "internal/assets/dist/NoOneConnector.php"},
-		{"connectors/node/NoOneConnector.js", "internal/assets/dist/NoOneConnector.js"},
-		{"connectors/node/mux/node_mux_ext.js", "internal/assets/dist/mux/node_mux_ext.js"},
+		{"runtimes/connectors/dotnet/NoOneConnector.ashx", "internal/assets/dist/NoOneConnector.ashx"},
+		{"runtimes/connectors/php/NoOneConnector.php", "internal/assets/dist/NoOneConnector.php"},
+		{"runtimes/connectors/node/NoOneConnector.js", "internal/assets/dist/NoOneConnector.js"},
+		{"runtimes/connectors/node/mux/node_mux_ext.js", "internal/assets/dist/mux/node_mux_ext.js"},
 	}
 	nodeSources := []string{
-		"connectors/node/NoOneConnector.js",
-		"connectors/node/mux/node_mux_ext.js",
+		"runtimes/connectors/node/NoOneConnector.js",
+		"runtimes/connectors/node/mux/node_mux_ext.js",
 	}
 	registeredDistFiles := make(map[string]bool)
 	for _, spec := range assets.AllPluginVariants() {
@@ -717,8 +717,8 @@ func TestDistSourceParityAndZeroExternalNodeDeps(t *testing.T) {
 
 func TestJavaAdapterDualTrackIsolation(t *testing.T) {
 	root := repoRoot(t)
-	adapterRoot := filepath.Join(root, "javagen-cli", "src", "main", "java", "com", "noone", "javagen", "adapter")
-	compiledDir := filepath.Join(root, "javagen-cli", "build", "classes", "java", "main", "com", "noone", "javagen", "adapter")
+	adapterRoot := filepath.Join(root, "runtimes", "javagen-cli", "src", "main", "java", "com", "noone", "javagen", "adapter")
+	compiledDir := filepath.Join(root, "runtimes", "javagen-cli", "build", "classes", "java", "main", "com", "noone", "javagen", "adapter")
 	compiledPath := filepath.Join(compiledDir, "NoOneAdapterBase.class")
 	if compiled, err := os.ReadFile(compiledPath); err == nil {
 		if len(compiled) < 8 {
@@ -810,7 +810,7 @@ func stripPHPLiterals(text string) string {
 
 func TestPHP53SyntaxCompatibility(t *testing.T) {
 	root := repoRoot(t)
-	php53Files := []string{filepath.Join(root, "connectors", "php", "NoOneConnector.php")}
+	php53Files := []string{filepath.Join(root, "runtimes", "connectors", "php", "NoOneConnector.php")}
 	var phpModernFiles []string
 	for _, spec := range assets.AllPluginVariants() {
 		if spec.Runtime != "php" {
@@ -868,9 +868,9 @@ func TestPHP53SyntaxCompatibility(t *testing.T) {
 
 func TestSeedSandboxClearsInPlace(t *testing.T) {
 	root := repoRoot(t)
-	raw, err := os.ReadFile(filepath.Join(root, "scripts", "seed-sandbox.sh"))
+	raw, err := os.ReadFile(filepath.Join(root, "tests", "scripts", "seed-sandbox.sh"))
 	if err != nil {
-		t.Fatalf("read scripts/seed-sandbox.sh: %v", err)
+		t.Fatalf("read tests/scripts/seed-sandbox.sh: %v", err)
 	}
 	text := string(raw)
 	if strings.Contains(text, `rm -rf "$SB"`) || strings.Contains(text, `rm -rf "$RO"`) {
@@ -903,7 +903,12 @@ func TestCompiledAndScriptAssetsMatchSourceManifest(t *testing.T) {
 		".c": true, ".h": true,
 	}
 	var current []string
-	for _, sub := range []string{"connectors", "plugins", "native", filepath.Join("javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge")} {
+	for _, sub := range []string{
+		filepath.Join("runtimes", "connectors"),
+		filepath.Join("runtimes", "plugins"),
+		filepath.Join("runtimes", "native"),
+		filepath.Join("runtimes", "javagen-cli", "src", "main", "java", "com", "noone", "javagen", "bridge"),
+	} {
 		err := filepath.WalkDir(filepath.Join(root, sub), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
@@ -1318,6 +1323,9 @@ func TestSQLiteOnlyThroughSQLiteDB(t *testing.T) {
 }
 
 func TestNoGUIBinaryDecoupledFromMyGo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 3-OS go list -deps subprocess scan in short mode")
+	}
 	root := repoRoot(t)
 	targets := []struct {
 		goos string
@@ -1580,12 +1588,12 @@ func checkClassicASPES3Source(path, text string, allowJScript58JSON bool) error 
 
 func TestClassicASPES3SyntaxCompatibility(t *testing.T) {
 	root := repoRoot(t)
-	connPath := filepath.Join(root, "connectors", "asp", "NoOneConnector.asp")
+	connPath := filepath.Join(root, "runtimes", "connectors", "asp", "NoOneConnector.asp")
 	connRaw, err := os.ReadFile(connPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", connPath, err)
 	}
-	if err := checkClassicASPES3Source("connectors/asp/NoOneConnector.asp", string(connRaw), false); err != nil {
+	if err := checkClassicASPES3Source("runtimes/connectors/asp/NoOneConnector.asp", string(connRaw), false); err != nil {
 		t.Error(err)
 	}
 
@@ -1715,7 +1723,7 @@ func checkDotNetConnectorSource(path, src string) error {
 
 func TestDotNetConnectorSizeBudgetConstructsGuardrail(t *testing.T) {
 	root := repoRoot(t)
-	rel := "connectors/dotnet/NoOneConnector.cs"
+	rel := "runtimes/connectors/dotnet/NoOneConnector.cs"
 	raw, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(rel)))
 	if err != nil {
 		t.Fatalf("read %s: %v", rel, err)
@@ -1727,7 +1735,7 @@ func TestDotNetConnectorSizeBudgetConstructsGuardrail(t *testing.T) {
 
 func TestJavaInspectorZeroStaticUnsafeAndZeroClinitGuardrail(t *testing.T) {
 	root := repoRoot(t)
-	inspDir := filepath.Join(root, "plugins", "java_inspector", "java")
+	inspDir := filepath.Join(root, "runtimes", "plugins", "java_inspector", "java")
 	entries, err := os.ReadDir(inspDir)
 	if err != nil {
 		t.Fatalf("read %s: %v", inspDir, err)
@@ -1737,7 +1745,7 @@ func TestJavaInspectorZeroStaticUnsafeAndZeroClinitGuardrail(t *testing.T) {
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".java") {
 			continue
 		}
-		rel := filepath.ToSlash(filepath.Join("plugins", "java_inspector", "java", entry.Name()))
+		rel := filepath.ToSlash(filepath.Join("runtimes", "plugins", "java_inspector", "java", entry.Name()))
 		raw, readErr := os.ReadFile(filepath.Join(inspDir, entry.Name()))
 		if readErr != nil {
 			t.Fatalf("read %s: %v", rel, readErr)
@@ -1909,9 +1917,9 @@ func TestJustfileDesloppifyAndNoMockUnitTestsGuardrail(t *testing.T) {
 	}
 	initBody := extractJustfileRecipeBody(t, string(justRaw), "desloppify-init")
 	for _, excluded := range []string{
-		"build", "bin", "frontend/dist", "frontend/node_modules", "e2e/node_modules",
-		"internal/uiassets/dist", "internal/assets", "javagen-cli", "connectors", "plugins",
-		"lab", "packaging", "native", "No-Redaction",
+		"build", "frontend/dist", "frontend/node_modules", "tests/e2e/node_modules",
+		"internal/uiassets/dist", "internal/assets", "runtimes/javagen-cli", "runtimes/connectors", "runtimes/plugins",
+		"tests/lab", "packaging", "runtimes/native", "No-Redaction",
 	} {
 		if !strings.Contains(initBody, excluded) {
 			t.Errorf("justfile desloppify-init missing required exclusion/directive token %q", excluded)
@@ -1924,7 +1932,7 @@ func TestJustfileDesloppifyAndNoMockUnitTestsGuardrail(t *testing.T) {
 	}{
 		{"go.mod", []string{"github.com/golang/mock", "go.uber.org/mock", "github.com/stretchr/testify/mock", "github.com/DATA-DOG/go-sqlmock"}},
 		{"frontend/package.json", []string{`"msw"`, `"nock"`, `"sinon"`, `"jest-mock"`}},
-		{"e2e/package.json", []string{`"msw"`, `"nock"`, `"sinon"`, `"jest-mock"`}},
+		{"tests/e2e/package.json", []string{`"msw"`, `"nock"`, `"sinon"`, `"jest-mock"`}},
 	} {
 		raw, readErr := os.ReadFile(filepath.Join(root, filepath.FromSlash(manifest.rel)))
 		if readErr != nil {
