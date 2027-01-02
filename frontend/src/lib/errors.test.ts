@@ -396,3 +396,167 @@ test('classifies session auth and loopback origin/host codes distinctly and pres
     );
   }
 });
+
+test('decouples database, filesystem, container, privilege, and local tool error contexts without false MCP or NNEP copy', () => {
+  for (const locale of ['en', 'zh'] as const) {
+    // 1. Database auth_failed must never show NNEP/5.0 handshake or PSK copy
+    const dbAuth = classifyError(
+      new ApiError(
+        'auth_failed',
+        "SQLException: Access denied for user ''@'192.168.15.228' (using password: NO)",
+        403,
+        {
+          path: '/api/sites/s1/database/connections/c1/test',
+          sqlState: '28000',
+          vendorCode: '1045',
+        }
+      ),
+      locale
+    );
+    assert.equal(dbAuth.context, 'database');
+    assert.equal(dbAuth.isSiteTransportError, false);
+    assert.doesNotMatch(dbAuth.summary, /NNEP|PSK/i);
+    assert.doesNotMatch(dbAuth.nextSteps.join(' '), /NNEP|PSK|redeploy|重部署/i);
+
+    // 2. Desktop filesystem permission_denied must not blame MCP policy and includeDetail preserves OS path reason
+    const fsDenied = classifyError(
+      new ApiError(
+        'permission_denied',
+        'Access to the path "C:\\inetpub\\wwwroot\\shell.ashx" is denied.',
+        403,
+        { path: '/api/sites/s1/files/delete' }
+      ),
+      locale
+    );
+    assert.equal(fsDenied.category, 'permission_denied');
+    assert.doesNotMatch(fsDenied.summary, /MCP/i);
+    assert.doesNotMatch(fsDenied.nextSteps.join(' '), /MCP/i);
+    const fsHint = formatErrorMessage(fsDenied, locale, { includeDetail: true });
+    assert.ok(fsHint.includes('C:\\inetpub\\wwwroot\\shell.ashx'));
+
+    // 3. HTTP 403 platform/feature errors must not fall back to MCP permission_denied copy
+    const unsupportedPlatform = classifyError(
+      new ApiError('unsupported_platform', 'linux_audit only runs on Linux targets', 403, {
+        path: '/api/sites/s1/linux-audit',
+      }),
+      locale
+    );
+    assert.equal(unsupportedPlatform.category, 'plugin_error');
+    assert.doesNotMatch(unsupportedPlatform.summary, /MCP/i);
+
+    const unknown403 = classifyError(
+      new ApiError('custom_policy_gate', 'custom gate rejected request', 403),
+      locale
+    );
+    assert.equal(unknown403.category, 'unknown');
+    assert.ok(
+      formatErrorMessage(unknown403, locale, { includeDetail: true }).includes(
+        'custom gate rejected request'
+      )
+    );
+
+    // 4. Database connect_failed must not be hijacked as site offline / proxy error
+    const dbConnect = classifyError(
+      new ApiError('connect_failed', 'dial tcp 10.0.0.5:3306: connect: connection refused', 502, {
+        path: '/api/sites/s1/database/connections/c1/test',
+      }),
+      locale
+    );
+    assert.equal(dbConnect.category, 'plugin_error');
+    assert.equal(dbConnect.isSiteTransportError, false);
+    assert.doesNotMatch(dbConnect.nextSteps.join(' '), /cache|缓存/i);
+
+    // 5. transaction_conflict & container immutable/protected components must not show "Fix highlighted fields"
+    const txConflict = classifyError(
+      new ApiError('transaction_conflict', 'SQLITE_BUSY: database is locked', 409, {
+        path: '/api/sites/s1/database/connections/c1/execute',
+      }),
+      locale
+    );
+    assert.doesNotMatch(txConflict.nextSteps.join(' '), /highlighted|高亮/i);
+
+    for (const code of [
+      'cannot_remove_basic_valve',
+      'cannot_remove_active_endpoint',
+      'immutable_component',
+      'active_connector_component',
+      'component_not_found',
+      'context_not_found',
+    ]) {
+      const info = classifyError(new ApiError(code, 'container detail', 409), locale);
+      assert.equal(info.category, 'plugin_error', `${code} (${locale})`);
+      assert.doesNotMatch(info.nextSteps.join(' '), /highlighted|高亮/i);
+    }
+
+    // 6. invalid_input preserves validation detail like invalid_argument
+    const invalidInput = classifyError(
+      new ApiError('invalid_input', 'parent kind requires .NET 8', 400),
+      locale
+    );
+    assert.ok(invalidInput.summary.includes('parent kind requires .NET 8'));
+
+    // 7. payload_too_large distinguishes line/listing cap from single-write upload
+    const lineCap = classifyError(
+      new ApiError('payload_too_large', 'line exceeds 512 KiB limit; use bytes mode', 413, {
+        path: '/api/sites/s1/files/read',
+      }),
+      locale
+    );
+    assert.doesNotMatch(lineCap.nextSteps.join(' '), /chunked upload|分片上传/i);
+
+    // 8. not_found outside filesystem must not blame Remote FS
+    const missingRoslyn = classifyError(
+      new ApiError('not_found', 'Roslyn compiler pack not found', 404, {
+        path: '/api/sites/s1/dotnet-exec/compiler/install',
+      }),
+      locale
+    );
+    assert.equal(missingRoslyn.category, 'plugin_error');
+    assert.doesNotMatch(missingRoslyn.summary, /Remote FS|远端文件系统/i);
+
+    // 9. output_exists does not hardcode Archive copy
+    const hprofExists = classifyError(
+      new ApiError('output_exists', '/tmp/heap.hprof already exists', 409, {
+        path: '/api/sites/s1/java-inspector/memory',
+      }),
+      locale
+    );
+    assert.doesNotMatch(hprofExists.summary, /Archive|归档/i);
+
+    // 10. javagen_timeout & DB session cap & opsec_blocked & scan_failed / scan_timeout
+    const javagenTimeout = classifyError(
+      new ApiError('javagen_timeout', 'javagen exceeded 30s', 504, { path: '/api/generate' }),
+      locale
+    );
+    assert.equal(javagenTimeout.isSiteTransportError, false);
+    assert.doesNotMatch(javagenTimeout.nextSteps.join(' '), /proxy|代理/i);
+
+    const dbCap = classifyError(
+      new ApiError('exec_failed', 'maximum active database sessions reached (16)', 502),
+      locale
+    );
+    assert.doesNotMatch(dbCap.title, /Command Execution|命令执行/i);
+
+    const opsec = classifyError(
+      new ApiError('opsec_blocked', 'blocked by opsec rule', 403),
+      locale
+    );
+    assert.match(opsec.title, /OPSEC/);
+
+    for (const code of [
+      'scan_failed',
+      'scan_timeout',
+      'elevation_unsupported',
+      'all_chains_failed',
+      'unsupported_parent_context',
+      'handle_not_found',
+      'driver_native_load_failed',
+      'stream_unsupported',
+      'shiro_not_detected',
+      'display_not_found',
+    ]) {
+      const info = classifyError(new ApiError(code, 'detail', 422), locale);
+      assert.notEqual(info.category, 'unknown', `${code} (${locale}) fell into unknown`);
+    }
+  }
+});

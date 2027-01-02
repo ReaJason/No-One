@@ -20,6 +20,7 @@ import { cn } from 'cn';
 
 import { api, classifyError, formatErrorHint, type AppError } from '@/api';
 import { ErrorFeedbackPanel } from '@/components/ErrorFeedbackPanel';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { formatBytes } from '@/components/diagnostics/formatters';
 import { EmptyState, type EmptyAction, type EmptyStateProps } from '@/components/empty/EmptyState';
 import { PluginsWireframe } from '@/components/empty/EmptyWireframes';
@@ -177,7 +178,7 @@ export const PluginsView: React.FC<Props> = ({
   const workbenchScrollRef = useRef<HTMLDivElement | null>(null);
   const [executingPluginId, setExecutingPluginId] = useState<string | null>(null);
   const [liveRun, setLiveRun] = useState<{ pluginId: string; startedAtMs: number } | null>(null);
-  const [execErrorByPlugin, setExecErrorByPlugin] = useState<Record<string, string>>({});
+  const [execErrorByPlugin, setExecErrorByPlugin] = useState<Record<string, InlineErrorValue>>({});
   const [execCancelledByPlugin, setExecCancelledByPlugin] = useState<Record<string, boolean>>({});
   const [lastResultByPlugin, setLastResultByPlugin] = useState<Record<string, PluginExecResponse>>(
     {}
@@ -197,7 +198,7 @@ export const PluginsView: React.FC<Props> = ({
   const [editScriptParentJarIds, setEditScriptParentJarIds] = useState('');
   const [editScriptTargetRelease, setEditScriptTargetRelease] = useState('auto');
   const [editScriptParams, setEditScriptParams] = useState<ScriptPluginParamDraft[]>([]);
-  const [editScriptError, setEditScriptError] = useState('');
+  const [editScriptError, setEditScriptError] = useState<InlineErrorValue>('');
   const scriptImportInputRef = useRef<HTMLInputElement | null>(null);
   const [shiroAction, setShiroAction] = useState<'show' | 'set'>('show');
   const [shiroGeneratedKey, setShiroGeneratedKey] = useState('');
@@ -214,7 +215,7 @@ export const PluginsView: React.FC<Props> = ({
   const [customFileName, setCustomFileName] = useState('');
   const [customPayloadB64, setCustomPayloadB64] = useState('');
   const [customPayloadBytes, setCustomPayloadBytes] = useState(0);
-  const [loadCustomError, setLoadCustomError] = useState('');
+  const [loadCustomError, setLoadCustomError] = useState<InlineErrorValue>('');
   const [editScriptInitialSnapshot, setEditScriptInitialSnapshot] = useState('');
   const loadedPluginsSiteIdRef = useRef<string>('');
   const saveScriptedAction = usePendingAction();
@@ -703,7 +704,7 @@ export const PluginsView: React.FC<Props> = ({
       setSelectedPluginId(res.PluginID);
       onCacheSummaryChange?.();
     } catch (err) {
-      setLoadCustomError(formatErrorHint(err));
+      setLoadCustomError(classifyError(err, locale));
     } finally {
       setBusyKey('');
     }
@@ -768,7 +769,7 @@ export const PluginsView: React.FC<Props> = ({
       onCacheSummaryChange?.();
     } catch (err) {
       if (execAbortRef.current !== controller || controller.signal.aborted) return;
-      setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: formatErrorHint(err) }));
+      setExecErrorByPlugin((prev) => ({ ...prev, [targetId]: classifyError(err, locale) }));
       setLiveRun(null);
       await loadPluginsCache();
       onCacheSummaryChange?.();
@@ -833,15 +834,25 @@ export const PluginsView: React.FC<Props> = ({
       );
       if (execAbortRef.current !== controller || controller.signal.aborted) return;
       setLastScriptedResultById((prev) => ({ ...prev, [targetKey]: env }));
-      if (env.status === 'error' && env.error_message) {
-        setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: env.error_message || '' }));
+      if (env.status === 'error' && (env.error_message || env.error_code)) {
+        setExecErrorByPlugin((prev) => ({
+          ...prev,
+          [targetKey]: classifyError(
+            {
+              code: env.error_code || 'plugin_exec_failed',
+              message: env.error_message || '',
+              context: 'java_exec',
+            },
+            locale
+          ),
+        }));
       }
       setLiveRun(null);
       await loadPluginsCache();
       onCacheSummaryChange?.();
     } catch (err) {
       if (execAbortRef.current !== controller || controller.signal.aborted) return;
-      setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: formatErrorHint(err) }));
+      setExecErrorByPlugin((prev) => ({ ...prev, [targetKey]: classifyError(err, locale) }));
       setLiveRun(null);
       await loadPluginsCache();
       onCacheSummaryChange?.();
@@ -927,7 +938,7 @@ export const PluginsView: React.FC<Props> = ({
         setEditScriptedTarget(null);
         pushToast(t('je.script_plugin_saved_toast', { name: res.plugin.name }), 'success', 2400);
       } catch (err) {
-        setEditScriptError(formatErrorHint(err));
+        setEditScriptError(classifyError(err, locale));
       }
     });
   }
@@ -2062,10 +2073,7 @@ export const PluginsView: React.FC<Props> = ({
                   )}
 
                   {activeExecError && (
-                    <Alert variant="destructive" data-testid="plugin-exec-error">
-                      <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                      <AlertDescription className="text-xs">{activeExecError}</AlertDescription>
-                    </Alert>
+                    <InlineErrorAlert error={activeExecError} data-testid="plugin-exec-error" />
                   )}
 
                   {activeScriptedResult && (
@@ -2400,10 +2408,7 @@ export const PluginsView: React.FC<Props> = ({
             <DialogTitle>{t('plugins.load_modal_title')}</DialogTitle>
           </DialogHeader>
           {loadCustomError && (
-            <Alert variant="destructive" data-testid="load-custom-plugin-error">
-              <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-              <AlertDescription>{loadCustomError}</AlertDescription>
-            </Alert>
+            <InlineErrorAlert error={loadCustomError} data-testid="load-custom-plugin-error" />
           )}
           <form onSubmit={handleLoadCustomSubmit} className="flex flex-col gap-4">
             <FieldGroup>
@@ -2588,12 +2593,7 @@ export const PluginsView: React.FC<Props> = ({
             <DialogTitle>{t('plugins.ext_scripted_edit_title')}</DialogTitle>
           </DialogHeader>
           <form onSubmit={handleSaveEditedScripted} className="flex flex-col gap-4">
-            {editScriptError && (
-              <Alert variant="destructive">
-                <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-                <AlertDescription>{editScriptError}</AlertDescription>
-              </Alert>
-            )}
+            {editScriptError && <InlineErrorAlert error={editScriptError} />}
             <FieldGroup>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <Field>

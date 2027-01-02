@@ -10,8 +10,9 @@ import {
   Wrench01Icon,
 } from '@hugeicons/core-free-icons';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, classifyError } from '@/api';
 import type { SysInfoSnapshotData } from '@/components/diagnostics/formatters';
+import type { InlineErrorValue } from '@/components/InlineErrorAlert';
 import {
   DotNetAssemblyPanel,
   type AssemblyPrefill,
@@ -78,7 +79,7 @@ export const DotNetExecView: React.FC<Props> = ({
 }) => {
   const { t, locale } = useI18n();
   const [panel, setPanel] = useState<DotNetExecPanelId>(initialPanel);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<InlineErrorValue>(null);
   const [execStatus, setExecStatus] = useState<DotNetExecStatusData | null>(null);
   const [refreshingStatus, setRefreshingStatus] = useState(false);
 
@@ -196,7 +197,7 @@ export const DotNetExecView: React.FC<Props> = ({
       onCacheSummaryChange?.();
     } catch (err) {
       if (mountedRef.current) {
-        setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+        setErrorBanner(classifyError(err, locale, { context: 'dotnet_exec' }));
       }
     } finally {
       if (mountedRef.current) {
@@ -223,7 +224,7 @@ export const DotNetExecView: React.FC<Props> = ({
         setHistoryEntries(res.entries ?? []);
       } catch (err) {
         if (mountedRef.current) {
-          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+          setErrorBanner(classifyError(err, locale, { context: 'dotnet_exec' }));
         }
       } finally {
         if (mountedRef.current) {
@@ -250,7 +251,7 @@ export const DotNetExecView: React.FC<Props> = ({
         }
       } catch (err) {
         if (mountedRef.current) {
-          setErrorBanner(formatErrorMessage(classifyError(err, locale), locale));
+          setErrorBanner(classifyError(err, locale, { context: 'dotnet_exec' }));
         }
       } finally {
         historyDetailInFlightRef.current.delete(entryId);
@@ -638,7 +639,7 @@ export const DotNetExecView: React.FC<Props> = ({
               </span>
             </Badge>
           )}
-          {execStatus?.compiler && (
+          {execStatus?.compiler && execStatus.compiler.engine !== 'codedom' && (
             <Badge
               variant={execStatus.compiler.installed ? 'secondary' : 'outline'}
               className="font-mono text-2xs"
@@ -682,6 +683,11 @@ export const DotNetExecView: React.FC<Props> = ({
             siteId={site.id}
             offlineCachedMode={offlineCachedMode}
             bundleHandles={bundleHandles}
+            isDotNetFramework={
+              execStatus?.compiler?.engine === 'codedom' ||
+              latestSnapData?.runtime?.details?.dotnet?.is_core === false ||
+              /^net(?:35|4\d)/i.test(targetEnv.runtimeTier || '')
+            }
             onEnvelope={handlePanelEnvelope}
             onError={setErrorBanner}
             onRequestConfirm={setConfirmState}
@@ -747,6 +753,15 @@ export const DotNetExecView: React.FC<Props> = ({
             siteId={site.id}
             offlineCachedMode={offlineCachedMode}
             handles={bundleHandles}
+            isDotNetFramework={
+              execStatus?.compiler?.engine === 'codedom' ||
+              latestSnapData?.runtime?.details?.dotnet?.is_core === false ||
+              /^net(?:35|4\d)/i.test(targetEnv.runtimeTier || '')
+            }
+            isWindowsTarget={
+              (latestSnapData?.host?.os_family || site.host_os?.os_family || '').toLowerCase() ===
+                'windows' || targetEnv.osFamily === 'windows'
+            }
             onHandlesChange={setBundleHandles}
             onEnvelope={handlePanelEnvelope}
             onError={setErrorBanner}

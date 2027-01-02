@@ -9,7 +9,8 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError } from '@/api';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -89,7 +90,7 @@ export const LinuxAuditPanel: React.FC<Props> = ({
   const [probeImds, setProbeImds] = useState(true);
   const [running, setRunning] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<InlineErrorValue>(null);
   const [report, setReport] = useState<LinuxAuditReport | null>(null);
   const [history, setHistory] = useState<LinuxAuditHistoryEntry[]>([]);
   const [selectedHistoryId, setSelectedHistoryId] = useState('');
@@ -147,7 +148,7 @@ export const LinuxAuditPanel: React.FC<Props> = ({
   }, [siteId, loadHistory]);
 
   const handleRunAudit = async () => {
-    if (offlineCachedMode || running) return;
+    if (!isLinuxTarget || offlineCachedMode || running) return;
     const gen = siteGenRef.current;
     setRunning(true);
     setErrorMsg(null);
@@ -164,7 +165,7 @@ export const LinuxAuditPanel: React.FC<Props> = ({
       pushToast(t('diag.linux_audit_toast_done'), 'success');
     } catch (err) {
       if (!mountedRef.current || siteGenRef.current !== gen) return;
-      setErrorMsg(formatErrorHint(err, locale));
+      setErrorMsg(classifyError(err, locale));
     } finally {
       if (mountedRef.current && siteGenRef.current === gen) {
         setRunning(false);
@@ -222,7 +223,7 @@ export const LinuxAuditPanel: React.FC<Props> = ({
               type="button"
               size="sm"
               data-testid="linux-audit-run-btn"
-              disabled={offlineCachedMode || running}
+              disabled={!isLinuxTarget || offlineCachedMode || running}
               onClick={() => void handleRunAudit()}
             >
               {running ? (
@@ -319,12 +320,7 @@ export const LinuxAuditPanel: React.FC<Props> = ({
         </div>
       </section>
 
-      {errorMsg && (
-        <Alert variant="destructive" data-testid="linux-audit-error">
-          <HugeiconsIcon icon={Alert02Icon} strokeWidth={2} />
-          <AlertDescription>{errorMsg}</AlertDescription>
-        </Alert>
-      )}
+      {errorMsg && <InlineErrorAlert error={errorMsg} data-testid="linux-audit-error" />}
 
       {!report && !running && (
         <div className="rounded-xl border border-dashed border-border bg-card p-6 text-center text-xs text-muted-foreground">

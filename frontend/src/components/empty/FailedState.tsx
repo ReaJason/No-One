@@ -16,7 +16,33 @@ const OFFLINE_CATEGORIES: ReadonlySet<ErrorCategory> = new Set([
   'network_error',
 ]);
 
+const NON_OFFLINE_CODES: ReadonlySet<string> = new Set([
+  'javagen_timeout',
+  'javagen_unavailable',
+  'javagen_integrity_error',
+  'connect_failed',
+  'connection_lost',
+  'session_not_found',
+  'session_expired',
+  'worker_affinity_lost',
+  'scan_timeout',
+  'dns_timeout',
+  'query_timeout',
+  'read_timeout',
+  'exec_timeout',
+  'elevation_timeout',
+  'proxy_connect_failed',
+  'http_status_error',
+  'redirect_limit_exceeded',
+]);
+
 export function isOfflineError(error: AppError): boolean {
+  if (typeof error.isSiteTransportError === 'boolean') {
+    return error.isSiteTransportError;
+  }
+  if (NON_OFFLINE_CODES.has(error.code)) {
+    return false;
+  }
   return OFFLINE_CATEGORIES.has(error.category);
 }
 

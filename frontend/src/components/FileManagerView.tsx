@@ -13,7 +13,7 @@ import { FileManagerDialogs } from '@/components/file-manager/FileManagerDialogs
 import { FileAttributesDialog } from '@/components/file-manager/FileAttributesDialog';
 import { FileManagerToolbar } from '@/components/file-manager/FileManagerToolbar';
 import { FileViewerPanel } from '@/components/file-manager/FileViewerPanel';
-import { getParentRemotePath } from '@/components/file-manager/pathUtils';
+import { getParentRemotePath, isSameRemotePath } from '@/components/file-manager/pathUtils';
 import type { QuickPathBookmark } from '@/components/file-manager/quickPaths';
 import { TransferSettingsDialog } from '@/components/file-manager/TransferSettingsDialog';
 import { TransferStatusBanner } from '@/components/file-manager/TransferStatusBanner';
@@ -521,6 +521,11 @@ export const FileManagerView: React.FC<Props> = ({
               {c.activeFile && (
                 <FileViewerPanel
                   activeFile={c.activeFile}
+                  activeFileWritable={
+                    c.listing?.entries.find((item) =>
+                      isSameRemotePath(item.path, c.activeFile!.resolved_path)
+                    )?.writable
+                  }
                   offlineCachedMode={offlineCachedMode}
                   cachedAt={c.activeFileCachedAt}
                   cachedChunks={c.cachedFileChunks}
@@ -663,11 +668,13 @@ export const FileManagerView: React.FC<Props> = ({
         <FileAttributesDialog
           target={c.attrTarget}
           mode={c.attrMode}
+          windowsReadOnly={c.attrWindowsReadOnly}
           mtime={c.attrMtime}
           atime={c.attrAtime}
           error={c.attrError}
           busy={c.busy}
           onModeChange={c.setAttrMode}
+          onWindowsReadOnlyChange={c.setAttrWindowsReadOnly}
           onMtimeChange={c.setAttrMtime}
           onAtimeChange={c.setAttrAtime}
           onClose={c.closeAttrDialog}

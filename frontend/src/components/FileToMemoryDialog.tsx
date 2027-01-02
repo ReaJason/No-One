@@ -1,9 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { HugeiconsIcon } from '@hugeicons/react';
-import { AlertCircleIcon, Upload01Icon } from '@hugeicons/core-free-icons';
+import { Upload01Icon } from '@hugeicons/core-free-icons';
 
-import { api, formatErrorHint } from '@/api';
-import { Alert, AlertDescription } from '@/components/ui/alert';
+import { api, classifyError } from '@/api';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { Button } from '@/components/ui/button';
 import {
   Dialog,
@@ -46,9 +46,9 @@ export const FileToMemoryDialog: React.FC<Props> = ({
   profileId,
   onConverted,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [source, setSource] = useState('');
-  const [error, setError] = useState('');
+  const [error, setError] = useState<InlineErrorValue>('');
   const [submitting, setSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const identity = parseFileShellIdentity(source);
@@ -61,7 +61,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
       setSource(await file.text());
       setError('');
     } catch (err) {
-      setError(formatErrorHint(err));
+      setError(classifyError(err, locale, { context: 'javagen' }));
     }
   }
 
@@ -88,7 +88,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
       pushToast(t('gen.fileless_success'), 'success');
       onOpenChange(false);
     } catch (err) {
-      setError(formatErrorHint(err));
+      setError(classifyError(err, locale, { context: 'javagen' }));
     } finally {
       setSubmitting(false);
     }
@@ -105,10 +105,7 @@ export const FileToMemoryDialog: React.FC<Props> = ({
           <DialogDescription>{t('gen.fileless_desc')}</DialogDescription>
         </DialogHeader>
         {error && (
-          <Alert variant="destructive" className="shrink-0" data-testid="file-to-memory-error">
-            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-            <AlertDescription>{error}</AlertDescription>
-          </Alert>
+          <InlineErrorAlert error={error} className="shrink-0" data-testid="file-to-memory-error" />
         )}
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col gap-3">
           <FieldGroup className="min-h-0 flex-1">

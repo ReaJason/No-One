@@ -1,7 +1,8 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 
-import { api, formatErrorHint } from '@/api';
+import { api, classifyError, formatErrorHint } from '@/api';
+import type { InlineErrorValue } from '@/components/InlineErrorAlert';
 import {
   BYTES_CHUNK_LIMIT_DEFAULT,
   LINES_CHUNK_LIMIT_DEFAULT,
@@ -16,6 +17,7 @@ import {
 } from '@/components/file-manager/viewerPagination';
 import { pushToast } from '@/components/ui/toast';
 import type { TranslateFn } from '@/lib/i18n';
+import type { LocaleMode } from '@/lib/locale';
 import type {
   CachedFSFileEntry,
   FsListResponse,
@@ -39,6 +41,7 @@ export interface UseFileManagerViewerParams {
   setViewerMaximized: React.Dispatch<React.SetStateAction<boolean>>;
   setInlineNoticeError: React.Dispatch<React.SetStateAction<string>>;
   loadDir: (targetPath?: string, targetPage?: number) => Promise<void>;
+  locale: LocaleMode;
   t: TranslateFn;
 }
 
@@ -56,6 +59,7 @@ export function useFileManagerViewer({
   setViewerMaximized,
   setInlineNoticeError,
   loadDir,
+  locale,
   t,
 }: UseFileManagerViewerParams) {
   const [readMode, setReadMode] = useState<FileReadMode>(() => prefs?.read_mode ?? 'bytes');
@@ -74,7 +78,7 @@ export function useFileManagerViewer({
   const [editing, setEditing] = useState(false);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
-  const [viewerError, setViewerError] = useState('');
+  const [viewerError, setViewerError] = useState<InlineErrorValue>('');
   const fileReadSeqRef = useRef(0);
 
   useEffect(() => {
@@ -212,11 +216,10 @@ export function useFileManagerViewer({
       setEditing(false);
     } catch (err) {
       if (seq !== fileReadSeqRef.current) return;
-      const hint = formatErrorHint(err);
       if (activeFile) {
-        setViewerError(hint);
+        setViewerError(classifyError(err, locale, { context: 'filesystem' }));
       } else {
-        setInlineNoticeError(hint);
+        setInlineNoticeError(formatErrorHint(err, locale, { context: 'filesystem' }));
       }
     } finally {
       if (seq === fileReadSeqRef.current) {
@@ -378,7 +381,7 @@ export function useFileManagerViewer({
         setEditing(true);
       } catch (err) {
         if (seq !== fileReadSeqRef.current) return;
-        setViewerError(formatErrorHint(err));
+        setViewerError(classifyError(err, locale, { context: 'filesystem' }));
       } finally {
         setBusy(false);
       }
@@ -418,11 +421,10 @@ export function useFileManagerViewer({
         'success'
       );
     } catch (err) {
-      const hint = formatErrorHint(err);
       if (seq === fileReadSeqRef.current) {
-        setViewerError(hint);
+        setViewerError(classifyError(err, locale, { context: 'filesystem' }));
       } else {
-        pushToast(hint, 'error');
+        pushToast(formatErrorHint(err, locale, { context: 'filesystem' }), 'error');
       }
     } finally {
       setBusy(false);

@@ -8,12 +8,16 @@ import {
 } from '@hugeicons/core-free-icons';
 import { cn } from 'cn';
 
+import { classifyError, formatErrorMessage, type AppError } from '@/api';
+import { ErrorDetailsDisclosure } from '@/components/ErrorDetailsDisclosure';
+import { isAppErrorValue, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { PluginLiveRunStatus, PluginRunLogPanel } from '@/components/plugins/PluginRunLogPanel';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { SegmentedControl, SegmentedControlItem } from '@/components/ui/segmented-control';
+import { useI18n } from '@/lib/i18n';
 import type { PluginRunLogEntry } from '@/types';
 
 export type WorkbenchIcon = React.ComponentProps<typeof HugeiconsIcon>['icon'];
@@ -89,7 +93,7 @@ export interface JavaWorkbenchShellProps<TabId extends string = string> {
   navRightSlot?: React.ReactNode;
   offlineCachedMode?: boolean;
   offlineBannerTestId?: string;
-  errorBanner?: string | null;
+  errorBanner?: InlineErrorValue;
   errorBannerTestId?: string;
   onDismissError?: () => void;
   liveRun?: { pluginId: string; startedAtMs: number } | null;
@@ -144,8 +148,19 @@ export function JavaWorkbenchShell<TabId extends string = string>({
   labels,
   children,
 }: JavaWorkbenchShellProps<TabId>) {
+  const { locale } = useI18n();
   const [drawerTab, setDrawerTab] = useState<'timeline' | 'active_logs'>('timeline');
   const [internalSelectedId, setInternalSelectedId] = useState<string | null>(null);
+
+  const structuredBannerError: AppError | null = useMemo(() => {
+    if (!errorBanner) return null;
+    if (isAppErrorValue(errorBanner)) return errorBanner;
+    const trimmed = errorBanner.trim();
+    if (/^(?:\[[a-z][a-z0-9_]*\]|[a-z][a-z0-9_]{2,}:)\s*\S/s.test(trimmed)) {
+      return classifyError(trimmed, locale);
+    }
+    return null;
+  }, [errorBanner, locale]);
 
   const effectiveSelectedId = selectedHistoryId ?? internalSelectedId;
   const selectedItem = useMemo(
@@ -221,7 +236,18 @@ export function JavaWorkbenchShell<TabId extends string = string>({
           data-testid={errorBannerTestId}
           className="flex items-start justify-between gap-2 rounded-lg border border-status-danger-border bg-status-danger-subtle px-3 py-2 text-xs text-status-danger-fg"
         >
-          <span className="min-w-0 flex-1 break-words">{errorBanner}</span>
+          <div className="flex min-w-0 flex-1 flex-col gap-1 break-words">
+            <span>
+              {structuredBannerError
+                ? formatErrorMessage(structuredBannerError, locale, { includeDetail: true })
+                : typeof errorBanner === 'string'
+                  ? errorBanner
+                  : ''}
+            </span>
+            {structuredBannerError?.technicalDetail && (
+              <ErrorDetailsDisclosure error={structuredBannerError} />
+            )}
+          </div>
           {onDismissError && (
             <Button
               type="button"

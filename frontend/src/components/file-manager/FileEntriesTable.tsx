@@ -27,6 +27,7 @@ import { EmptyState } from '@/components/empty/EmptyState';
 import { FilesWireframe } from '@/components/empty/EmptyWireframes';
 import { FailedState } from '@/components/empty/FailedState';
 import { FileTypeIcon, FolderIcon, inferFileTypeLabel } from '@/components/file-manager/FileIcons';
+import { hasKnownPermissionMode } from '@/components/file-manager/fileAttributes';
 import { fmtSize, remotePathKey } from '@/components/file-manager/pathUtils';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -441,6 +442,16 @@ export const FileEntriesTable: React.FC<Props> = ({
                         <TableCell className="w-px whitespace-nowrap font-mono text-2xs">
                           {!entry.readable ? (
                             <span className="text-destructive">{t('fm.access_none')}</span>
+                          ) : !hasKnownPermissionMode(entry.mode) ? (
+                            !entry.writable ? (
+                              <TooltipLabel content={t('fm.access_ro_windows_tooltip')}>
+                                <span className="cursor-help text-status-warn">RO</span>
+                              </TooltipLabel>
+                            ) : (
+                              <TooltipLabel content={t('fm.access_acl_tooltip')}>
+                                <span className="cursor-help text-muted-foreground">ACL</span>
+                              </TooltipLabel>
+                            )
                           ) : !entry.writable ? (
                             <span className="text-status-warn">RO</span>
                           ) : (

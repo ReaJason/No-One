@@ -9,7 +9,7 @@ import {
 
 import { cn } from 'cn';
 
-import { api, classifyError, formatErrorMessage } from '@/api';
+import { api, formatErrorHint } from '@/api';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -83,7 +83,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
       }
     } catch (err) {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
-        onError?.(formatErrorMessage(classifyError(err, locale), locale));
+        onError?.(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
@@ -190,7 +190,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
       }
     } catch (err) {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
-        onError?.(formatErrorMessage(classifyError(err, locale), locale));
+        onError?.(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
@@ -233,7 +233,7 @@ export const JavaExecInstrumentBar: React.FC<Props> = ({
       }
     } catch (err) {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {
-        onError?.(formatErrorMessage(classifyError(err, locale), locale));
+        onError?.(formatErrorHint(err, locale, { context: 'java_exec' }));
       }
     } finally {
       if (mountedRef.current && !ctrl.signal.aborted && epoch === siteEpochRef.current) {

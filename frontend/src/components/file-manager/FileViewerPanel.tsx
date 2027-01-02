@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react';
 import {
   Alert02Icon,
-  AlertCircleIcon,
   ArchiveRestoreIcon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -20,6 +19,7 @@ import {
 import { cn } from 'cn';
 
 import { EmptyState } from '@/components/empty/EmptyState';
+import { InlineErrorAlert, type InlineErrorValue } from '@/components/InlineErrorAlert';
 import { FileTypeIcon } from '@/components/file-manager/FileIcons';
 import { fmtSize, getPathBaseName } from '@/components/file-manager/pathUtils';
 import {
@@ -35,7 +35,8 @@ import {
   hexToBytes,
   inferImageMime,
 } from '@/components/file-manager/viewerUtils';
-import { Alert, AlertAction, AlertDescription } from '@/components/ui/alert';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   ScrollArea,
@@ -64,6 +65,7 @@ import type { CachedFSFileEntry, FsReadResponse } from '@/types';
 
 interface Props {
   activeFile: FsReadResponse;
+  activeFileWritable?: boolean;
   offlineCachedMode?: boolean;
   cachedAt?: string | null;
   cachedChunks?: CachedFSFileEntry[];
@@ -78,7 +80,7 @@ interface Props {
   viewerMaximized: boolean;
   busy: boolean;
   loadingFile: boolean;
-  viewerError?: string;
+  viewerError?: InlineErrorValue;
   onDismissViewerError?: () => void;
   onToggleMaximize: () => void;
   onClose: () => void;
@@ -99,6 +101,7 @@ interface Props {
 
 export const FileViewerPanel: React.FC<Props> = ({
   activeFile,
+  activeFileWritable,
   offlineCachedMode = false,
   cachedAt = null,
   cachedChunks = [],
@@ -473,6 +476,15 @@ export const FileViewerPanel: React.FC<Props> = ({
                 <span className="truncate font-mono text-xs font-semibold text-foreground">
                   {activeFileName}
                 </span>
+                {activeFileWritable === false && (
+                  <Badge
+                    variant="outline"
+                    className="h-4 border-status-warn-border bg-status-warn-subtle px-2 font-mono text-3xs text-status-warn-fg"
+                    data-testid="fs-viewer-readonly-badge"
+                  >
+                    {t('fm.readonly_badge')}
+                  </Badge>
+                )}
                 {isEditorDirty && (
                   <span
                     className="text-2xs font-medium text-status-warn"
@@ -615,21 +627,26 @@ export const FileViewerPanel: React.FC<Props> = ({
               </TooltipLabel>
             )}
           {!offlineCachedMode && !activeFile.is_binary && !editing && (
-            <TooltipLabel
-              content={t('fm.toast_edit_too_large')}
+            <DisabledTooltipWrapper
+              reason={
+                activeFileWritable === false
+                  ? t('fm.readonly_edit_disabled')
+                  : activeFile.file_size > 512 * 1024
+                    ? t('fm.toast_edit_too_large')
+                    : undefined
+              }
               side="bottom"
-              disabled={activeFile.file_size <= 512 * 1024}
             >
               <Button
                 size="xs"
                 data-testid="fs-edit-btn"
                 onClick={onStartEdit}
-                disabled={busy || activeFile.file_size > 512 * 1024}
+                disabled={busy || activeFileWritable === false || activeFile.file_size > 512 * 1024}
               >
                 <HugeiconsIcon icon={PencilEdit01Icon} strokeWidth={2} data-icon="inline-start" />
                 {t('common.edit')}
               </Button>
-            </TooltipLabel>
+            </DisabledTooltipWrapper>
           )}
           {!activeFile.is_binary && !editing && (
             <Button
@@ -680,17 +697,18 @@ export const FileViewerPanel: React.FC<Props> = ({
 
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
         {viewerError && (
-          <Alert variant="destructive" className="shrink-0 py-2" data-testid="fs-viewer-error">
-            <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={2} />
-            <AlertDescription>{viewerError}</AlertDescription>
-            {onDismissViewerError && (
-              <AlertAction>
+          <InlineErrorAlert
+            error={viewerError}
+            className="shrink-0 py-2"
+            data-testid="fs-viewer-error"
+            action={
+              onDismissViewerError ? (
                 <Button type="button" size="xs" variant="ghost" onClick={onDismissViewerError}>
                   {t('common.close')}
                 </Button>
-              </AlertAction>
-            )}
-          </Alert>
+              ) : undefined
+            }
+          />
         )}
         {activeFile.is_binary ? (
           <div className="flex min-h-0 flex-1 flex-col gap-2" data-testid="fs-binary-notice">

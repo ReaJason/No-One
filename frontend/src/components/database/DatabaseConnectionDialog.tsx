@@ -168,6 +168,16 @@ export function buildEngineReadinessMap(
   return map;
 }
 
+const DRIVER_DIAGNOSTICS_ERROR_CODES: ReadonlySet<string> = new Set([
+  'driver_missing',
+  'driver_load_failed',
+  'driver_jvm_incompatible',
+  'driver_native_load_failed',
+  'driver_native_already_loaded',
+  'provider_missing',
+  'cli_missing',
+]);
+
 export const DatabaseConnectionDialog: React.FC<Props> = ({
   open,
   onOpenChange,
@@ -1661,7 +1671,11 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                             autoComplete="off"
                             value={caCertPath}
                             onChange={(e) => setCaCertPath(e.target.value)}
-                            placeholder="/etc/ssl/certs/ca.pem"
+                            placeholder={
+                              (site.host_os?.os_family || '').toLowerCase() === 'windows'
+                                ? t('db.conn_ca_cert_ph_windows')
+                                : t('db.conn_ca_cert_ph')
+                            }
                             className="font-mono"
                           />
                         </Field>
@@ -2109,7 +2123,7 @@ export const DatabaseConnectionDialog: React.FC<Props> = ({
                   <div className="font-medium text-destructive">{testError.title}</div>
                   <div className="text-foreground/90">{testError.summary}</div>
                   <ErrorDetailsDisclosure error={testError} />
-                  {!offlineCachedMode && (
+                  {!offlineCachedMode && DRIVER_DIAGNOSTICS_ERROR_CODES.has(testError.code) && (
                     <div>
                       <Button
                         type="button"
