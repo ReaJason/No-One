@@ -10,6 +10,8 @@
     "moduleDetection": "force",
     "skipLibCheck": true,
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./node_modules/.cache/tsconfig.tsbuildinfo",
     "strict": true
   },
   "include": ["playwright.config.ts", "playwright.headless.config.ts", "tests/**/*.ts"]

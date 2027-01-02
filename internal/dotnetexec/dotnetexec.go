@@ -10,7 +10,7 @@ import (
 	"strings"
 
 	"noone/internal/assets"
-	"noone/internal/fsmanager"
+	"noone/internal/pathguard"
 )
 
 const (
@@ -224,14 +224,13 @@ func InteropLibraryNeedsAllowedRoots(rawLib string) bool {
 }
 
 func CheckAllowedRoots(path string, allowedRoots []string) error {
-	trimmed := strings.TrimSpace(path)
-	if trimmed == "" {
-		return NewError("invalid_input", "path is required")
-	}
 	if len(allowedRoots) == 0 {
+		if strings.TrimSpace(path) == "" {
+			return NewError("invalid_input", "path is required")
+		}
 		return nil
 	}
-	if err := fsmanager.CheckAllowedRoots(trimmed, allowedRoots); err != nil {
+	if err := pathguard.CheckAllowedRoots(path, allowedRoots); err != nil {
 		return NewError("path_not_allowed", fmt.Sprintf("path outside allowed_roots: %v", err))
 	}
 	return nil

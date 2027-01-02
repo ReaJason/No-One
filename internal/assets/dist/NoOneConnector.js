@@ -43,10 +43,11 @@ function encodeNTLV(val) {
     if (isBuf(v)) { p.push(tlvH(5, v.length), v); return; }
     if (Array.isArray(v)) { p.push(tlvH(6, v.length)); for (const x of v) w(x, d + 1); return; }
     if (typeof v === 'object' && Object.prototype.toString.call(v) === '[object Object]') {
-      const ks = Object.keys(v).sort(); p.push(tlvH(7, ks.length));
-      for (const k of ks) {
-        const kb = bFrom(k, 'utf8'); if (kb.length > 65535) fail('key too long');
-        const kh = alloc(2); kh.writeUInt16BE(kb.length, 0); p.push(kh, kb); w(v[k], d + 1);
+      const ks = Object.keys(v).map((k) => [bFrom(k, 'utf8'), v[k]]).sort((a, b) => a[0].compare(b[0]));
+      p.push(tlvH(7, ks.length));
+      for (const [kb, kv] of ks) {
+        if (kb.length > 65535) fail('key too long');
+        const kh = alloc(2); kh.writeUInt16BE(kb.length, 0); p.push(kh, kb); w(kv, d + 1);
       }
       return;
     }
@@ -79,8 +80,7 @@ function decodeNTLV(raw, rootMap) {
       if (o + 2 > raw.length) fail('truncated');
       const l = raw.readUInt16BE(o); o += 2; if (l > raw.length - o) fail('truncated');
       const k = raw.toString('utf8', o, o + l); o += l;
-      if (k === '__proto__' || k === 'constructor' || k === 'prototype') fail('unsafe key');
-      m[k] = r(d + 1);
+      Object.defineProperty(m, k, { value: r(d + 1), enumerable: true, configurable: true, writable: true });
     }
     return m;
   }

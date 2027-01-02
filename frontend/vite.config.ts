@@ -4,22 +4,53 @@ import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const MAX_JS_CHUNK_BYTES = 500 * 1024;
+const STRICT_JS_CHUNK_BUDGET_BYTES = 500_000;
+const FORBIDDEN_BOOT_PRELOAD_PREFIXES = ['i18n-en-', 'i18n-zh-', 'zh-segmenter-'];
+
+function extractBootJsAssets(indexHtml: string): string[] {
+  const matches = [...indexHtml.matchAll(/(?:href|src)="(?:\/|\.?\/)?assets\/([^"]+\.js)"/g)].map(
+    (match) => match[1]
+  );
+  return [...new Set(matches)];
+}
 
 function enforceJsChunkBudget(maxBytes: number = MAX_JS_CHUNK_BYTES): Plugin {
+  const effectiveBudget = Math.min(maxBytes, STRICT_JS_CHUNK_BUDGET_BYTES);
   return {
     name: 'noone-js-chunk-budget',
-    generateBundle(_options, bundle) {
-      const oversized: string[] = [];
-      for (const item of Object.values(bundle)) {
-        if (item.type !== 'chunk' || !item.fileName.endsWith('.js')) continue;
-        const size = Buffer.byteLength(item.code, 'utf8');
-        if (size > maxBytes) {
-          oversized.push(`${item.fileName} (${size} bytes > ${maxBytes} bytes)`);
+    enforce: 'post',
+    generateBundle: {
+      order: 'post',
+      handler(_options, bundle) {
+        const oversized: string[] = [];
+        for (const item of Object.values(bundle)) {
+          if (item.type !== 'chunk' || !item.fileName.endsWith('.js')) continue;
+          const size = Buffer.byteLength(item.code, 'utf8');
+          if (size > effectiveBudget) {
+            oversized.push(`${item.fileName} (${size} bytes > ${effectiveBudget} bytes)`);
+          }
         }
-      }
-      if (oversized.length > 0) {
-        throw new Error(`JS chunk budget exceeded: ${oversized.join(', ')}`);
-      }
+        if (oversized.length > 0) {
+          throw new Error(`JS chunk budget exceeded: ${oversized.join(', ')}`);
+        }
+
+        const htmlAsset = bundle['index.html'];
+        if (!htmlAsset || htmlAsset.type !== 'asset') {
+          throw new Error('Expected index.html asset in Vite bundle during generateBundle');
+        }
+        const indexHtml =
+          typeof htmlAsset.source === 'string'
+            ? htmlAsset.source
+            : Buffer.from(htmlAsset.source).toString('utf8');
+        const forbiddenBootAssets = extractBootJsAssets(indexHtml).filter((asset) =>
+          FORBIDDEN_BOOT_PRELOAD_PREFIXES.some((prefix) => asset.startsWith(prefix))
+        );
+        if (forbiddenBootAssets.length > 0) {
+          throw new Error(
+            `Forbidden lazy chunk preloaded on boot in index.html: ${forbiddenBootAssets.join(', ')}`
+          );
+        }
+      },
     },
   };
 }

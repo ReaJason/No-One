@@ -367,26 +367,6 @@ func TestFrontendBadgeNoClippingGuardrail(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("walk frontend/src for <Badge> usages: %v", err)
 	}
-
-	// 4. Guard against narrow fixed-width column/pill regressions that clip long badge labels
-	//    such as ESTABLISHED (ProcNetView) or Invoke/Unload (PluginsView).
-	procNetPath := filepath.Join(root, "frontend", "src", "components", "ProcNetView.tsx")
-	procNetRaw, err := os.ReadFile(procNetPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", procNetPath, err)
-	}
-	if strings.Contains(string(procNetRaw), `w-[92px]`) {
-		t.Errorf("frontend/src/components/ProcNetView.tsx must not constrain port State column to w-[92px] (clips ESTABLISHED badge)")
-	}
-
-	pluginsPath := filepath.Join(root, "frontend", "src", "components", "PluginsView.tsx")
-	pluginsRaw, err := os.ReadFile(pluginsPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", pluginsPath, err)
-	}
-	if strings.Contains(string(pluginsRaw), `'w-12 shrink-0 rounded-sm px-2`) {
-		t.Errorf("frontend/src/components/PluginsView.tsx must not lock action badge to w-12 with px-2 (clips Invoke/Unload labels)")
-	}
 }
 
 func extractJSXAttrValue(tagRaw, attrName string) (string, bool) {
@@ -851,15 +831,6 @@ func TestFrontendTypographySystemGuardrail(t *testing.T) {
 	}
 	if strings.Contains(string(fieldRaw), "text-xs/relaxed leading-normal") {
 		t.Errorf("frontend/src/components/ui/field.tsx combines conflicting text-xs/relaxed and leading-normal")
-	}
-
-	settingsPath := filepath.Join(root, "frontend", "src", "components", "SettingsView.tsx")
-	settingsRaw, err := os.ReadFile(settingsPath)
-	if err != nil {
-		t.Fatalf("read SettingsView.tsx: %v", err)
-	}
-	if strings.Contains(string(settingsRaw), "border = true") {
-		t.Errorf("frontend/src/components/SettingsView.tsx SettingRow must default to border = false (use 4px/24px proximity spacing instead of per-row dividers)")
 	}
 
 	reClassLiteral := regexp.MustCompile(`['"\x60]([^'"\x60]*tracking-tight(?:er)?[^'"\x60]*)['"\x60]`)

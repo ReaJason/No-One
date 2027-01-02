@@ -8,6 +8,7 @@ MIN_BYTES_PER_SEC="${NOONE_CI_APT_MIN_BYTES_PER_SEC:-1000000}"
 PROBE_MAX_TIME="${NOONE_CI_APT_PROBE_MAX_TIME:-4}"
 INSTALL_TIMEOUT="${NOONE_CI_APT_INSTALL_TIMEOUT:-240}"
 MAX_ATTEMPTS="${NOONE_CI_APT_MAX_ATTEMPTS:-3}"
+NOONE_APT_RETRY_SLEEP="${NOONE_APT_RETRY_SLEEP:-1}"
 
 if [ "${NOONE_CI_APT_SUDO+x}" = "x" ]; then
   SUDO_CMD="$NOONE_CI_APT_SUDO"
@@ -310,6 +311,9 @@ install_packages() {
     fi
     echo "APT package install failed (attempt ${attempt}/${MAX_ATTEMPTS}); rotating mirror and retrying..." >&2
     rotate_mirrors
+    if [ "${NOONE_APT_RETRY_SLEEP}" != "0" ]; then
+      sleep "${NOONE_APT_RETRY_SLEEP}"
+    fi
     attempt=$((attempt + 1))
   done
   return 1
@@ -336,6 +340,9 @@ run_resilient_command() {
     fi
     echo "Command failed or timed out after ${timeout_sec}s (attempt ${attempt}/${MAX_ATTEMPTS}); rotating mirror and retrying..." >&2
     rotate_mirrors
+    if [ "${NOONE_APT_RETRY_SLEEP}" != "0" ]; then
+      sleep "${NOONE_APT_RETRY_SLEEP}"
+    fi
     attempt=$((attempt + 1))
   done
   return 1

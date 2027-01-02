@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"noone/internal/fsmanager"
 )
@@ -40,6 +42,7 @@ type sqlDialectFlags struct {
 	allowDollarQuote        bool
 	allowBracketIdent       bool
 	allowMySQLExecComment   bool
+	allowPGUnicodeAndEscape bool
 }
 
 func newSQLDialectFlags(family string) sqlDialectFlags {
@@ -48,8 +51,9 @@ func newSQLDialectFlags(family string) sqlDialectFlags {
 		allowHashComment:        family == FamilyMySQL,
 		allowNestedBlockComment: family == FamilyPostgreSQL,
 		allowDollarQuote:        family == FamilyPostgreSQL,
-		allowBracketIdent:       family == FamilySQLServer,
+		allowBracketIdent:       family == FamilySQLServer || family == FamilySQLite || family == "" || family == EngineGeneric,
 		allowMySQLExecComment:   family == FamilyMySQL,
+		allowPGUnicodeAndEscape: family == FamilyPostgreSQL,
 	}
 }
 
@@ -79,12 +83,16 @@ var forbiddenReadOnlyFunctions = map[string]bool{
 	"pg_cancel_backend":    true,
 	"pg_reload_conf":       true,
 	"pg_rotate_logfile":    true,
+	"pg_read_file":         true,
 	"pg_read_binary_file":  true,
+	"pg_ls_dir":            true,
+	"pg_stat_file":         true,
 	"lo_import":            true,
 	"lo_export":            true,
 	"lo_unlink":            true,
 	"dblink":               true,
 	"dblink_exec":          true,
+	"load_file":            true,
 	"get_lock":             true,
 	"release_lock":         true,
 	"sleep":                true,
@@ -93,31 +101,34 @@ var forbiddenReadOnlyFunctions = map[string]bool{
 }
 
 var dmlKeywords = map[string]bool{
-	"INSERT":   true,
-	"UPDATE":   true,
-	"DELETE":   true,
-	"MERGE":    true,
-	"REPLACE":  true,
-	"CREATE":   true,
-	"ALTER":    true,
-	"DROP":     true,
-	"TRUNCATE": true,
-	"GRANT":    true,
-	"REVOKE":   true,
-	"COPY":     true,
-	"CALL":     true,
-	"EXEC":     true,
-	"EXECUTE":  true,
-	"DO":       true,
-	"SET":      true,
-	"USE":      true,
-	"BEGIN":    true,
-	"COMMIT":   true,
-	"ROLLBACK": true,
-	"VACUUM":   true,
-	"ATTACH":   true,
-	"DETACH":   true,
-	"REINDEX":  true,
+	"INSERT":     true,
+	"UPDATE":     true,
+	"DELETE":     true,
+	"MERGE":      true,
+	"REPLACE":    true,
+	"CREATE":     true,
+	"ALTER":      true,
+	"DROP":       true,
+	"TRUNCATE":   true,
+	"GRANT":      true,
+	"REVOKE":     true,
+	"COPY":       true,
+	"CALL":       true,
+	"EXEC":       true,
+	"EXECUTE":    true,
+	"PREPARE":    true,
+	"DEALLOCATE": true,
+	"LOAD":       true,
+	"DO":         true,
+	"SET":        true,
+	"USE":        true,
+	"BEGIN":      true,
+	"COMMIT":     true,
+	"ROLLBACK":   true,
+	"VACUUM":     true,
+	"ATTACH":     true,
+	"DETACH":     true,
+	"REINDEX":    true,
 }
 
 // SplitStatements splits a SQL script into individual statements with byte offsets.
@@ -430,7 +441,20 @@ func ClassifyReadOnly(family, rawSQL string) ReadOnlyClassification {
 
 	primary := tokens[pos].upper
 	switch primary {
-	case "SELECT", "SHOW", "DESCRIBE", "DESC", "TABLE":
+	case "SELECT", "TABLE":
+		for idx := pos + 1; idx < len(tokens); idx++ {
+			if isSelectSubqueryWriteKeywordAt(tokens, idx) {
+				return ReadOnlyClassification{
+					Allowed:          false,
+					PrimaryKeyword:   primary,
+					Reason:           fmt.Sprintf("data-modifying clause (%s) is forbidden in read-only mode", tokens[idx].upper),
+					HasFunctionCalls: hasFuncCalls,
+				}
+			}
+		}
+		return ReadOnlyClassification{Allowed: true, PrimaryKeyword: primary, HasFunctionCalls: hasFuncCalls}
+
+	case "SHOW", "DESCRIBE", "DESC":
 		return ReadOnlyClassification{Allowed: true, PrimaryKeyword: primary, HasFunctionCalls: hasFuncCalls}
 
 	case "EXPLAIN":
@@ -543,6 +567,23 @@ func isDMLKeywordAt(tokens []sqlToken, idx int) bool {
 	return true
 }
 
+func isSelectSubqueryWriteKeywordAt(tokens []sqlToken, idx int) bool {
+	tok := tokens[idx]
+	if tok.kind != tokWord {
+		return false
+	}
+	switch tok.upper {
+	case "INSERT", "UPDATE", "DELETE", "MERGE", "CREATE", "ALTER", "DROP", "TRUNCATE",
+		"GRANT", "REVOKE", "COPY", "CALL", "EXEC", "EXECUTE", "PREPARE", "DEALLOCATE",
+		"LOAD", "DO", "VACUUM", "ATTACH", "DETACH", "REINDEX":
+		return true
+	case "REPLACE":
+		return idx+1 >= len(tokens) || tokens[idx+1].kind != tokPunct || tokens[idx+1].text != "("
+	default:
+		return false
+	}
+}
+
 func isSQLKeywordBeforeParen(upper string) bool {
 	switch upper {
 	case "SELECT", "IN", "NOT", "AND", "OR", "EXISTS", "VALUES", "FROM", "WHERE", "JOIN", "USING", "OVER", "PARTITION", "WITH", "AS", "CASE", "WHEN", "THEN", "ELSE", "ON", "HAVING", "TABLE", "UNION", "INTERSECT", "EXCEPT", "FILTER", "GROUPING", "SETS", "ROLLUP", "CUBE":
@@ -553,12 +594,63 @@ func isSQLKeywordBeforeParen(upper string) bool {
 }
 
 func unquoteIdent(s string) string {
+	if len(s) >= 4 && (s[0] == 'U' || s[0] == 'u') && s[1] == '&' && s[2] == '"' && s[len(s)-1] == '"' {
+		inner := strings.ReplaceAll(s[3:len(s)-1], `""`, `"`)
+		if decoded, ok := decodePGUnicodeEscapes(inner, '\\'); ok {
+			return decoded
+		}
+		return inner
+	}
 	if len(s) >= 2 {
-		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '`' && s[len(s)-1] == '`') || (s[0] == '[' && s[len(s)-1] == ']') {
-			return s[1 : len(s)-1]
+		switch {
+		case s[0] == '"' && s[len(s)-1] == '"':
+			return strings.ReplaceAll(s[1:len(s)-1], `""`, `"`)
+		case s[0] == '`' && s[len(s)-1] == '`':
+			return strings.ReplaceAll(s[1:len(s)-1], "``", "`")
+		case s[0] == '[' && s[len(s)-1] == ']':
+			return strings.ReplaceAll(s[1:len(s)-1], "]]", "]")
 		}
 	}
 	return s
+}
+
+func decodePGUnicodeEscapes(s string, esc byte) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] != esc {
+			b.WriteByte(s[i])
+			continue
+		}
+		if i+1 >= len(s) {
+			return "", false
+		}
+		if s[i+1] == esc {
+			b.WriteByte(esc)
+			i++
+			continue
+		}
+		var hexStr string
+		if s[i+1] == '+' {
+			if i+8 > len(s) {
+				return "", false
+			}
+			hexStr = s[i+2 : i+8]
+			i += 7
+		} else {
+			if i+5 > len(s) {
+				return "", false
+			}
+			hexStr = s[i+1 : i+5]
+			i += 4
+		}
+		val, err := strconv.ParseUint(hexStr, 16, 32)
+		if err != nil || val == 0 || val > utf8.MaxRune || !utf8.ValidRune(rune(val)) {
+			return "", false
+		}
+		b.WriteRune(rune(val))
+	}
+	return b.String(), true
 }
 
 func parseDollarTag(s string) (string, int, bool) {
@@ -677,6 +769,61 @@ func scanSQLLexeme(src string, start int, flags sqlDialectFlags) (next int, kind
 			return i, tokExecutableComment, true, nil
 		}
 		return i, tokComment, true, nil
+	}
+
+	// PostgreSQL E'...', U&'...', and U&"..." literals/identifiers
+	if flags.allowPGUnicodeAndEscape && (start == 0 || (!isIdentPart(src[start-1]) && src[start-1] != '$')) {
+		if (c == 'E' || c == 'e') && start+1 < n && src[start+1] == '\'' {
+			i := start + 2
+			closed := false
+			for i < n {
+				if src[i] == '\\' && i+1 < n {
+					i += 2
+					continue
+				}
+				if src[i] == '\'' {
+					if i+1 < n && src[i+1] == '\'' {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated single-quoted string")
+			}
+			return i, tokString, true, nil
+		}
+		if (c == 'U' || c == 'u') && start+2 < n && src[start+1] == '&' && (src[start+2] == '\'' || src[start+2] == '"') {
+			quote := src[start+2]
+			i := start + 3
+			closed := false
+			for i < n {
+				if src[i] == quote {
+					if i+1 < n && src[i+1] == quote {
+						i += 2
+						continue
+					}
+					i++
+					closed = true
+					break
+				}
+				i++
+			}
+			if !closed {
+				if quote == '\'' {
+					return 0, tokComment, false, NewError(CodeSQLSyntaxError, "unterminated single-quoted string")
+				}
+				return 0, tokComment, false, NewError(CodeSQLSyntaxError, `unterminated " quoted identifier`)
+			}
+			if quote == '\'' {
+				return i, tokString, true, nil
+			}
+			return i, tokIdent, true, nil
+		}
 	}
 
 	// Single-quoted string literal
@@ -814,7 +961,86 @@ func tokenizeSQL(family, src string) ([]sqlToken, error) {
 		out = append(out, sqlToken{kind: tokPunct, text: src[i : i+1], start: i, end: i + 1})
 		i++
 	}
+	if flags.allowPGUnicodeAndEscape {
+		return foldPGUnicodeTokens(out)
+	}
 	return out, nil
+}
+
+func foldPGUnicodeTokens(tokens []sqlToken) ([]sqlToken, error) {
+	hasUnicode := false
+	for _, t := range tokens {
+		if len(t.text) >= 4 && (t.text[0] == 'U' || t.text[0] == 'u') && t.text[1] == '&' && (t.text[2] == '"' || t.text[2] == '\'') {
+			hasUnicode = true
+			break
+		}
+	}
+	if !hasUnicode {
+		return tokens, nil
+	}
+	out := make([]sqlToken, 0, len(tokens))
+	for i := 0; i < len(tokens); i++ {
+		tok := tokens[i]
+		if len(tok.text) >= 4 && (tok.text[0] == 'U' || tok.text[0] == 'u') && tok.text[1] == '&' && (tok.text[2] == '"' || tok.text[2] == '\'') {
+			quote := tok.text[2]
+			esc := byte('\\')
+			endOff := tok.end
+			if i+1 < len(tokens) && tokens[i+1].kind == tokWord && tokens[i+1].upper == "UESCAPE" {
+				if i+2 >= len(tokens) || tokens[i+2].kind != tokString {
+					return nil, NewError(CodeSQLSyntaxError, "invalid UESCAPE clause")
+				}
+				escLit, ok := unquoteSQLStringLiteral(FamilyPostgreSQL, tokens[i+2].text)
+				if !ok || len(escLit) != 1 || !isValidPGUEscapeByte(escLit[0]) {
+					return nil, NewError(CodeSQLSyntaxError, "invalid UESCAPE character")
+				}
+				esc = escLit[0]
+				endOff = tokens[i+2].end
+				i += 2
+			}
+			rawInner := tok.text[3 : len(tok.text)-1]
+			if quote == '"' {
+				inner := strings.ReplaceAll(rawInner, `""`, `"`)
+				decoded, ok := decodePGUnicodeEscapes(inner, esc)
+				if !ok {
+					return nil, NewError(CodeSQLSyntaxError, "invalid Unicode escape in quoted identifier")
+				}
+				quoted := `"` + strings.ReplaceAll(decoded, `"`, `""`) + `"`
+				out = append(out, sqlToken{
+					kind:  tokIdent,
+					text:  quoted,
+					upper: strings.ToUpper(quoted),
+					start: tok.start,
+					end:   endOff,
+				})
+				continue
+			}
+			inner := strings.ReplaceAll(rawInner, `''`, `'`)
+			decoded, ok := decodePGUnicodeEscapes(inner, esc)
+			if !ok {
+				return nil, NewError(CodeSQLSyntaxError, "invalid Unicode escape in string literal")
+			}
+			quoted := `'` + strings.ReplaceAll(decoded, `'`, `''`) + `'`
+			out = append(out, sqlToken{
+				kind:  tokString,
+				text:  quoted,
+				start: tok.start,
+				end:   endOff,
+			})
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out, nil
+}
+
+func isValidPGUEscapeByte(b byte) bool {
+	if b <= 0x20 || b >= 0x7f {
+		return false
+	}
+	if (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F') {
+		return false
+	}
+	return b != '+' && b != '\'' && b != '"'
 }
 
 func isTriggerStatementHead(words []string) bool {
@@ -943,6 +1169,11 @@ func checkSQLTokensFileAccess(family string, tokens []sqlToken, allowedRoots []s
 		}
 
 		switch tok.upper {
+		case "DO", "EXECUTE", "EXEC", "PREPARE":
+			if isDynamicSQLStatementAt(tokens, idx) {
+				return NewError(CodePathOutsideAllowedRoots, fmt.Sprintf("dynamic SQL %s is not allowed while allowed_roots is configured", tok.upper))
+			}
+
 		case "ATTACH":
 			exprStart := idx + 1
 			if exprStart < len(tokens) && tokens[exprStart].kind == tokWord && tokens[exprStart].upper == "DATABASE" {
@@ -995,30 +1226,109 @@ func checkSQLTokensFileAccess(family string, tokens []sqlToken, allowedRoots []s
 			}
 
 		case "COPY":
-			// Only inspect top-level COPY statements (not column aliases/names inside SELECT).
-			if idx == 0 {
+			if isCopyStatementAt(tokens, idx) {
 				dirIdx := findAnyKeywordAtZeroDepth(tokens, idx+1, "TO", "FROM")
-				if dirIdx >= 0 && dirIdx+1 < len(tokens) {
-					next := tokens[dirIdx+1]
-					if next.kind == tokWord && (next.upper == "STDIN" || next.upper == "STDOUT") {
-						continue
-					}
-					if next.kind == tokWord && next.upper == "PROGRAM" {
-						return NewError(CodePathOutsideAllowedRoots, "COPY PROGRAM is not allowed while allowed_roots is configured")
-					}
-					expr := extractClauseLeadingExpr(tokens, dirIdx+1, map[string]bool{
-						"WITH": true, "BINARY": true, "DELIMITER": true, "NULL": true,
-						"HEADER": true, "QUOTE": true, "ESCAPE": true, "FORCE": true,
-						"ENCODING": true, "FORMAT": true, "CSV": true, "WHERE": true,
-					})
-					if err := checkStaticFileTargetExpr(family, expr, allowedRoots, "COPY "+tokens[dirIdx].upper, false); err != nil {
-						return err
-					}
+				if dirIdx < 0 || dirIdx+1 >= len(tokens) {
+					return NewError(CodePathOutsideAllowedRoots, "COPY target path cannot be statically verified inside allowed_roots")
+				}
+				next := tokens[dirIdx+1]
+				if next.kind == tokWord && (next.upper == "STDIN" || next.upper == "STDOUT") {
+					continue
+				}
+				if next.kind == tokWord && next.upper == "PROGRAM" {
+					return NewError(CodePathOutsideAllowedRoots, "COPY PROGRAM is not allowed while allowed_roots is configured")
+				}
+				expr := extractClauseLeadingExpr(tokens, dirIdx+1, map[string]bool{
+					"WITH": true, "BINARY": true, "DELIMITER": true, "NULL": true,
+					"HEADER": true, "QUOTE": true, "ESCAPE": true, "FORCE": true,
+					"ENCODING": true, "FORMAT": true, "CSV": true, "WHERE": true,
+				})
+				if err := checkStaticFileTargetExpr(family, expr, allowedRoots, "COPY "+tokens[dirIdx].upper, false); err != nil {
+					return err
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func isStatementHeadOrCTEBodyAt(tokens []sqlToken, idx int) bool {
+	p := idx
+	for p > 0 && tokens[p-1].kind == tokPunct && tokens[p-1].text == "(" {
+		p--
+	}
+	if p == 0 {
+		return true
+	}
+	// Inside CTE body: WITH name [(cols)] AS [[NOT] MATERIALIZED] ( <stmt> )
+	if p < idx && tokens[p-1].kind == tokWord && (tokens[p-1].upper == "AS" || tokens[p-1].upper == "MATERIALIZED") {
+		return true
+	}
+	// Check leading keyword (skipping leading "(") for EXPLAIN or WITH main statement.
+	head := 0
+	for head < p && tokens[head].kind == tokPunct && tokens[head].text == "(" {
+		head++
+	}
+	if head >= p || tokens[head].kind != tokWord {
+		return false
+	}
+	switch tokens[head].upper {
+	case "EXPLAIN":
+		// EXPLAIN [ANALYZE] [VERBOSE] [(options)] <stmt>
+		if tokens[p-1].kind == tokPunct && tokens[p-1].text == ")" {
+			return true
+		}
+		for k := head + 1; k < p; k++ {
+			if tokens[k].kind == tokPunct && tokens[k].text == "(" {
+				depth := 1
+				for k++; k < p && depth > 0; k++ {
+					if tokens[k].kind == tokPunct {
+						switch tokens[k].text {
+						case "(":
+							depth++
+						case ")":
+							depth--
+						}
+					}
+				}
+				k--
+				continue
+			}
+			if tokens[k].kind != tokWord {
+				return false
+			}
+		}
+		return true
+	case "WITH":
+		// WITH cte AS (...) <stmt>
+		return tokens[p-1].kind == tokPunct && tokens[p-1].text == ")"
+	default:
+		return false
+	}
+}
+
+func isCopyStatementAt(tokens []sqlToken, idx int) bool {
+	return isStatementHeadOrCTEBodyAt(tokens, idx)
+}
+
+func isDynamicSQLStatementAt(tokens []sqlToken, idx int) bool {
+	kw := tokens[idx].upper
+	if idx > 0 && tokens[idx-1].kind == tokPunct && tokens[idx-1].text == "." {
+		return false
+	}
+	switch kw {
+	case "PREPARE":
+		return true
+	case "EXECUTE", "EXEC":
+		if idx+1 < len(tokens) && tokens[idx+1].kind == tokWord && tokens[idx+1].upper == "IMMEDIATE" {
+			return true
+		}
+		return isStatementHeadOrCTEBodyAt(tokens, idx)
+	case "DO":
+		return isStatementHeadOrCTEBodyAt(tokens, idx)
+	default:
+		return false
+	}
 }
 
 func findKeywordAtZeroDepth(tokens []sqlToken, start int, kw string) int {
@@ -1063,6 +1373,8 @@ func extractClauseLeadingExpr(tokens []sqlToken, start int, stopWords map[string
 			case ")":
 				if depth > 0 {
 					depth--
+				} else {
+					end = i
 				}
 			case ";":
 				if depth == 0 {
@@ -1166,6 +1478,9 @@ func checkStaticFileTargetExpr(family string, expr []sqlToken, allowedRoots []st
 }
 
 func unquoteSQLStringLiteral(family, raw string) (string, bool) {
+	if family == FamilyPostgreSQL && len(raw) >= 3 && (raw[0] == 'E' || raw[0] == 'e') && raw[1] == '\'' && raw[len(raw)-1] == '\'' {
+		return decodePGEscapeString(raw[2 : len(raw)-1])
+	}
 	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
 		inner := raw[1 : len(raw)-1]
 		allowBackslash := family == FamilyMySQL
@@ -1192,4 +1507,87 @@ func unquoteSQLStringLiteral(family, raw string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+func decodePGEscapeString(inner string) (string, bool) {
+	var b strings.Builder
+	b.Grow(len(inner))
+	for i := 0; i < len(inner); i++ {
+		if inner[i] == '\'' {
+			if i+1 < len(inner) && inner[i+1] == '\'' {
+				b.WriteByte('\'')
+				i++
+				continue
+			}
+			return "", false
+		}
+		if inner[i] != '\\' {
+			b.WriteByte(inner[i])
+			continue
+		}
+		if i+1 >= len(inner) {
+			return "", false
+		}
+		i++
+		switch inner[i] {
+		case 'b':
+			b.WriteByte('\b')
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case '\\', '\'', '"':
+			b.WriteByte(inner[i])
+		case 'x':
+			if i+2 >= len(inner) {
+				return "", false
+			}
+			v, err := strconv.ParseUint(inner[i+1:i+3], 16, 8)
+			if err != nil || v == 0 {
+				return "", false
+			}
+			b.WriteByte(byte(v))
+			i += 2
+		case 'u':
+			if i+4 >= len(inner) {
+				return "", false
+			}
+			v, err := strconv.ParseUint(inner[i+1:i+5], 16, 32)
+			if err != nil || v == 0 || !utf8.ValidRune(rune(v)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 4
+		case 'U':
+			if i+8 >= len(inner) {
+				return "", false
+			}
+			v, err := strconv.ParseUint(inner[i+1:i+9], 16, 32)
+			if err != nil || v == 0 || v > utf8.MaxRune || !utf8.ValidRune(rune(v)) {
+				return "", false
+			}
+			b.WriteRune(rune(v))
+			i += 8
+		default:
+			if inner[i] >= '0' && inner[i] <= '7' {
+				end := i + 1
+				for end < len(inner) && end < i+3 && inner[end] >= '0' && inner[end] <= '7' {
+					end++
+				}
+				v, err := strconv.ParseUint(inner[i:end], 8, 8)
+				if err != nil || v == 0 {
+					return "", false
+				}
+				b.WriteByte(byte(v))
+				i = end - 1
+				continue
+			}
+			b.WriteByte(inner[i])
+		}
+	}
+	return b.String(), true
 }

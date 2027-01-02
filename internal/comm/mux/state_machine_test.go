@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"sync"
 	"testing"
 	"time"
@@ -208,23 +210,30 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 	opsWG.Wait()
 	close(errCh)
 
-	if !abruptClose {
-		for err := range errCh {
-			t.Errorf("seed=%d invariant violation: %v", seed, err)
+	for err := range errCh {
+		if abruptClose && isExpectedAbruptCloseErr(err) {
+			continue
 		}
-		deadline := time.Now().Add(3 * time.Second)
-		for time.Now().Before(deadline) {
-			if client.ActiveStreams() == 0 && server.ActiveStreams() == 0 {
-				break
-			}
-			time.Sleep(10 * time.Millisecond)
+		t.Errorf("seed=%d invariant violation: %v", seed, err)
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		streamsConverged := client.ActiveStreams() == 0 && server.ActiveStreams() == 0
+		sessionsConverged := !abruptClose || (client.IsClosed() && server.IsClosed())
+		if streamsConverged && sessionsConverged {
+			break
 		}
-		if got := client.ActiveStreams(); got != 0 {
-			t.Errorf("seed=%d client leaked %d active streams", seed, got)
-		}
-		if got := server.ActiveStreams(); got != 0 {
-			t.Errorf("seed=%d server leaked %d active streams", seed, got)
-		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if got := client.ActiveStreams(); got != 0 {
+		t.Errorf("seed=%d client leaked %d active streams (abruptClose=%v)", seed, got, abruptClose)
+	}
+	if got := server.ActiveStreams(); got != 0 {
+		t.Errorf("seed=%d server leaked %d active streams (abruptClose=%v)", seed, got, abruptClose)
+	}
+	if abruptClose && (!client.IsClosed() || !server.IsClosed()) {
+		t.Errorf("seed=%d abruptClose failed to converge sessions to closed: client=%v server=%v", seed, client.IsClosed(), server.IsClosed())
 	}
 
 	cancelAccept()
@@ -239,6 +248,32 @@ func runMuxStateMachineSeed(t *testing.T, seed uint64) {
 	}
 	if client.ActiveStreams() != 0 || server.ActiveStreams() != 0 {
 		t.Errorf("seed=%d active streams after close: client=%d server=%d", seed, client.ActiveStreams(), server.ActiveStreams())
+	}
+	assertZeroSessionBudgets(t, seed, "client", client)
+	assertZeroSessionBudgets(t, seed, "server", server)
+}
+
+func isExpectedAbruptCloseErr(err error) bool {
+	return errors.Is(err, ErrSessionClosed) ||
+		errors.Is(err, ErrStreamClosed) ||
+		errors.Is(err, ErrStreamReset) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, io.ErrClosedPipe) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, context.Canceled)
+}
+
+func assertZeroSessionBudgets(t *testing.T, seed uint64, label string, sess *Session) {
+	t.Helper()
+	sess.recvBudgetMu.Lock()
+	recvUsed := sess.recvBudgetUsed
+	sess.recvBudgetMu.Unlock()
+	if recvUsed != 0 {
+		t.Errorf("seed=%d %s leaked recvBudgetUsed=%d", seed, label, recvUsed)
+	}
+	if sendUsed := sess.sendBudgetUsed.Load(); sendUsed != 0 {
+		t.Errorf("seed=%d %s leaked sendBudgetUsed=%d", seed, label, sendUsed)
 	}
 }
 

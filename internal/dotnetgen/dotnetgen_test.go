@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -443,6 +444,122 @@ func testProjectXML(opts Options, sourceFile string) string {
 `
 }
 
+type dotnetGenRestoreEntry struct {
+	once   sync.Once
+	objDir string
+	err    error
+}
+
+var (
+	dotnetGenRestoreMu      sync.Mutex
+	dotnetGenRestoreRoot    string
+	dotnetGenRestoreRootErr error
+	dotnetGenRestoreEntries = map[string]*dotnetGenRestoreEntry{}
+)
+
+func ensureDotNetGenRestoredObj(dotnetBin, profileKey, projName, restoreProjectXML string) (string, error) {
+	dotnetGenRestoreMu.Lock()
+	if dotnetGenRestoreRoot == "" && dotnetGenRestoreRootErr == nil {
+		dotnetGenRestoreRoot, dotnetGenRestoreRootErr = os.MkdirTemp("", "noone-dotnetgen-restore-*")
+	}
+	rootDir := dotnetGenRestoreRoot
+	rootErr := dotnetGenRestoreRootErr
+	entry := dotnetGenRestoreEntries[profileKey]
+	if entry == nil {
+		entry = &dotnetGenRestoreEntry{}
+		dotnetGenRestoreEntries[profileKey] = entry
+	}
+	dotnetGenRestoreMu.Unlock()
+	if rootErr != nil {
+		return "", rootErr
+	}
+
+	entry.once.Do(func() {
+		tmplDir := filepath.Join(rootDir, profileKey)
+		if mkErr := os.MkdirAll(tmplDir, 0o700); mkErr != nil {
+			entry.err = mkErr
+			return
+		}
+		projPath := filepath.Join(tmplDir, projName)
+		if wErr := os.WriteFile(projPath, []byte(restoreProjectXML), 0o600); wErr != nil {
+			entry.err = wErr
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		out, rErr := exec.CommandContext(ctx, dotnetBin, "restore", "--nologo", "-v", "quiet", projPath).CombinedOutput()
+		if rErr != nil {
+			entry.err = fmt.Errorf("dotnet restore (%s) failed: %w\n%s", profileKey, rErr, out)
+			return
+		}
+		entry.objDir = filepath.Join(tmplDir, "obj")
+	})
+	return entry.objDir, entry.err
+}
+
+func seedDotNetGenRestoredObj(t *testing.T, dotnetBin, profileKey, projName, restoreProjectXML, dstDir string) {
+	t.Helper()
+	srcObj, err := ensureDotNetGenRestoredObj(dotnetBin, profileKey, projName, restoreProjectXML)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dstObj := filepath.Join(dstDir, "obj")
+	if err := os.MkdirAll(dstObj, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(srcObj)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		data, rErr := os.ReadFile(filepath.Join(srcObj, entry.Name()))
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		if wErr := os.WriteFile(filepath.Join(dstObj, entry.Name()), data, 0o600); wErr != nil {
+			t.Fatal(wErr)
+		}
+	}
+}
+
+func testRestoreProfileForOptions(opts Options) (string, string) {
+	if opts.Container == ContainerASPNETCore {
+		return "core-net8", `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+</Project>
+`
+	}
+	framework := "net35"
+	if opts.TargetVersion == hooks.DotNetTargetNet45 {
+		framework = "net45"
+	}
+	extra := ""
+	keySuffix := ""
+	if opts.Component == ComponentMVCRoute || opts.Component == ComponentMVCController || opts.Component == ComponentMVCFilter {
+		extra = "    <PackageReference Include=\"Microsoft.AspNet.Mvc\" Version=\"5.2.9\" PrivateAssets=\"all\" />\n"
+		keySuffix = "-mvc"
+	}
+	return "iis-" + framework + keySuffix, `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>` + framework + `</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+` + extra + `    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.` + framework + `" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
+`
+}
+
 func compileGeneratedTemplate(t *testing.T, dotnetBin string, opts hooks.DotNetOptions) {
 	t.Helper()
 	norm, err := NormalizeOptions(&opts)
@@ -477,17 +594,20 @@ func compileGeneratedTemplate(t *testing.T, dotnetBin string, opts hooks.DotNetO
 		source = wrapped
 	}
 
+	resolved := resolveIdentity(norm)
+	profileKey, restoreXML := testRestoreProfileForOptions(resolved)
 	dir := t.TempDir()
+	seedDotNetGenRestoredObj(t, dotnetBin, profileKey, "TestBuild.csproj", restoreXML, dir)
 	if writeErr := os.WriteFile(filepath.Join(dir, sourceFile), []byte(source), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
 	project := filepath.Join(dir, "TestBuild.csproj")
-	if writeErr := os.WriteFile(project, []byte(testProjectXML(resolveIdentity(norm), sourceFile)), 0o600); writeErr != nil {
+	if writeErr := os.WriteFile(project, []byte(testProjectXML(resolved, sourceFile)), 0o600); writeErr != nil {
 		t.Fatal(writeErr)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", "-c", "Release", project)
+	cmd := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", "-c", "Release", project)
 	output, buildErr := cmd.CombinedOutput()
 	if buildErr != nil {
 		t.Fatalf("generated template (%s/%s) failed to compile: %v\n%s", norm.Component, norm.Packer, buildErr, output)
@@ -811,9 +931,16 @@ public static class Program
 				t.Fatal(err)
 			}
 		}
+		seedDotNetGenRestoredObj(t, dotnetBin, "core-fix-exe", "CoreFixTest.csproj", `<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+</Project>`, dir)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "CoreFixTest.csproj")).CombinedOutput(); buildErr != nil {
+		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(dir, "CoreFixTest.csproj")).CombinedOutput(); buildErr != nil {
 			t.Fatalf("build CoreFixTest failed: %v\n%s", buildErr, out)
 		}
 		out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(dir, "bin", "Debug", "net8.0", "CoreFixTest.dll")).CombinedOutput()
@@ -1103,9 +1230,16 @@ public static class Program
 				t.Fatal(err)
 			}
 		}
+		seedDotNetGenRestoredObj(t, dotnetBin, "iis-fix-exe", "IisFixTest.csproj", `<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+</Project>`, dir)
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 		defer cancel()
-		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--nologo", filepath.Join(dir, "IisFixTest.csproj")).CombinedOutput(); buildErr != nil {
+		if out, buildErr := exec.CommandContext(ctx, dotnetBin, "build", "--no-restore", "--nologo", filepath.Join(dir, "IisFixTest.csproj")).CombinedOutput(); buildErr != nil {
 			t.Fatalf("build IisFixTest failed: %v\n%s", buildErr, out)
 		}
 		out, err := exec.CommandContext(ctx, dotnetBin, filepath.Join(dir, "bin", "Debug", "net8.0", "IisFixTest.dll")).CombinedOutput()

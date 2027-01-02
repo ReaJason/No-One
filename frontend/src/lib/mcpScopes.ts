@@ -55,6 +55,182 @@ export const STANDARD_OPS_SCOPES: readonly string[] = [
   'http:send',
 ];
 
+export const HIGH_RISK_SCOPES = new Set([
+  'file:write',
+  'cmd:exec',
+  'http:send',
+  'container:manage',
+  'codeexec:manage',
+  'native:execute',
+  'inspector:manage',
+  'plugin:manage',
+  'priv:manage',
+  'db:write',
+]);
+
+export const PLUGIN_SCOPES: MCPScopeDefinition[] = [
+  // Diagnostics & Inspection
+  {
+    id: 'diag:read',
+    label: 'diag:read',
+    domain: 'diagnostics',
+    descKey: 'mcp.scope_diag_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'proc:read',
+    label: 'proc:read',
+    domain: 'diagnostics',
+    descKey: 'mcp.scope_proc_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'inspector:read',
+    label: 'inspector:read',
+    domain: 'diagnostics',
+    descKey: 'mcp.scope_inspector_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'inspector:manage',
+    label: 'inspector:manage',
+    domain: 'diagnostics',
+    descKey: 'mcp.scope_inspector_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.inspector_manage_warning',
+    warningTestId: 'inspector-manage-risk-warning',
+  },
+
+  // Filesystem & Data
+  {
+    id: 'file:read',
+    label: 'file:read',
+    domain: 'filesystem_data',
+    descKey: 'mcp.scope_file_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'file:write',
+    label: 'file:write',
+    domain: 'filesystem_data',
+    descKey: 'mcp.scope_file_write_desc',
+    highRisk: true,
+    warningKey: 'mcp.file_write_warning',
+    warningTestId: 'file-write-risk-warning',
+  },
+  {
+    id: 'db:read',
+    label: 'db:read',
+    domain: 'filesystem_data',
+    descKey: 'mcp.scope_db_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'db:write',
+    label: 'db:write',
+    domain: 'filesystem_data',
+    descKey: 'mcp.scope_db_write_desc',
+    highRisk: true,
+    warningKey: 'mcp.db_write_warning',
+    warningTestId: 'db-write-risk-warning',
+  },
+
+  // Execution & Runtime
+  {
+    id: 'cmd:exec',
+    label: 'cmd:exec',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_cmd_exec_desc',
+    highRisk: true,
+    warningKey: 'mcp.cmd_exec_warning',
+    warningTestId: 'cmd-exec-risk-warning',
+  },
+  {
+    id: 'native:execute',
+    label: 'native:execute',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_native_execute_desc',
+    highRisk: true,
+    warningKey: 'mcp.native_execute_warning',
+    warningTestId: 'native-execute-risk-warning',
+  },
+  {
+    id: 'codeexec:read',
+    label: 'codeexec:read',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_codeexec_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'codeexec:manage',
+    label: 'codeexec:manage',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_codeexec_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.codeexec_manage_warning',
+    warningTestId: 'codeexec-manage-risk-warning',
+  },
+  {
+    id: 'container:read',
+    label: 'container:read',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_container_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'container:manage',
+    label: 'container:manage',
+    domain: 'execution_runtime',
+    descKey: 'mcp.scope_container_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.container_manage_warning',
+    warningTestId: 'container-manage-risk-warning',
+  },
+
+  // Network & Privileges
+  {
+    id: 'port:scan',
+    label: 'port:scan',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_port_scan_desc',
+    highRisk: false,
+  },
+  {
+    id: 'http:send',
+    label: 'http:send',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_http_send_desc',
+    highRisk: true,
+    warningKey: 'mcp.http_send_warning',
+    warningTestId: 'http-send-risk-warning',
+  },
+  {
+    id: 'priv:read',
+    label: 'priv:read',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_priv_read_desc',
+    highRisk: false,
+  },
+  {
+    id: 'priv:manage',
+    label: 'priv:manage',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_priv_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.priv_manage_warning',
+    warningTestId: 'priv-manage-risk-warning',
+  },
+  {
+    id: 'plugin:manage',
+    label: 'plugin:manage',
+    domain: 'network_privileges',
+    descKey: 'mcp.scope_plugin_manage_desc',
+    highRisk: true,
+    warningKey: 'mcp.plugin_manage_warning',
+    warningTestId: 'plugin-manage-risk-warning',
+  },
+];
+
 export function groupPluginScopes(scopes: readonly MCPScopeDefinition[]): MCPScopeDomainGroup[] {
   return MCP_SCOPE_DOMAIN_META.map((group) => ({
     ...group,

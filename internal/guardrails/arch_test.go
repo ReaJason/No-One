@@ -1318,6 +1318,9 @@ func TestSQLiteOnlyThroughSQLiteDB(t *testing.T) {
 }
 
 func TestNoGUIBinaryDecoupledFromMyGo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 3-OS go list -deps subprocess scan in short mode")
+	}
 	root := repoRoot(t)
 	targets := []struct {
 		goos string

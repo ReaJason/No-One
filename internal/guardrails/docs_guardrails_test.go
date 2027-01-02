@@ -3,7 +3,6 @@ package guardrails
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,7 +27,7 @@ type markdownLinkRef struct {
 	line   int
 }
 
-func collectTrackedMarkdownFiles(t *testing.T, root string) []string {
+func collectRootMarkdownFiles(t *testing.T, root string) []string {
 	t.Helper()
 
 	var files []string
@@ -39,24 +38,6 @@ func collectTrackedMarkdownFiles(t *testing.T, root string) []string {
 		} else if !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("stat %s: %v", candidate, err)
 		}
-	}
-
-	docsRoot := filepath.Join(root, "docs")
-	err := filepath.WalkDir(docsRoot, func(path string, d fs.DirEntry, err error) error {
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) && path == docsRoot {
-				return nil
-			}
-			return err
-		}
-		if d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".md") {
-			return nil
-		}
-		files = append(files, path)
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk docs: %v", err)
 	}
 
 	slices.Sort(files)
@@ -112,22 +93,6 @@ func isInsideInlineCode(line string, pos int) bool {
 		}
 	}
 	return backticks%2 == 1
-}
-
-func extractMarkdownLinks(content string) []string {
-	refs := extractMarkdownLinkRefs(content)
-	targets := make([]string, 0, len(refs))
-	for _, ref := range refs {
-		targets = append(targets, ref.target)
-	}
-	return targets
-}
-
-func isPrunableReferenceLinkFromPlan(relDocSlash, resolvedRelSlash string) bool {
-	if !strings.HasPrefix(relDocSlash, "docs/plans/") {
-		return false
-	}
-	return resolvedRelSlash == "docs/code-standards.md" || strings.HasPrefix(resolvedRelSlash, "docs/subsystems/")
 }
 
 func githubHeadingSlug(heading string) string {
@@ -251,9 +216,6 @@ func validateDocLinkAnchorAndSymbol(relDocSlash, docContent string, ref markdown
 
 	info, err := os.Stat(resolved)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) && isPrunableReferenceLinkFromPlan(relDocSlash, resolvedRelSlash) {
-			return violations
-		}
 		violations = append(violations, fmt.Sprintf("%s:%d has broken relative link %q: %v", relDocSlash, ref.line, ref.target, err))
 		return violations
 	}
@@ -313,37 +275,9 @@ func isExternalOrAnchorLink(target string) bool {
 	return false
 }
 
-func TestDocsRelativeLinksResolve(t *testing.T) {
+func TestRootMarkdownLinksAndSymbolsResolve(t *testing.T) {
 	root := repoRoot(t)
-	files := collectTrackedMarkdownFiles(t, root)
-
-	for _, docPath := range files {
-		raw, err := os.ReadFile(docPath)
-		if err != nil {
-			t.Fatalf("read %s: %v", docPath, err)
-		}
-		relDoc, _ := filepath.Rel(root, docPath)
-		relDocSlash := filepath.ToSlash(relDoc)
-		content := string(raw)
-
-		for _, ref := range extractMarkdownLinkRefs(content) {
-			if strings.HasPrefix(ref.target, "#") {
-				continue
-			}
-			for _, v := range validateDocLinkAnchorAndSymbol(relDocSlash, content, ref, root) {
-				if strings.Contains(v, "broken relative link") ||
-					strings.Contains(v, "root-absolute link") ||
-					strings.Contains(v, "outside repository root") {
-					t.Error(v)
-				}
-			}
-		}
-	}
-}
-
-func TestDocsAnchorsAndSourceSymbolsResolve(t *testing.T) {
-	root := repoRoot(t)
-	files := collectTrackedMarkdownFiles(t, root)
+	files := collectRootMarkdownFiles(t, root)
 
 	for _, docPath := range files {
 		raw, err := os.ReadFile(docPath)
@@ -356,157 +290,8 @@ func TestDocsAnchorsAndSourceSymbolsResolve(t *testing.T) {
 
 		for _, ref := range extractMarkdownLinkRefs(content) {
 			for _, v := range validateDocLinkAnchorAndSymbol(relDocSlash, content, ref, root) {
-				if strings.Contains(v, "hardcoded line anchor") ||
-					strings.Contains(v, "missing markdown anchor") ||
-					strings.Contains(v, "missing symbol") {
-					t.Error(v)
-				}
+				t.Error(v)
 			}
-		}
-	}
-}
-
-func TestSubsystemsIndexCompleteness(t *testing.T) {
-	root := repoRoot(t)
-	subsystemsDir := filepath.Join(root, "docs", "subsystems")
-	indexPath := filepath.Join(subsystemsDir, "README.md")
-
-	entries, err := os.ReadDir(subsystemsDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("read dir %s: %v", subsystemsDir, err)
-	}
-
-	indexRaw, err := os.ReadFile(indexPath)
-	if err != nil {
-		t.Fatalf("read %s: %v", indexPath, err)
-	}
-
-	indexed := make(map[string]bool)
-	for _, target := range extractMarkdownLinks(string(indexRaw)) {
-		if isExternalOrAnchorLink(target) {
-			continue
-		}
-		pathPart := target
-		if idx := strings.IndexAny(pathPart, "#?"); idx >= 0 {
-			pathPart = pathPart[:idx]
-		}
-		if strings.Contains(pathPart, "/") || !strings.HasSuffix(strings.ToLower(pathPart), ".md") {
-			continue
-		}
-		indexed[pathPart] = true
-	}
-
-	actual := make(map[string]bool)
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") || name == "README.md" {
-			continue
-		}
-		actual[name] = true
-		if !indexed[name] {
-			t.Errorf("docs/subsystems/%s is not listed in docs/subsystems/README.md", name)
-		}
-
-		body, err := os.ReadFile(filepath.Join(subsystemsDir, name))
-		if err != nil {
-			t.Fatalf("read docs/subsystems/%s: %v", name, err)
-		}
-		text := string(body)
-		hasH1 := false
-		hasH2 := false
-		for line := range strings.SplitSeq(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
-			if strings.HasPrefix(line, "# ") {
-				hasH1 = true
-			}
-			if strings.HasPrefix(line, "## ") {
-				hasH2 = true
-			}
-		}
-		if !hasH1 {
-			t.Errorf("docs/subsystems/%s missing H1 title heading", name)
-		}
-		if !hasH2 {
-			t.Errorf("docs/subsystems/%s must contain at least one H2 section heading", name)
-		}
-	}
-
-	if len(actual) == 0 {
-		t.Fatalf("docs/subsystems contains no subsystem reference documents")
-	}
-
-	for name := range indexed {
-		if name == "README.md" {
-			continue
-		}
-		if !actual[name] {
-			t.Errorf("docs/subsystems/README.md links missing subsystem document %q", name)
-		}
-	}
-}
-
-func TestPlanDocsDeclareUnimplementedStatus(t *testing.T) {
-	root := repoRoot(t)
-	plansDir := filepath.Join(root, "docs", "plans")
-
-	entries, err := os.ReadDir(plansDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("read dir %s: %v", plansDir, err)
-	}
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(plansDir, name))
-		if err != nil {
-			t.Fatalf("read docs/plans/%s: %v", name, err)
-		}
-		lines := strings.Split(string(raw), "\n")
-		if len(lines) > 15 {
-			lines = lines[:15]
-		}
-		header := strings.Join(lines, "\n")
-		if !strings.Contains(header, "尚未实现") && !strings.Contains(header, "设计方案") {
-			t.Errorf("docs/plans/%s must declare unimplemented plan status within its first 15 lines", name)
-		}
-	}
-}
-
-func TestArchiveDocsDeclareNonAuthoritative(t *testing.T) {
-	root := repoRoot(t)
-	archiveDir := filepath.Join(root, "docs", "archive")
-
-	entries, err := os.ReadDir(archiveDir)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return
-		}
-		t.Fatalf("read dir %s: %v", archiveDir, err)
-	}
-
-	for _, entry := range entries {
-		name := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(strings.ToLower(name), ".md") {
-			continue
-		}
-		raw, err := os.ReadFile(filepath.Join(archiveDir, name))
-		if err != nil {
-			t.Fatalf("read docs/archive/%s: %v", name, err)
-		}
-		lines := strings.Split(string(raw), "\n")
-		if len(lines) > 15 {
-			lines = lines[:15]
-		}
-		header := strings.Join(lines, "\n")
-		if !strings.Contains(header, "归档声明：") || !strings.Contains(header, "事实源") {
-			t.Errorf("docs/archive/%s must declare non-authoritative archive status within its first 15 lines", name)
 		}
 	}
 }

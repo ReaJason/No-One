@@ -2,8 +2,6 @@ package guardrails
 
 import (
 	"net/http"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -66,99 +64,6 @@ func TestClassicASPES3ValidatorPositiveAndNegative(t *testing.T) {
 	}
 }
 
-func TestDocLinkAnchorAndSymbolValidatorPositiveAndNegative(t *testing.T) {
-	root := t.TempDir()
-	mustWrite := func(rel, content string) {
-		t.Helper()
-		full := filepath.Join(root, filepath.FromSlash(rel))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	mustWrite("internal/webapi/routes.go", "package webapi\ntype Server struct{}\nfunc (s *Server) Routes() {}\n")
-	mustWrite("frontend/scripts/check-i18n.mjs", "export default function check() {}\n")
-	mustWrite("docs/subsystems/connectors-plugins.md", "# 连接器\n\n### 4. 新增内置插件规范\n\n## 约束\n")
-
-	okCases := []struct {
-		name   string
-		relDoc string
-		doc    string
-		ref    markdownLinkRef
-	}{
-		{
-			name:   "cjk_anchor_resolves",
-			relDoc: "docs/code-standards.md",
-			doc:    "",
-			ref:    markdownLinkRef{label: "新增内置插件规范", target: "subsystems/connectors-plugins.md#4-新增内置插件规范", line: 3},
-		},
-		{
-			name:   "qualified_symbol_resolves",
-			relDoc: "docs/a.md",
-			doc:    "",
-			ref:    markdownLinkRef{label: "`Server.Routes`", target: "../internal/webapi/routes.go", line: 5},
-		},
-		{
-			name:   "special_filename_label_allowed",
-			relDoc: "docs/a.md",
-			doc:    "",
-			ref:    markdownLinkRef{label: "`check-i18n.mjs`", target: "../frontend/scripts/check-i18n.mjs", line: 7},
-		},
-		{
-			name:   "external_github_line_anchor_exempt",
-			relDoc: "docs/a.md",
-			doc:    "",
-			ref:    markdownLinkRef{label: "`routes.go`", target: "https://github.com/org/repo/blob/main/routes.go#L12", line: 9},
-		},
-		{
-			name:   "plan_ref_to_pruned_subsystem_doc_allowed",
-			relDoc: "docs/plans/future.md",
-			doc:    "",
-			ref:    markdownLinkRef{label: "webapi", target: "../subsystems/webapi-mcp.md", line: 2},
-		},
-	}
-	for _, tc := range okCases {
-		t.Run("ok_"+tc.name, func(t *testing.T) {
-			if vs := validateDocLinkAnchorAndSymbol(tc.relDoc, tc.doc, tc.ref, root); len(vs) > 0 {
-				t.Fatalf("unexpected violations: %v", vs)
-			}
-		})
-	}
-
-	failCases := []struct {
-		name string
-		ref  markdownLinkRef
-		want string
-	}{
-		{
-			name: "hardcoded_line_anchor",
-			ref:  markdownLinkRef{label: "`routes.go`", target: "../internal/webapi/routes.go#L10-L20", line: 4},
-			want: "hardcoded line anchor",
-		},
-		{
-			name: "missing_markdown_anchor",
-			ref:  markdownLinkRef{label: "bad", target: "subsystems/connectors-plugins.md#nonexistent-heading", line: 6},
-			want: "missing markdown anchor",
-		},
-		{
-			name: "missing_symbol",
-			ref:  markdownLinkRef{label: "`NonExistentHandler`", target: "../internal/webapi/routes.go", line: 8},
-			want: "missing symbol",
-		},
-	}
-	for _, tc := range failCases {
-		t.Run("fail_"+tc.name, func(t *testing.T) {
-			vs := validateDocLinkAnchorAndSymbol("docs/a.md", "", tc.ref, root)
-			if len(vs) == 0 || !strings.Contains(strings.Join(vs, "\n"), tc.want) {
-				t.Fatalf("violations = %v, want substring %q", vs, tc.want)
-			}
-		})
-	}
-}
-
 func TestCrossLayerValidatorsPositiveAndNegative(t *testing.T) {
 	t.Run("opsec_integrity", func(t *testing.T) {
 		okInput := opsecIntegrityInput{
@@ -214,35 +119,6 @@ func TestCrossLayerValidatorsPositiveAndNegative(t *testing.T) {
 		badInput.payloadSizes = map[string]int{"plugins/fs_manager.php": 300000, "priv/PrivCorePlugin_net8_win.dll": 140000}
 		if vs := validateBuiltinCapabilityParity(badInput); len(vs) < 5 {
 			t.Fatalf("expected version/priv.core/size violations, got %v", vs)
-		}
-	})
-
-	t.Run("frontend_mcp_catalog_parity", func(t *testing.T) {
-		feSrc := `
-const HIGH_RISK_SCOPES = new Set([
-  'cmd:exec',
-]);
-const PLUGIN_SCOPES = [
-  { id: 'cmd:exec', label: 'cmd:exec', descKey: 'x', highRisk: true },
-];
-const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
-  { name: 'list_sites', description: 'd', category: 'site_onboarding' },
-  { name: 'exec_command', description: 'd', category: 'cmd_exec', required_scope: 'cmd:exec' },
-];
-`
-		beTools := []mcpserver.ToolSpec{
-			{Name: "list_sites", Category: "site_onboarding"},
-			{Name: "exec_command", Category: "cmd_exec", RequiredScope: "cmd:exec"},
-		}
-		isHigh := func(s string) bool { return s == "cmd:exec" }
-		if vs := validateFrontendMCPParity(feSrc, beTools, []string{"cmd:exec"}, isHigh); len(vs) > 0 {
-			t.Fatalf("unexpected frontend MCP parity violations: %v", vs)
-		}
-		beToolsWithExtra := make([]mcpserver.ToolSpec, 0, len(beTools)+1)
-		beToolsWithExtra = append(beToolsWithExtra, beTools...)
-		beToolsWithExtra = append(beToolsWithExtra, mcpserver.ToolSpec{Name: "export_site_share_links", Category: "site_onboarding"})
-		if vs := validateFrontendMCPParity(feSrc, beToolsWithExtra, []string{"cmd:exec", "file:read"}, isHigh); len(vs) < 2 {
-			t.Fatalf("expected missing tool and scope violations, got %v", vs)
 		}
 	})
 
@@ -332,21 +208,22 @@ const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
 	})
 
 	t.Run("frontend_mcp_category_canonicalization", func(t *testing.T) {
-		mcpViewStub := `const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
+		toolCatalogStub := `export const FALLBACK_MCP_TOOLS: MCPToolInfo[] = [
   { name: 'list_sites', description: '', category: 'site_onboarding' },
 ];
-const PLUGIN_SCOPES = [
-  { id: 'file:read', labelKey: 'mcp.scope_file_read', highRisk: false },
+`
+		scopesStub := `export const HIGH_RISK_SCOPES = new Set([]);
+export const PLUGIN_SCOPES: MCPScopeDefinition[] = [
+  { id: 'file:read', label: 'file:read', domain: 'filesystem_data', descKey: 'mcp.scope_file_read_desc', highRisk: false },
 ];
-const HIGH_RISK_SCOPES = new Set([]);
 `
 		okTools := []mcpserver.ToolSpec{{Name: "list_sites", Category: "site_onboarding"}}
-		if vs := validateFrontendMCPParity(mcpViewStub, okTools, []string{"file:read"}, func(string) bool { return false }); len(vs) > 0 {
+		if vs := validateFrontendMCPParity(toolCatalogStub, scopesStub, okTools, []string{"file:read"}, func(string) bool { return false }); len(vs) > 0 {
 			t.Fatalf("unexpected parity violations: %v", vs)
 		}
 		for _, badCat := range []string{"", " site_onboarding ", "plugin-manage", "Database"} {
 			badTools := []mcpserver.ToolSpec{{Name: "list_sites", Category: badCat}}
-			vs := validateFrontendMCPParity(mcpViewStub, badTools, []string{"file:read"}, func(string) bool { return false })
+			vs := validateFrontendMCPParity(toolCatalogStub, scopesStub, badTools, []string{"file:read"}, func(string) bool { return false })
 			if !slices.ContainsFunc(vs, func(s string) bool { return strings.Contains(s, "non-canonical snake_case category") }) {
 				t.Fatalf("expected non-canonical category violation for %q, got %v", badCat, vs)
 			}

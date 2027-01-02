@@ -8,8 +8,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"hash"
-	"path"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"noone/internal/comm/carrier"
 	"noone/internal/comm/envelope"
 	"noone/internal/comm/session"
+	"noone/internal/pathguard"
 )
 
 type ArtifactResolver func(ctx context.Context) (payload []byte, entry string, err error)
@@ -53,6 +52,11 @@ func NewLazyClientWithTimeout(pc session.EndpointSession, resolver ArtifactResol
 		resolver:     resolver,
 		chunkTimeout: chunkTimeout,
 	}
+}
+
+// SetChunkTimeout updates the per-chunk and first-stream-chunk stall probe timeout on Client.
+func (c *Client) SetChunkTimeout(chunkTimeout time.Duration) {
+	c.chunkTimeout = chunkTimeout
 }
 
 func (c *Client) hasPluginArtifact() bool {
@@ -157,22 +161,9 @@ func (c *Client) execContextWithOptions(ctx context.Context, args map[string]any
 	return resp.Data, nil
 }
 
-func isWindowsDrivePath(p string) bool {
-	return len(p) >= 2 && p[1] == ':' && ((p[0] >= 'a' && p[0] <= 'z') || (p[0] >= 'A' && p[0] <= 'Z'))
-}
-
 // RemoteBaseName extracts the final path segment from either Unix or Windows remote paths.
 func RemoteBaseName(remotePath string) string {
-	clean := strings.ReplaceAll(strings.TrimSpace(remotePath), "\\", "/")
-	clean = strings.TrimRight(clean, "/")
-	if clean == "" || (len(clean) == 2 && isWindowsDrivePath(clean)) {
-		return "download.bin"
-	}
-	base := path.Base(clean)
-	if base == "" || base == "." || base == "/" || base == ".." {
-		return "download.bin"
-	}
-	return base
+	return pathguard.RemoteBaseName(remotePath)
 }
 
 func checkResolvedAllowedRoots(resolvedPath string, allowedRoots []string) error {
@@ -190,109 +181,22 @@ func checkResolvedAllowedRoots(resolvedPath string, allowedRoots []string) error
 
 // CheckAllowedRoots enforces lexical path containment on the control plane before hitting the remote site.
 func CheckAllowedRoots(targetPath string, allowedRoots []string) error {
-	if len(allowedRoots) == 0 {
-		return nil
+	if err := pathguard.CheckAllowedRoots(targetPath, allowedRoots); err != nil {
+		return &Error{Code: "permission_denied", Message: err.Error()}
 	}
-	if strings.TrimSpace(targetPath) == "" {
-		return &Error{Code: "permission_denied", Message: "explicit path required when allowed_roots is configured"}
-	}
-	cleanTarget := cleanRemotePath(targetPath)
-	if !strings.HasPrefix(cleanTarget, "/") && !isWindowsDrivePath(cleanTarget) {
-		return &Error{Code: "permission_denied", Message: "relative path rejected when allowed_roots is configured"}
-	}
-	for _, r := range allowedRoots {
-		cleanRoot := cleanRemotePath(r)
-		cmpTarget := cleanTarget
-		cmpRoot := cleanRoot
-		if isWindowsDrivePath(cleanRoot) && isWindowsDrivePath(cleanTarget) {
-			cmpTarget = strings.ToLower(cmpTarget)
-			cmpRoot = strings.ToLower(cmpRoot)
-		}
-		if cmpTarget == cmpRoot {
-			return nil
-		}
-		prefix := cmpRoot
-		if !strings.HasSuffix(prefix, "/") {
-			prefix += "/"
-		}
-		if strings.HasPrefix(cmpTarget, prefix) {
-			return nil
-		}
-	}
-	return &Error{Code: "permission_denied", Message: "path outside allowed_roots"}
-}
-
-func cleanRemotePath(p string) string {
-	p = strings.ReplaceAll(strings.TrimSpace(p), "\\", "/")
-	if p == "" {
-		return ""
-	}
-	if isWindowsDrivePath(p) {
-		drive := strings.ToUpper(p[:2])
-		rest := p[2:]
-		if rest == "" || rest == "/" {
-			return drive + "/"
-		}
-		if !strings.HasPrefix(rest, "/") {
-			return drive + path.Clean(rest)
-		}
-		return drive + path.Clean(rest)
-	}
-	return path.Clean(p)
+	return nil
 }
 
 // EnsureWithinLocalDir guarantees that destPath resolves strictly inside baseDir (for MCP file_download safety).
 func EnsureWithinLocalDir(baseDir, destPath string) (string, error) {
-	if strings.TrimSpace(destPath) == "" {
-		return "", &Error{Code: "permission_denied", Message: "empty local destination path"}
-	}
-	absBase, err := filepath.Abs(baseDir)
+	resolved, err := pathguard.EnsureWithinLocalDir(baseDir, destPath)
 	if err != nil {
+		if errors.Is(err, pathguard.ErrViolation) {
+			return "", &Error{Code: "permission_denied", Message: err.Error()}
+		}
 		return "", err
 	}
-	if realBase, err := filepath.EvalSymlinks(absBase); err == nil {
-		absBase = realBase
-	}
-	var candidate string
-	switch {
-	case filepath.IsAbs(destPath):
-		candidate = filepath.Clean(destPath)
-	case strings.HasPrefix(destPath, "/") || strings.HasPrefix(destPath, `\`) || isWindowsDrivePath(destPath):
-		return "", &Error{Code: "permission_denied", Message: "local destination escapes workspace download directory"}
-	default:
-		candidate = filepath.Clean(filepath.Join(absBase, destPath))
-	}
-	// Resolve existing ancestor symlinks so a symlink inside baseDir cannot escape outside
-	resolved := resolveLocalRealOrParent(candidate)
-	rel, err := filepath.Rel(absBase, resolved)
-	if err != nil || rel == ".." || rel == "." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
-		return "", &Error{Code: "permission_denied", Message: "local destination escapes workspace download directory"}
-	}
 	return resolved, nil
-}
-
-func resolveLocalRealOrParent(p string) string {
-	abs, err := filepath.Abs(p)
-	if err != nil {
-		return p
-	}
-	if realPath, err := filepath.EvalSymlinks(abs); err == nil {
-		return realPath
-	}
-	var tail []string
-	cur := abs
-	for {
-		parent := filepath.Dir(cur)
-		if parent == cur {
-			return abs
-		}
-		tail = append([]string{filepath.Base(cur)}, tail...)
-		cur = parent
-		if realAnc, err := filepath.EvalSymlinks(cur); err == nil {
-			parts := append([]string{realAnc}, tail...)
-			return filepath.Join(parts...)
-		}
-	}
 }
 
 func newTransferHasher(algo ChecksumAlgorithm) hash.Hash {
@@ -307,18 +211,7 @@ func newTransferHasher(algo ChecksumAlgorithm) hash.Hash {
 }
 
 func remoteParentPath(resolvedPath string) string {
-	clean := cleanRemotePath(resolvedPath)
-	if clean == "" || clean == "/" || (len(clean) == 3 && isWindowsDrivePath(clean) && clean[2] == '/') {
-		return ""
-	}
-	parent := path.Dir(clean)
-	if parent == "." || parent == clean {
-		return ""
-	}
-	if len(parent) == 2 && isWindowsDrivePath(parent) {
-		return parent + "/"
-	}
-	return parent
+	return pathguard.RemoteParentPath(resolvedPath)
 }
 
 func boolFlag(b bool) []byte {

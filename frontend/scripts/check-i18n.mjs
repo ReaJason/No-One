@@ -192,14 +192,18 @@ function getStaticStringValue(node) {
   return null;
 }
 
-function extractPlaceholders(str) {
+export function extractTemplateParams(str) {
   // Remove literal double-brace placeholders like {{payload}} before extracting single-brace params.
   const withoutDouble = str.replace(/\{\{[^{}]*\}\}/g, '');
   const set = new Set();
   for (const m of withoutDouble.matchAll(/\{(\w+)\}/g)) {
     set.add(m[1]);
   }
-  return set;
+  return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+function extractPlaceholders(str) {
+  return new Set(extractTemplateParams(str));
 }
 
 function isTechnicalLiteral(raw) {
@@ -624,12 +628,63 @@ function checkFile(filePath, catalogKeys, errors) {
   checkSourceCode(filePath, code, catalogKeys, errors);
 }
 
+function parseCliFilesArg(argv) {
+  const idx = argv.indexOf('--files');
+  if (idx < 0) return null;
+  const rawFiles = [];
+  for (let i = idx + 1; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) break;
+    if (argv[i].trim()) {
+      rawFiles.push(argv[i].trim());
+    }
+  }
+  return rawFiles;
+}
+
+function resolveCliFilePath(rawArg) {
+  if (path.isAbsolute(rawArg)) {
+    return path.normalize(rawArg);
+  }
+  const fromCwd = path.resolve(process.cwd(), rawArg);
+  if (fs.existsSync(fromCwd)) {
+    return fromCwd;
+  }
+  const stripped = rawArg.replace(/^frontend[\\/]/, '');
+  return path.resolve(FRONTEND_DIR, stripped);
+}
+
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === __filename;
 if (isMain) {
   const errors = [];
   const { en } = parseCatalog(errors);
 
-  for (const file of walkSourceFiles(SRC_DIR).sort((a, b) => a.localeCompare(b))) {
+  const cliFiles = parseCliFilesArg(process.argv.slice(2));
+  let targetFiles;
+  let incrementalMode = false;
+
+  if (cliFiles !== null) {
+    const resolvedCliFiles = cliFiles.map(resolveCliFilePath);
+    const touchesCatalog = resolvedCliFiles.some((file) => I18N_FILES.has(file));
+    if (!touchesCatalog) {
+      incrementalMode = true;
+      const srcPrefix = SRC_DIR + path.sep;
+      const uniqueSrcFiles = new Set(
+        resolvedCliFiles.filter(
+          (file) =>
+            file.startsWith(srcPrefix) &&
+            (file.endsWith('.ts') || file.endsWith('.tsx')) &&
+            fs.existsSync(file)
+        )
+      );
+      targetFiles = [...uniqueSrcFiles].sort((a, b) => a.localeCompare(b));
+    }
+  }
+
+  if (!targetFiles) {
+    targetFiles = walkSourceFiles(SRC_DIR).sort((a, b) => a.localeCompare(b));
+  }
+
+  for (const file of targetFiles) {
     checkFile(file, en, errors);
   }
 
@@ -641,7 +696,13 @@ if (isMain) {
     process.exit(1);
   }
 
-  console.log(
-    `i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`
-  );
+  if (incrementalMode) {
+    console.log(
+      `i18n incremental check passed (${en.size} EN/ZH keys & placeholders verified, ${targetFiles.length} file(s) scanned).`
+    );
+  } else {
+    console.log(
+      `i18n check passed (${en.size} EN/ZH keys verified, 0 hardcoded visible text violations).`
+    );
+  }
 }

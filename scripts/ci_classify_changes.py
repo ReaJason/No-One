@@ -117,6 +117,19 @@ XORG_SCREENSHOT_EXACT = {
     "scripts/ci_classify_changes.py",
 }
 
+FUZZ_TRIGGER_PREFIXES = (
+    "internal/comm/",
+    "internal/pathguard/",
+    "internal/netguard/",
+    "internal/fsmanager/",
+    "internal/httpdownload/",
+    "internal/dbmanager/",
+    "internal/diag/",
+    "internal/httprepeater/",
+    "internal/javaclass/",
+    "internal/app/site_share",
+)
+
 JAVA_MATRIX_TEST_PREFIXES = (
     "tests/integration/java_container_matrix",
     "tests/integration/java_plugin_matrix",
@@ -306,6 +319,8 @@ def classify_test(
         return {
             "docs_only": "false",
             "code": "true",
+            "backend_code": "true",
+            "frontend_code": "true",
             "desktop_cross_os": "true",
             "javagen": "true",
             "xorg_screenshot": "true",
@@ -319,6 +334,8 @@ def classify_test(
         return {
             "docs_only": "false",
             "code": "true",
+            "backend_code": "true",
+            "frontend_code": "true",
             "desktop_cross_os": "false",
             "javagen": "true",
             "xorg_screenshot": "false",
@@ -335,6 +352,8 @@ def classify_test(
         return {
             "docs_only": "true",
             "code": "false",
+            "backend_code": "false",
+            "frontend_code": "false",
             "desktop_cross_os": "false",
             "javagen": "false",
             "xorg_screenshot": "false",
@@ -344,29 +363,57 @@ def classify_test(
             "e2e_headless_matrix": fmt_json([]),
         }
 
+    non_doc_paths = [p for p in paths if not is_doc_only_path(p)]
+
     desktop_cross_os = all_code or any(
-        matches_any(p, DESKTOP_CROSS_OS_PREFIXES, DESKTOP_CROSS_OS_EXACT) for p in paths
+        matches_any(p, DESKTOP_CROSS_OS_PREFIXES, DESKTOP_CROSS_OS_EXACT) for p in non_doc_paths
     )
     webkit_needed = all_code or any(
-        matches_any(p, WEBKIT_E2E_PREFIXES, WEBKIT_E2E_EXACT) for p in paths
+        matches_any(p, WEBKIT_E2E_PREFIXES, WEBKIT_E2E_EXACT) for p in non_doc_paths
     )
     javagen = all_code or any(
-        matches_any(p, JAVAGEN_PREFIXES, JAVAGEN_EXACT) for p in paths
+        matches_any(p, JAVAGEN_PREFIXES, JAVAGEN_EXACT) for p in non_doc_paths
     )
     xorg_screenshot = all_code or any(
         matches_any(p, XORG_SCREENSHOT_PREFIXES, XORG_SCREENSHOT_EXACT)
         or (p.startswith("plugins/") and ("DesktopScreenshot" in p or "desktop_screenshot" in p))
-        for p in paths
+        for p in non_doc_paths
     )
+    frontend_code = all_code or any(
+        p.startswith(("frontend/", "e2e/"))
+        or p in {
+            ".github/workflows/test.yml",
+            ".github/actions/setup-playwright-browser/action.yml",
+            "scripts/ci_classify_changes.py",
+        }
+        for p in non_doc_paths
+    )
+    pure_frontend_or_e2e = (
+        not all_code
+        and not desktop_cross_os
+        and bool(non_doc_paths)
+        and all(p.startswith(("frontend/", "e2e/")) for p in non_doc_paths)
+    )
+    backend_code = not pure_frontend_or_e2e
+    fuzz = all_code or any(p.startswith(FUZZ_TRIGGER_PREFIXES) for p in non_doc_paths)
+
+    if not backend_code:
+        go_matrix = []
+    elif desktop_cross_os:
+        go_matrix = GO_MATRIX_ALL
+    else:
+        go_matrix = GO_MATRIX_LINUX
 
     return {
         "docs_only": "false",
         "code": "true",
+        "backend_code": fmt_bool(backend_code),
+        "frontend_code": fmt_bool(frontend_code),
         "desktop_cross_os": fmt_bool(desktop_cross_os),
         "javagen": fmt_bool(javagen),
         "xorg_screenshot": fmt_bool(xorg_screenshot),
-        "fuzz": "false",
-        "go_matrix": fmt_json(GO_MATRIX_ALL if desktop_cross_os else GO_MATRIX_LINUX),
+        "fuzz": fmt_bool(fuzz),
+        "go_matrix": fmt_json(go_matrix),
         "e2e_projects": fmt_json(["chromium", "webkit"] if webkit_needed else ["chromium"]),
         "e2e_headless_matrix": fmt_json(
             E2E_HEADLESS_MATRIX_ALL if webkit_needed else E2E_HEADLESS_MATRIX_CHROMIUM
@@ -523,7 +570,7 @@ def classify_interop_lab(
     )
 
 
-def main(argv: list[str] | None = None) -> int:
+def evaluate_cli(argv: list[str], raw_paths: list[str] | None = None) -> tuple[argparse.Namespace, list[str], dict[str, str]]:
     parser = argparse.ArgumentParser(description="Classify changed paths for NoOne CI workflows")
     parser.add_argument("--workflow", required=True, choices=["test", "interop-lab"])
     parser.add_argument("--event-name", required=True)
@@ -540,9 +587,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--github-output", default="")
     args = parser.parse_args(argv)
 
-    raw_paths: list[str] = []
-    if args.event_name in {"push", "pull_request"} and not args.all_code:
-        raw_paths = sys.stdin.read().splitlines()
+    if raw_paths is None:
+        raw_paths = []
+        if args.event_name in {"push", "pull_request"} and not args.all_code:
+            raw_paths = sys.stdin.read().splitlines()
     paths = normalize_paths(raw_paths)
 
     if args.workflow == "test":
@@ -568,6 +616,11 @@ def main(argv: list[str] | None = None) -> int:
                 run_php_matrix=parse_bool(args.run_php_matrix),
             ),
         )
+    return args, paths, outputs
+
+
+def main(argv: list[str] | None = None) -> int:
+    args, paths, outputs = evaluate_cli(sys.argv[1:] if argv is None else argv)
 
     lines = [f"{k}={v}" for k, v in outputs.items()]
     print(f"CI classification ({args.workflow}, event={args.event_name}, paths={len(paths)}, all_code={args.all_code}):")
